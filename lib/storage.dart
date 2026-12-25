@@ -8,6 +8,7 @@ import 'curriculum.dart';
 
 class AppStorage {
   static const String geminiKeyDefault = String.fromEnvironment('GEMINI_API_KEY');
+  static const String groqKeyDefault = String.fromEnvironment('GROQ_API_KEY');
   static const String _curriculumCacheKey = 'curriculum_json';
   static const String _curriculumUpdatedKey = 'curriculum_updated_at';
   static const String _repositoryRawBase =
@@ -17,6 +18,7 @@ class AppStorage {
   static final Uri _scienceUrl = Uri.parse('${_repositoryRawBase}books/science.md');
 
   static String resolveGeminiKey(Object? storedKey) => _resolveApiKey(storedKey, geminiKeyDefault);
+  static String resolveGroqKey(Object? storedKey) => _resolveApiKey(storedKey, groqKeyDefault);
 
   static Future<DateTime?> loadCachedCurriculum() async {
     final prefs = await SharedPreferences.getInstance();
@@ -132,6 +134,7 @@ class AppStorage {
       ),
       'geminiCurriculumKey1': prefs.getString('geminiCurriculumKey1') ?? '',
       'geminiCurriculumKey2': prefs.getString('geminiCurriculumKey2') ?? '',
+      'groqKey': resolveGroqKey(prefs.getString('groqKey')),
       'customInstruction': prefs.getString('customInstruction') ?? '',
       'isDark': prefs.getBool('isDark') ?? true,
       'usageCount': count,
@@ -145,6 +148,7 @@ class AppStorage {
     await prefs.setString('geminiGeneralKey', settings['geminiGeneralKey'] ?? '');
     await prefs.setString('geminiCurriculumKey1', settings['geminiCurriculumKey1'] ?? '');
     await prefs.setString('geminiCurriculumKey2', settings['geminiCurriculumKey2'] ?? '');
+    await prefs.setString('groqKey', settings['groqKey'] ?? '');
     await prefs.setString('customInstruction', settings['customInstruction'] ?? '');
     await prefs.setBool('isDark', settings['isDark'] ?? true);
     await prefs.setInt('usageCount', settings['usageCount'] ?? 0);

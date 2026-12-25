@@ -1,10 +1,12 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 class ChatInput extends StatefulWidget {
   final TextEditingController controller;
   final bool isLoading;
-  final void Function(List<int>? imageBytes, String? imageMimeType) onSend;
+  final void Function(Uint8List? imageBytes, String? imageMimeType) onSend;
   final VoidCallback onStop;
 
   const ChatInput({
@@ -21,7 +23,7 @@ class ChatInput extends StatefulWidget {
 
 class _ChatInputState extends State<ChatInput> {
   final ImagePicker _picker = ImagePicker();
-  List<int>? _imageBytes;
+  Uint8List? _imageBytes;
   String? _imageMimeType;
 
   @override
