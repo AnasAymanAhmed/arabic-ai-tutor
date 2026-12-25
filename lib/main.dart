@@ -102,6 +102,10 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _initData() async {
+    await AppStorage.loadCachedCurriculum();
+    unawaited(AppStorage.syncCurriculum().then((result) {
+      if (!result.succeeded) debugPrint('تعذر تحديث المنهج تلقائيًا: ${result.error}');
+    }));
     final s = await AppStorage.loadSessions();
     final cfg = await AppStorage.loadSettings();
     setState(() {
