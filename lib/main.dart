@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'storage.dart';
 import 'ai_service.dart';
 import 'settings_page.dart';
@@ -10,7 +13,15 @@ import 'chat_drawer.dart';
 import 'welcome_view.dart';
 import 'chat_input.dart';
 
-void main() => runApp(const ArabicTutorApp());
+void main() {
+  // Cairo assets are bundled so font loading never needs a network connection.
+  GoogleFonts.config.allowRuntimeFetching = false;
+  LicenseRegistry.addLicense(() async* {
+    final license = await rootBundle.loadString('assets/fonts/OFL.txt');
+    yield LicenseEntryWithLineBreaks(['Cairo'], license);
+  });
+  runApp(const ArabicTutorApp());
+}
 
 class ArabicTutorApp extends StatefulWidget {
   const ArabicTutorApp({super.key});
@@ -33,8 +44,12 @@ class _ArabicTutorAppState extends State<ArabicTutorApp> {
   Widget build(BuildContext context) {
     final brightness = isDark ? Brightness.dark : Brightness.light;
     final colorScheme = ColorScheme.fromSeed(
-      seedColor: isDark ? const Color(0xFF4285F4) : const Color(0xFF2563EB),
+      seedColor: const Color(0xFF38BDF8),
       brightness: brightness,
+      surface: isDark ? const Color(0xFF1E293B) : Colors.white,
+    );
+    final textTheme = GoogleFonts.cairoTextTheme(
+      ThemeData(brightness: brightness, colorScheme: colorScheme).textTheme,
     );
     return MaterialApp(
       debugShowCheckedModeBanner: false,
@@ -42,13 +57,18 @@ class _ArabicTutorAppState extends State<ArabicTutorApp> {
         brightness: brightness,
         useMaterial3: true,
         colorScheme: colorScheme,
-        scaffoldBackgroundColor: isDark ? const Color(0xFF0E1117) : Colors.white,
+        textTheme: textTheme,
+        primaryTextTheme: GoogleFonts.cairoTextTheme(
+          ThemeData(brightness: brightness, colorScheme: colorScheme).primaryTextTheme,
+        ),
+        scaffoldBackgroundColor: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
         appBarTheme: AppBarTheme(
-          backgroundColor: isDark ? const Color(0xFF161B22) : Colors.white,
+          backgroundColor: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
           foregroundColor: colorScheme.onSurface,
+          surfaceTintColor: Colors.transparent,
         ),
         drawerTheme: DrawerThemeData(
-          backgroundColor: isDark ? const Color(0xFF161B22) : Colors.white,
+          backgroundColor: isDark ? const Color(0xFF1E293B) : Colors.white,
         ),
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
@@ -68,6 +88,7 @@ class _ArabicTutorAppState extends State<ArabicTutorApp> {
             borderSide: BorderSide(color: colorScheme.primary, width: 2),
           ),
         ),
+        dividerColor: colorScheme.outlineVariant.withValues(alpha: 0.55),
       ),
       home: Directionality(textDirection: TextDirection.rtl, child: ChatScreen(onThemeChanged: updateTheme)),
     );
@@ -230,6 +251,27 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  Future<void> _openSettings() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SettingsPage(
+          settings: _settings,
+          onThemeChanged: widget.onThemeChanged,
+          onClearAll: () {
+            setState(() {
+              _sessions.clear();
+              _activeChat = _newEmptyChat();
+            });
+            AppStorage.saveSessions(_sessions);
+          },
+        ),
+      ),
+    );
+    widget.onThemeChanged(_settings['isDark'] ?? true);
+    if (mounted) setState(() {});
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_activeChat == null) return const Scaffold(body: Center(child: CircularProgressIndicator()));
@@ -239,19 +281,37 @@ class _ChatScreenState extends State<ChatScreen> {
       appBar: AppBar(
         centerTitle: true,
         title: DropdownButtonHideUnderline(
-          child: DropdownButton<String>(
-            value: selectedModel,
-            dropdownColor: Theme.of(context).colorScheme.surface,
-            style: TextStyle(color: Theme.of(context).colorScheme.onSurface),
-            items: const [
-              DropdownMenuItem(value: 'curriculum-mode', child: Text('📖 المنهج')),
-              DropdownMenuItem(value: 'general-mode', child: Text('✨ الوضع العام')),
-              DropdownMenuItem(value: 'debate-mode', child: Text('⚔️ وضع المناظرة')),
-            ],
-            onChanged: (val) => setState(() => selectedModel = val!),
+          child: Container(
+            padding: const EdgeInsetsDirectional.only(start: 14, end: 8),
+            decoration: BoxDecoration(
+              color: Theme.of(context).colorScheme.surface,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
+            ),
+            child: DropdownButton<String>(
+              value: selectedModel,
+              isDense: true,
+              icon: const Icon(Icons.keyboard_arrow_down_rounded),
+              dropdownColor: Theme.of(context).colorScheme.surface,
+              style: TextStyle(color: Theme.of(context).colorScheme.onSurface),
+              items: const [
+                DropdownMenuItem(value: 'curriculum-mode', child: Text('📚 المنهج')),
+                DropdownMenuItem(value: 'general-mode', child: Text('🌍 العام')),
+                DropdownMenuItem(value: 'debate-mode', child: Text('⚔️ وضع المناظرة')),
+              ],
+              onChanged: (val) {
+                if (val != null) setState(() => selectedModel = val);
+              },
+            ),
           ),
         ),
-        actions: [IconButton(icon: const Icon(Icons.edit_square), onPressed: _startNewChat)],
+        actions: [
+          IconButton(
+            tooltip: 'الإعدادات',
+            icon: const Icon(Icons.settings_outlined),
+            onPressed: _openSettings,
+          ),
+        ],
       ),
       drawer: ChatDrawer(
         sessions: _sessions,
@@ -274,26 +334,7 @@ class _ChatScreenState extends State<ChatScreen> {
           });
           AppStorage.saveSessions(_sessions);
         },
-        onOpenSettings: () async {
-          await Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (_) => SettingsPage(
-                settings: _settings,
-                onThemeChanged: widget.onThemeChanged,
-                onClearAll: () {
-                  setState(() {
-                    _sessions.clear();
-                    _activeChat = _newEmptyChat();
-                  });
-                  AppStorage.saveSessions(_sessions);
-                },
-              ),
-            ),
-          );
-          widget.onThemeChanged(_settings['isDark'] ?? true);
-          setState(() {});
-        },
+        onOpenSettings: _openSettings,
       ),
       floatingActionButton: _showScrollBtn
           ? Padding(
@@ -317,8 +358,15 @@ class _ChatScreenState extends State<ChatScreen> {
                       msg: messages[idx],
                       isLastAi: messages[idx]['role'] == 'ai' && idx == messages.length - 1,
                       isLoading: _isLoading,
-                      onEdit: () => _showEditDialog('تعديل السؤال', messages[idx]['text'],
-                          (val) => _sendMessage(customText: val, editIndex: idx)),
+                      onEdit: () {
+                        final userIndex = messages[idx]['role'] == 'ai' ? idx - 1 : idx;
+                        if (userIndex < 0 || messages[userIndex]['role'] != 'user') return;
+                        _showEditDialog(
+                          'تعديل السؤال',
+                          messages[userIndex]['text'] as String? ?? '',
+                          (val) => _sendMessage(customText: val, editIndex: userIndex),
+                        );
+                      },
                       onRegenerate: () {
                         if (messages.length >= 2) {
                           final userMessage = messages[messages.length - 2];

@@ -163,6 +163,47 @@ class AppCurriculum {
     return output.toString();
   }
 
+  static String searchSavedContent(String query) {
+    final normalizedQuery = _normalizeSearchText(query);
+    if (normalizedQuery.isEmpty) return '';
+
+    const ignoredTerms = {
+      'what', 'does', 'mean', 'explain', 'tell', 'about', 'the', 'and', 'for',
+      'is', 'are', 'a', 'an', 'to', 'in', 'of', 'how', 'why', 'can', 'please',
+      'من', 'ما', 'ماذا', 'هل', 'عن', 'اشرح', 'لي', 'معنى', 'يعني', 'كيف',
+    };
+    final terms = normalizedQuery
+        .split(' ')
+        .where((term) => term.length > 1 && !ignoredTerms.contains(term))
+        .toSet();
+    if (terms.isEmpty) return '';
+
+    final results = <String>[];
+    for (final lesson in lessons) {
+      final subject = lesson['subject']!;
+      final title = lesson['title']!;
+      final matchingLines = <String>[title, ...lesson['content']!.split('\n')]
+          .map((line) => line.trim().replaceFirst(RegExp(r'^#{1,6}\s*'), ''))
+          .where((line) {
+            if (line.isEmpty) return false;
+            final normalizedLine = _normalizeSearchText(line);
+            return normalizedLine.contains(normalizedQuery) ||
+                terms.any(normalizedLine.contains);
+          })
+          .toSet();
+      if (matchingLines.isNotEmpty) {
+        results.add('**$subject — $title**\n${matchingLines.join('\n')}');
+      }
+    }
+    return results.join('\n\n');
+  }
+
+  static String _normalizeSearchText(String text) => text
+      .toLowerCase()
+      .replaceAll(RegExp(r'[\u064B-\u065F\u0670\u0640]'), '')
+      .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ')
+      .trim();
+
   static List<String> randomStarterQuestions({Random? random}) {
     final rng = random ?? Random();
     final candidates = <String>[];

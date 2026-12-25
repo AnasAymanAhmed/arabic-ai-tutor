@@ -20,7 +20,7 @@ class OfflineAiService {
       const publicDirectory = '/storage/emulated/0/Download/ArabicAITutor';
       return File('$publicDirectory/$modelFilename');
     }
-    final directory = await getApplicationSupportDirectory();
+    final directory = await getApplicationDocumentsDirectory();
     return File('${directory.path}/$modelFilename');
   }
 
@@ -37,8 +37,18 @@ class OfflineAiService {
   }
 
   static Future<String?> downloadedModelPath() async {
-    final file = await _modelFile();
-    if (await file.exists() && await file.length() > 0) return file.path;
+    final candidates = <File>[];
+    if (Platform.isAndroid && await _hasPublicStorageAccess()) {
+      candidates.add(File('/storage/emulated/0/Download/ArabicAITutor/$modelFilename'));
+    }
+    final documents = await getApplicationDocumentsDirectory();
+    candidates.add(File('${documents.path}/$modelFilename'));
+    // Support models downloaded by earlier app versions.
+    final support = await getApplicationSupportDirectory();
+    candidates.add(File('${support.path}/$modelFilename'));
+    for (final file in candidates) {
+      if (await file.exists() && await file.length() > 0) return file.path;
+    }
     return null;
   }
 
@@ -105,9 +115,19 @@ class OfflineAiService {
     _engine = null;
     _loadedModelPath = null;
     final file = await _modelFile();
-    if (await file.exists()) await file.delete();
-    final partialFile = File('${file.path}.part');
-    if (await partialFile.exists()) await partialFile.delete();
+    final candidates = <File>[file];
+    final documents = await getApplicationDocumentsDirectory();
+    candidates.add(File('${documents.path}/$modelFilename'));
+    final support = await getApplicationSupportDirectory();
+    candidates.add(File('${support.path}/$modelFilename'));
+    if (Platform.isAndroid && await _hasPublicStorageAccess()) {
+      candidates.add(File('/storage/emulated/0/Download/ArabicAITutor/$modelFilename'));
+    }
+    for (final candidate in candidates.toSet()) {
+      if (await candidate.exists()) await candidate.delete();
+      final partialFile = File('${candidate.path}.part');
+      if (await partialFile.exists()) await partialFile.delete();
+    }
   }
 
   static Stream<String> generate({
