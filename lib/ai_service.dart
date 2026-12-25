@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:google_generative_ai/google_generative_ai.dart';
 import 'package:http/http.dart' as http;
 import 'curriculum.dart';
@@ -8,13 +9,23 @@ import 'storage.dart';
 class AiService {
   static Stream<String> streamResponse({
     required String modelType,
-    required String geminiKey,
+    required String geminiGeneralKey,
+    required String geminiCurriculumKey1,
+    required String geminiCurriculumKey2,
     required String groqKey,
     required String customInstruction,
     required List<dynamic> history,
     required String userText,
+    Uint8List? imageBytes,
+    String? imageMimeType,
   }) async* {
-    final effectiveGeminiKey = AppStorage.resolveGeminiKey(geminiKey);
+    final curriculumKey = geminiCurriculumKey1.trim().isNotEmpty
+        ? geminiCurriculumKey1
+        : geminiCurriculumKey2.trim().isNotEmpty
+            ? geminiCurriculumKey2
+            : geminiGeneralKey;
+    final effectiveGeneralKey = AppStorage.resolveGeminiKey(geminiGeneralKey);
+    final effectiveCurriculumKey = AppStorage.resolveGeminiKey(curriculumKey);
     final effectiveGroqKey = AppStorage.resolveGroqKey(groqKey);
     final extra = customInstruction.isNotEmpty ? '\nتعليمات إضافية: $customInstruction' : '';
     final curriculumPrompt = '${AppCurriculum.basePrompt}$extra\nالمنهج:\n${AppCurriculum.arabicData}';
@@ -52,12 +63,50 @@ class AiService {
     }
 
     if (modelType == 'gemini-curriculum') {
-      yield* _streamGemini(effectiveGeminiKey, curriculumPrompt, history, userText);
+      yield* _streamGemini(
+        effectiveCurriculumKey,
+        curriculumPrompt,
+        history,
+        userText,
+        imageBytes: imageBytes,
+        imageMimeType: imageMimeType,
+      );
+      return;
+    }
+
+    if (modelType == 'curriculum-mode') {
+      yield* _streamGemini(
+        effectiveCurriculumKey,
+        curriculumPrompt,
+        history,
+        userText,
+        imageBytes: imageBytes,
+        imageMimeType: imageMimeType,
+      );
+      return;
+    }
+
+    if (modelType == 'general-mode') {
+      yield* _streamGemini(
+        effectiveGeneralKey,
+        generalPrompt,
+        history,
+        userText,
+        imageBytes: imageBytes,
+        imageMimeType: imageMimeType,
+      );
       return;
     }
 
     if (modelType == 'debate-mode') {
-      yield* _streamGemini(effectiveGeminiKey, debatePrompt, history, userText);
+      yield* _streamGemini(
+        effectiveCurriculumKey,
+        debatePrompt,
+        history,
+        userText,
+        imageBytes: imageBytes,
+        imageMimeType: imageMimeType,
+      );
       return;
     }
 
@@ -75,22 +124,47 @@ class AiService {
       yield '🚀 **إجابة Groq:**\n$groqAnswer\n\n---\n⏳ *جاري المراجعة بواسطة Gemini...*';
 
       final reviewPrompt = 'راجع إجابة المساعد التالي على سؤال الطالب. إذا كانت صحيحة وكاملة اكتب فقط: "✅ مراجعة Gemini: الإجابة دقيقة وكاملة." أما إذا كان بها خطأ أو نقص فاكتب التصحيح أو الإضافة باختصار مباشر.\n\nسؤال الطالب: $userText\n\nإجابة المساعد:\n$groqAnswer';
-      await for (final revChunk in _streamGemini(effectiveGeminiKey, generalPrompt, [], reviewPrompt)) {
+      await for (final revChunk in _streamGemini(effectiveGeneralKey, generalPrompt, [], reviewPrompt)) {
         yield '🚀 **إجابة Groq:**\n$groqAnswer\n\n---\n✨ **مراجعة Gemini:**\n$revChunk';
       }
     }
   }
 
-  static Stream<String> _streamGemini(String key, String sys, List<dynamic> history, String text) async* {
+  static Stream<String> _streamGemini(
+    String key,
+    String sys,
+    List<dynamic> history,
+    String text, {
+    Uint8List? imageBytes,
+    String? imageMimeType,
+  }) async* {
     final model = GenerativeModel(model: 'gemini-3.5-flash-lite', apiKey: key, systemInstruction: Content.system(sys));
     final chatHistory = <Content>[];
     for (int i = 0; i < history.length - 1; i++) {
       final m = history[i];
-      chatHistory.add(m['role'] == 'user' ? Content.text(m['text']) : Content.model([TextPart(m['text'])]));
+      if (m['role'] == 'user' && m['imageBase64'] is String) {
+        chatHistory.add(Content.multi([
+          if ((m['text'] as String? ?? '').isNotEmpty) TextPart(m['text'] as String),
+          DataPart(
+            m['imageMimeType'] as String? ?? 'image/jpeg',
+            base64Decode(m['imageBase64'] as String),
+          ),
+        ]));
+      } else {
+        chatHistory.add(m['role'] == 'user'
+            ? Content.text(m['text'] as String? ?? '')
+            : Content.model([TextPart(m['text'] as String? ?? '')]));
+      }
     }
     final chat = model.startChat(history: chatHistory);
+    final message = imageBytes == null
+        ? Content.text(text)
+        : Content.multi([
+            if (text.isNotEmpty) TextPart(text),
+            DataPart(imageMimeType ?? 'image/jpeg', imageBytes),
+          ]);
     String full = '';
-    await for (final chunk in chat.sendMessageStream(Content.text(text))) {
+    await for (final chunk in chat.sendMessageStream(message)) {
       if (chunk.text != null) {
         full += chunk.text!;
         yield full;

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'storage.dart';
 import 'ai_service.dart';
@@ -141,7 +142,7 @@ class _ChatScreenState extends State<ChatScreen> {
   Future<void> _sendMessage({
     String? customText,
     int? editIndex,
-    List<int>? imageBytes,
+    Uint8List? imageBytes,
     String? imageMimeType,
   }) async {
     final text = (customText ?? _controller.text).trim();
@@ -180,6 +181,7 @@ class _ChatScreenState extends State<ChatScreen> {
       geminiGeneralKey: _settings['geminiGeneralKey'] ?? '',
       geminiCurriculumKey1: _settings['geminiCurriculumKey1'] ?? '',
       geminiCurriculumKey2: _settings['geminiCurriculumKey2'] ?? '',
+      groqKey: _settings['groqKey'] ?? '',
       customInstruction: _settings['customInstruction'] ?? '',
       history: msgs.sublist(0, aiIdx),
       userText: text,
