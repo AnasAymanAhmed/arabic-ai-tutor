@@ -52,15 +52,13 @@ class MessageBubble extends StatelessWidget {
                       data: text.isEmpty ? '...' : text,
                       styleSheet: MarkdownStyleSheet(
                         p: const TextStyle(fontSize: 15.5, height: 1.5),
-                        strong: const TextStyle(
-                            color: Colors.lightBlueAccent, fontWeight: FontWeight.bold),
+                        strong: const TextStyle(color: Colors.lightBlueAccent, fontWeight: FontWeight.bold),
                       ),
                     ),
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (isUser)
-                    IconButton(icon: const Icon(Icons.edit, size: 16), onPressed: onEdit),
+                  if (isUser) IconButton(icon: const Icon(Icons.edit, size: 16), onPressed: onEdit),
                   if (!isUser && text.isNotEmpty) ...[
                     IconButton(
                       icon: const Icon(Icons.copy, size: 16, color: Colors.grey),
