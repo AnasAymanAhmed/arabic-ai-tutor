@@ -29,21 +29,44 @@ class _ArabicTutorAppState extends State<ArabicTutorApp> {
 
   @override
   Widget build(BuildContext context) {
+    final brightness = isDark ? Brightness.dark : Brightness.light;
+    final colorScheme = ColorScheme.fromSeed(
+      seedColor: isDark ? const Color(0xFF4285F4) : const Color(0xFF2563EB),
+      brightness: brightness,
+    );
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      theme: isDark
-          ? ThemeData(
-              brightness: Brightness.dark,
-              useMaterial3: true,
-              scaffoldBackgroundColor: const Color(0xFF0E1117),
-              colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF4285F4), brightness: Brightness.dark),
-            )
-          : ThemeData(
-              brightness: Brightness.light,
-              useMaterial3: true,
-              scaffoldBackgroundColor: Colors.white,
-              colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF2563EB), brightness: Brightness.light),
-            ),
+      theme: ThemeData(
+        brightness: brightness,
+        useMaterial3: true,
+        colorScheme: colorScheme,
+        scaffoldBackgroundColor: isDark ? const Color(0xFF0E1117) : Colors.white,
+        appBarTheme: AppBarTheme(
+          backgroundColor: isDark ? const Color(0xFF161B22) : Colors.white,
+          foregroundColor: colorScheme.onSurface,
+        ),
+        drawerTheme: DrawerThemeData(
+          backgroundColor: isDark ? const Color(0xFF161B22) : Colors.white,
+        ),
+        inputDecorationTheme: InputDecorationTheme(
+          filled: true,
+          fillColor: isDark ? colorScheme.surfaceContainerHighest : Colors.white,
+          labelStyle: TextStyle(color: colorScheme.onSurfaceVariant),
+          hintStyle: TextStyle(color: colorScheme.onSurfaceVariant),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide(color: colorScheme.outlineVariant),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide(color: colorScheme.outlineVariant),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide(color: colorScheme.primary, width: 2),
+          ),
+        ),
+      ),
       home: Directionality(textDirection: TextDirection.rtl, child: ChatScreen(onThemeChanged: updateTheme)),
     );
   }
@@ -187,16 +210,15 @@ class _ChatScreenState extends State<ChatScreen> {
   Widget build(BuildContext context) {
     if (_activeChat == null) return const Scaffold(body: Center(child: CircularProgressIndicator()));
     final messages = _activeChat!['messages'] as List;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: isDark ? const Color(0xFF161B22) : Colors.grey.shade100,
         centerTitle: true,
         title: DropdownButtonHideUnderline(
           child: DropdownButton<String>(
             value: selectedModel,
-            dropdownColor: isDark ? const Color(0xFF161B22) : Colors.white,
+            dropdownColor: Theme.of(context).colorScheme.surface,
+            style: TextStyle(color: Theme.of(context).colorScheme.onSurface),
             items: const [
               DropdownMenuItem(value: 'debate-mode', child: Text('⚔️ وضع المناظرة')),
               DropdownMenuItem(value: 'gemini-curriculum', child: Text('📖 Gemini (منهج فقط)')),
@@ -236,6 +258,7 @@ class _ChatScreenState extends State<ChatScreen> {
             MaterialPageRoute(
               builder: (_) => SettingsPage(
                 settings: _settings,
+                onThemeChanged: widget.onThemeChanged,
                 onClearAll: () {
                   setState(() {
                     _sessions.clear();
@@ -260,7 +283,7 @@ class _ChatScreenState extends State<ChatScreen> {
         children: [
           Expanded(
             child: messages.isEmpty
-                ? const WelcomeView()
+                ? WelcomeView(onQuestionSelected: (question) => _sendMessage(customText: question))
                 : ListView.builder(
                     controller: _scrollController,
                     padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),

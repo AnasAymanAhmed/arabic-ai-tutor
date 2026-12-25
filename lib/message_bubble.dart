@@ -26,7 +26,7 @@ class MessageBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isUser = msg['role'] == 'user';
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final colorScheme = Theme.of(context).colorScheme;
     final text = msg['text'] ?? '';
 
     return TweenAnimationBuilder<double>(
@@ -44,29 +44,27 @@ class MessageBubble extends StatelessWidget {
           margin: const EdgeInsets.symmetric(vertical: 5),
           padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
           decoration: BoxDecoration(
-            color: isUser
-                ? const Color(0xFF2563EB)
-                : (isDark ? const Color(0xFF161B22) : Colors.grey.shade100),
+            color: isUser ? colorScheme.primary : colorScheme.surface,
             borderRadius: BorderRadius.circular(14),
-            border: isUser ? null : Border.all(color: isDark ? Colors.grey.shade800 : Colors.grey.shade300),
+            border: isUser ? null : Border.all(color: colorScheme.outlineVariant),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               isUser
-                  ? Text(text, style: const TextStyle(fontSize: 15.5, color: Colors.white))
+                  ? Text(text, style: TextStyle(fontSize: 15.5, color: colorScheme.onPrimary))
                   : MarkdownBody(
                       data: text.isEmpty ? '...' : _cleanText(text),
                       styleSheet: MarkdownStyleSheet(
-                        p: TextStyle(fontSize: 15.5, height: 1.5, color: isDark ? Colors.white : Colors.black87),
-                        h1: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: isDark ? Colors.lightBlueAccent : Colors.blue.shade800),
-                        h2: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: isDark ? Colors.lightBlueAccent : Colors.blue.shade800),
-                        h3: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: isDark ? Colors.lightBlueAccent : Colors.blue.shade800),
-                        blockquote: TextStyle(color: isDark ? Colors.amberAccent : Colors.brown.shade900),
+                        p: TextStyle(fontSize: 15.5, height: 1.5, color: colorScheme.onSurface),
+                        h1: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: colorScheme.primary),
+                        h2: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: colorScheme.primary),
+                        h3: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: colorScheme.primary),
+                        blockquote: TextStyle(color: colorScheme.onSurfaceVariant),
                         blockquoteDecoration: BoxDecoration(
-                          color: isDark ? const Color(0xFF21262D) : Colors.amber.shade50,
+                          color: colorScheme.surfaceContainerHigh,
                           borderRadius: BorderRadius.circular(8),
-                          border: const Border(right: BorderSide(color: Colors.amber, width: 3)),
+                          border: Border(right: BorderSide(color: colorScheme.tertiary, width: 3)),
                         ),
                       ),
                     ),
@@ -77,7 +75,10 @@ class MessageBubble extends StatelessWidget {
                   if (isUser)
                     InkWell(
                       onTap: onEdit,
-                      child: const Padding(padding: EdgeInsets.all(4), child: Icon(Icons.edit, size: 15, color: Colors.white70)),
+                      child: Padding(
+                        padding: const EdgeInsets.all(4),
+                        child: Icon(Icons.edit, size: 15, color: colorScheme.onPrimary.withValues(alpha: 0.8)),
+                      ),
                     ),
                   if (!isUser && text.isNotEmpty) ...[
                     InkWell(
@@ -87,18 +88,27 @@ class MessageBubble extends StatelessWidget {
                           const SnackBar(content: Text('تم النسخ'), duration: Duration(seconds: 1)),
                         );
                       },
-                      child: const Padding(padding: EdgeInsets.all(4), child: Icon(Icons.copy, size: 15, color: Colors.grey)),
+                      child: Padding(
+                        padding: const EdgeInsets.all(4),
+                        child: Icon(Icons.copy, size: 15, color: colorScheme.onSurfaceVariant),
+                      ),
                     ),
                     const SizedBox(width: 6),
                     InkWell(
                       onTap: () => Share.share(_cleanText(text)),
-                      child: const Padding(padding: EdgeInsets.all(4), child: Icon(Icons.share, size: 15, color: Colors.grey)),
+                      child: Padding(
+                        padding: const EdgeInsets.all(4),
+                        child: Icon(Icons.share, size: 15, color: colorScheme.onSurfaceVariant),
+                      ),
                     ),
                     if (isLastAi && !isLoading) ...[
                       const SizedBox(width: 6),
                       InkWell(
                         onTap: onRegenerate,
-                        child: const Padding(padding: EdgeInsets.all(4), child: Icon(Icons.refresh, size: 16, color: Colors.blueAccent)),
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: Icon(Icons.refresh, size: 16, color: colorScheme.primary),
+                        ),
                       ),
                     ],
                   ],

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:google_generative_ai/google_generative_ai.dart';
 import 'package:http/http.dart' as http;
 import 'curriculum.dart';
+import 'offline_ai_service.dart';
 import 'storage.dart';
 
 class AiService {
@@ -21,8 +22,32 @@ class AiService {
     final generalPrompt = 'أنت مدرس خبير لجميع مواد الصف الأول الثانوي. ادخل في الإجابة مباشرة بدون مقدمات أو خواتيم.$extra';
 
     if (modelType == 'offline-model') {
-      final matches = AppCurriculum.arabicData.split('\n').where((l) => l.contains(userText)).join('\n');
-      yield matches.isNotEmpty ? '📴 **نتيجة بدون نت:**\n$matches' : '📴 لم أجد هذه الكلمة في الجزء المحفوظ من المنهج.';
+      final modelPath = await OfflineAiService.downloadedModelPath();
+      if (modelPath != null) {
+        final offlinePrompt =
+            '${AppCurriculum.basePrompt}$extra\nالمنهج:\n${AppCurriculum.arabicData}';
+        yield* OfflineAiService.generate(
+          modelPath: modelPath,
+          systemPrompt: offlinePrompt,
+          history: history,
+          userText: userText,
+        );
+        return;
+      }
+
+      final keywords = userText
+          .toLowerCase()
+          .split(RegExp(r'[\s،؛,.؟?!]+'))
+          .where((word) => word.length > 2)
+          .toList();
+      final matches = AppCurriculum.arabicData
+          .split('\n')
+          .where((line) => keywords.any((word) => line.toLowerCase().contains(word)))
+          .toSet()
+          .join('\n');
+      yield matches.isNotEmpty
+          ? '📴 **نتيجة البحث المحلي:**\n$matches\n\nلإجابات ذكية دون إنترنت، نزّل نموذج 1 GB من الإعدادات.'
+          : '📴 لم أجد كلمة مطابقة في المنهج المحفوظ. نزّل نموذج 1 GB من الإعدادات لإجابات ذكية دون إنترنت.';
       return;
     }
 

@@ -16,10 +16,11 @@ class ChatInput extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
       padding: const EdgeInsets.all(8),
-      color: isDark ? const Color(0xFF161B22) : Colors.grey.shade200,
+      color: colorScheme.surface,
       child: Row(
         children: [
           Expanded(
@@ -27,16 +28,19 @@ class ChatInput extends StatelessWidget {
               controller: controller,
               decoration: InputDecoration(
                 hintText: 'اكتب سؤالك هنا...',
-                filled: true,
-                fillColor: isDark ? const Color(0xFF0E1117) : Colors.white,
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(25), borderSide: BorderSide.none),
+                fillColor: isDark ? colorScheme.surfaceContainerHighest : colorScheme.surface,
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(25)),
               ),
+              style: TextStyle(color: colorScheme.onSurface),
             ),
           ),
           const SizedBox(width: 8),
           isLoading
               ? IconButton.filled(
-                  style: IconButton.styleFrom(backgroundColor: Colors.redAccent),
+                  style: IconButton.styleFrom(
+                    backgroundColor: colorScheme.error,
+                    foregroundColor: colorScheme.onError,
+                  ),
                   onPressed: onStop,
                   icon: const Icon(Icons.stop),
                 )
