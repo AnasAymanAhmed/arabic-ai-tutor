@@ -21,124 +21,204 @@ class MessageBubble extends StatelessWidget {
     required this.onRegenerate,
   });
 
-  String _cleanText(String raw) {
-    return raw.replaceAll('**', '');
-  }
-
   @override
   Widget build(BuildContext context) {
     final isUser = msg['role'] == 'user';
     final colorScheme = Theme.of(context).colorScheme;
-    final text = msg['text'] ?? '';
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final text = msg['text'] as String? ?? '';
+    final userColor = isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0);
 
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0, end: 1),
       duration: const Duration(milliseconds: 260),
       curve: Curves.easeOutCubic,
-      builder: (_, val, child) => Opacity(
-        opacity: val,
-        child: Transform.translate(offset: Offset(0, 10 * (1 - val)), child: child),
+      builder: (_, value, child) => Opacity(
+        opacity: value,
+        child: Transform.translate(offset: Offset(0, 10 * (1 - value)), child: child),
       ),
       child: Align(
-        alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+        alignment: isUser ? AlignmentDirectional.centerEnd : AlignmentDirectional.centerStart,
         child: Container(
-          constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.86),
-          margin: const EdgeInsets.symmetric(vertical: 5),
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-          decoration: BoxDecoration(
-            color: isUser ? colorScheme.primary : colorScheme.surface,
-            borderRadius: BorderRadius.circular(14),
-            border: isUser ? null : Border.all(color: colorScheme.outlineVariant),
+          constraints: BoxConstraints(
+            maxWidth: MediaQuery.of(context).size.width * (isUser ? 0.86 : 0.98),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              isUser
-                  ? Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (msg['imageBase64'] is String)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 8),
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(10),
-                              child: Image.memory(
-                                base64Decode(msg['imageBase64'] as String),
-                                width: 240,
-                                height: 240,
-                                fit: BoxFit.cover,
+          margin: const EdgeInsets.symmetric(vertical: 8),
+          padding: isUser ? const EdgeInsets.fromLTRB(15, 11, 15, 7) : EdgeInsets.zero,
+          decoration: isUser
+              ? BoxDecoration(
+                  color: userColor,
+                  borderRadius: BorderRadius.circular(22),
+                )
+              : null,
+          child: isUser
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (msg['imageBase64'] is String)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(16),
+                          child: Image.memory(
+                            base64Decode(msg['imageBase64'] as String),
+                            width: 240,
+                            height: 240,
+                            fit: BoxFit.cover,
+                          ),
+                        ),
+                      ),
+                    if (text.isNotEmpty)
+                      Text(
+                        text,
+                        style: TextStyle(
+                          fontSize: 15.5,
+                          height: 1.55,
+                          color: colorScheme.onSurface,
+                        ),
+                      ),
+                    _ActionIcon(
+                      tooltip: 'تعديل',
+                      icon: Icons.edit_outlined,
+                      onTap: onEdit,
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ],
+                )
+              : Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      margin: const EdgeInsetsDirectional.only(top: 3, end: 10),
+                      padding: const EdgeInsets.all(7),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: colorScheme.primary.withValues(alpha: 0.12),
+                        boxShadow: [
+                          BoxShadow(
+                            color: colorScheme.primary.withValues(alpha: 0.18),
+                            blurRadius: 12,
+                          ),
+                        ],
+                      ),
+                      child: Icon(
+                        Icons.auto_awesome_rounded,
+                        size: 17,
+                        color: colorScheme.primary,
+                      ),
+                    ),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          MarkdownBody(
+                            data: text.isEmpty ? '...' : text,
+                            styleSheet: MarkdownStyleSheet(
+                              p: TextStyle(fontSize: 15.5, height: 1.65, color: colorScheme.onSurface),
+                              h1: TextStyle(
+                                fontSize: 20,
+                                height: 1.6,
+                                fontWeight: FontWeight.bold,
+                                color: colorScheme.onSurface,
+                              ),
+                              h2: TextStyle(
+                                fontSize: 18,
+                                height: 1.6,
+                                fontWeight: FontWeight.bold,
+                                color: colorScheme.onSurface,
+                              ),
+                              h3: TextStyle(
+                                fontSize: 16,
+                                height: 1.6,
+                                fontWeight: FontWeight.bold,
+                                color: colorScheme.onSurface,
+                              ),
+                              listBullet: TextStyle(
+                                fontSize: 15.5,
+                                height: 1.6,
+                                color: colorScheme.onSurface,
+                              ),
+                              blockquote: TextStyle(color: colorScheme.onSurfaceVariant),
+                              blockquoteDecoration: BoxDecoration(
+                                color: colorScheme.surfaceContainerHigh,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border(
+                                  right: BorderSide(color: colorScheme.tertiary, width: 3),
+                                ),
                               ),
                             ),
                           ),
-                        if (text.isNotEmpty)
-                          Text(text, style: TextStyle(fontSize: 15.5, color: colorScheme.onPrimary)),
-                      ],
-                    )
-                  : MarkdownBody(
-                      data: text.isEmpty ? '...' : _cleanText(text),
-                      styleSheet: MarkdownStyleSheet(
-                        p: TextStyle(fontSize: 15.5, height: 1.5, color: colorScheme.onSurface),
-                        h1: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: colorScheme.primary),
-                        h2: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: colorScheme.primary),
-                        h3: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: colorScheme.primary),
-                        blockquote: TextStyle(color: colorScheme.onSurfaceVariant),
-                        blockquoteDecoration: BoxDecoration(
-                          color: colorScheme.surfaceContainerHigh,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border(right: BorderSide(color: colorScheme.tertiary, width: 3)),
-                        ),
+                          if (text.isNotEmpty)
+                            Wrap(
+                              spacing: 3,
+                              children: [
+                                _ActionIcon(
+                                  tooltip: 'نسخ',
+                                  icon: Icons.copy_all_outlined,
+                                  onTap: () {
+                                    Clipboard.setData(ClipboardData(text: text));
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text('تم النسخ'),
+                                        duration: Duration(seconds: 1),
+                                      ),
+                                    );
+                                  },
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
+                                _ActionIcon(
+                                  tooltip: 'مشاركة',
+                                  icon: Icons.share_outlined,
+                                  onTap: () => Share.share(text),
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
+                                if (isLastAi && !isLoading) ...[
+                                  _ActionIcon(
+                                    tooltip: 'إعادة التوليد',
+                                    icon: Icons.refresh_rounded,
+                                    onTap: onRegenerate,
+                                    color: colorScheme.onSurfaceVariant,
+                                  ),
+                                  _ActionIcon(
+                                    tooltip: 'تعديل السؤال',
+                                    icon: Icons.edit_outlined,
+                                    onTap: onEdit,
+                                    color: colorScheme.onSurfaceVariant,
+                                  ),
+                                ],
+                              ],
+                            ),
+                        ],
                       ),
                     ),
-              const SizedBox(height: 2),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (isUser)
-                    InkWell(
-                      onTap: onEdit,
-                      child: Padding(
-                        padding: const EdgeInsets.all(4),
-                        child: Icon(Icons.edit, size: 15, color: colorScheme.onPrimary.withValues(alpha: 0.8)),
-                      ),
-                    ),
-                  if (!isUser && text.isNotEmpty) ...[
-                    InkWell(
-                      onTap: () {
-                        Clipboard.setData(ClipboardData(text: _cleanText(text)));
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('تم النسخ'), duration: Duration(seconds: 1)),
-                        );
-                      },
-                      child: Padding(
-                        padding: const EdgeInsets.all(4),
-                        child: Icon(Icons.copy, size: 15, color: colorScheme.onSurfaceVariant),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    InkWell(
-                      onTap: () => Share.share(_cleanText(text)),
-                      child: Padding(
-                        padding: const EdgeInsets.all(4),
-                        child: Icon(Icons.share, size: 15, color: colorScheme.onSurfaceVariant),
-                      ),
-                    ),
-                    if (isLastAi && !isLoading) ...[
-                      const SizedBox(width: 6),
-                      InkWell(
-                        onTap: onRegenerate,
-                        child: Padding(
-                          padding: const EdgeInsets.all(4),
-                          child: Icon(Icons.refresh, size: 16, color: colorScheme.primary),
-                        ),
-                      ),
-                    ],
                   ],
-                ],
-              ),
-            ],
-          ),
+                ),
         ),
       ),
     );
   }
+}
+
+class _ActionIcon extends StatelessWidget {
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback onTap;
+  final Color color;
+
+  const _ActionIcon({
+    required this.tooltip,
+    required this.icon,
+    required this.onTap,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+        tooltip: tooltip,
+        visualDensity: VisualDensity.compact,
+        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+        padding: const EdgeInsets.all(5),
+        onPressed: onTap,
+        icon: Icon(icon, size: 16, color: color),
+      );
 }

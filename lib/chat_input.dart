@@ -120,84 +120,145 @@ class _ChatInputState extends State<ChatInput> {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    return Container(
-      padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
-      color: colorScheme.surface,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (_imageBytes != null)
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
-                      child: Image.memory(
-                        _imageBytes!,
-                        width: 88,
-                        height: 88,
-                        fit: BoxFit.cover,
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 6, 14, 10),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (_imageBytes != null)
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(15),
+                        child: Image.memory(
+                          _imageBytes!,
+                          width: 88,
+                          height: 88,
+                          fit: BoxFit.cover,
+                        ),
                       ),
-                    ),
-                    PositionedDirectional(
-                      top: -8,
-                      end: -8,
-                      child: IconButton.filledTonal(
-                        visualDensity: VisualDensity.compact,
-                        onPressed: () => setState(() {
-                          _imageBytes = null;
-                          _imageMimeType = null;
-                        }),
-                        icon: const Icon(Icons.close, size: 16),
+                      PositionedDirectional(
+                        top: -8,
+                        end: -8,
+                        child: IconButton.filledTonal(
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => setState(() {
+                            _imageBytes = null;
+                            _imageMimeType = null;
+                          }),
+                          icon: const Icon(Icons.close, size: 16),
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
+              ),
+            Container(
+              padding: const EdgeInsetsDirectional.fromSTEB(8, 5, 7, 5),
+              decoration: BoxDecoration(
+                color: colorScheme.surface,
+                borderRadius: BorderRadius.circular(28),
+                border: Border.all(color: colorScheme.outlineVariant.withValues(alpha: 0.75)),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: isDark ? 0.14 : 0.06),
+                    blurRadius: 22,
+                    offset: const Offset(0, 5),
+                  ),
+                ],
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  IconButton(
+                    tooltip: 'إرفاق صورة أو استخدام الكاميرا',
+                    onPressed: widget.isLoading ? null : _showImageSourceMenu,
+                    icon: const Icon(Icons.add_photo_alternate_outlined),
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                  Expanded(
+                    child: TextField(
+                      controller: widget.controller,
+                      minLines: 1,
+                      maxLines: 5,
+                      textInputAction: TextInputAction.send,
+                      decoration: const InputDecoration(
+                        hintText: 'اكتب سؤالك هنا...',
+                        filled: false,
+                        contentPadding: EdgeInsets.symmetric(vertical: 13, horizontal: 4),
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                      ),
+                      style: TextStyle(color: colorScheme.onSurface),
+                      onSubmitted: (_) {
+                        if (!widget.isLoading) _send();
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  _ActionButton(
+                    isLoading: widget.isLoading,
+                    enabled: widget.controller.text.trim().isNotEmpty || _imageBytes != null,
+                    onPressed: widget.isLoading ? widget.onStop : _send,
+                    colorScheme: colorScheme,
+                  ),
+                ],
               ),
             ),
-          Row(
-            children: [
-              IconButton(
-                tooltip: 'إرفاق صورة أو استخدام الكاميرا',
-                onPressed: widget.isLoading ? null : _showImageSourceMenu,
-                icon: const Icon(Icons.attach_file),
-              ),
-              Expanded(
-                child: TextField(
-                  controller: widget.controller,
-                  decoration: InputDecoration(
-                    hintText: 'اكتب سؤالك هنا...',
-                    fillColor: isDark ? colorScheme.surfaceContainerHighest : colorScheme.surface,
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(25)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ActionButton extends StatelessWidget {
+  final bool isLoading;
+  final bool enabled;
+  final VoidCallback onPressed;
+  final ColorScheme colorScheme;
+
+  const _ActionButton({
+    required this.isLoading,
+    required this.enabled,
+    required this.onPressed,
+    required this.colorScheme,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final active = isLoading || enabled;
+    final color = isLoading ? colorScheme.error : colorScheme.primary;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 2),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: active ? color : colorScheme.surfaceContainerHighest,
+          boxShadow: active
+              ? [
+                  BoxShadow(
+                    color: color.withValues(alpha: 0.38),
+                    blurRadius: 14,
+                    spreadRadius: 1,
                   ),
-                  style: TextStyle(color: colorScheme.onSurface),
-                  textInputAction: TextInputAction.send,
-                  onSubmitted: (_) {
-                    if (!widget.isLoading) _send();
-                  },
-                ),
-              ),
-              const SizedBox(width: 8),
-              widget.isLoading
-                  ? IconButton.filled(
-                      style: IconButton.styleFrom(
-                        backgroundColor: colorScheme.error,
-                        foregroundColor: colorScheme.onError,
-                      ),
-                      onPressed: widget.onStop,
-                      icon: const Icon(Icons.stop),
-                    )
-                  : IconButton.filled(
-                      onPressed: widget.controller.text.trim().isNotEmpty || _imageBytes != null ? _send : null,
-                      icon: const Icon(Icons.send_rounded),
-                    ),
-            ],
-          ),
-        ],
+                ]
+              : null,
+        ),
+        child: IconButton(
+          tooltip: isLoading ? 'إيقاف' : 'إرسال',
+          onPressed: active ? onPressed : null,
+          color: active ? colorScheme.onPrimary : colorScheme.onSurfaceVariant,
+          icon: Icon(isLoading ? Icons.stop_rounded : Icons.arrow_upward_rounded),
+        ),
       ),
     );
   }

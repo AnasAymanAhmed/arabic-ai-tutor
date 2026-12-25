@@ -29,8 +29,29 @@ class AiService {
     final effectiveGroqKey = AppStorage.resolveGroqKey(groqKey);
     final extra = customInstruction.isNotEmpty ? '\nتعليمات إضافية: $customInstruction' : '';
     final curriculumPrompt = '${AppCurriculum.basePrompt}$extra\nالمنهج:\n${AppCurriculum.arabicData}';
-    final debatePrompt = '${AppCurriculum.debatePrompt}$extra\nالمنهج:\n${AppCurriculum.arabicData}';
     final generalPrompt = 'أنت مدرس خبير لجميع مواد الصف الأول الثانوي. ادخل في الإجابة مباشرة بدون مقدمات أو خواتيم.$extra';
+
+    if (modelType == 'debate-mode') {
+      final modelPath = await OfflineAiService.downloadedModelPath();
+      if (modelPath != null) {
+        final context = AppCurriculum.relevantContent(userText);
+        final offlinePrompt = '${AppCurriculum.debatePrompt}$extra\n'
+            'استخدم هذا المحتوى المحفوظ فقط:\n$context';
+        yield* OfflineAiService.generate(
+          modelPath: modelPath,
+          systemPrompt: offlinePrompt,
+          history: history,
+          userText: userText,
+        );
+        return;
+      }
+
+      final matches = AppCurriculum.searchSavedContent(userText);
+      yield matches.isNotEmpty
+          ? '📴 **نتيجة البحث في المنهج المحفوظ:**\n$matches'
+          : '📴 لم أجد تطابقًا في المنهج المحفوظ (الدروس العربية وملفا English.md وscience.md).';
+      return;
+    }
 
     if (modelType == 'offline-model') {
       final modelPath = await OfflineAiService.downloadedModelPath();
@@ -90,18 +111,6 @@ class AiService {
       yield* _streamGemini(
         effectiveGeneralKey,
         generalPrompt,
-        history,
-        userText,
-        imageBytes: imageBytes,
-        imageMimeType: imageMimeType,
-      );
-      return;
-    }
-
-    if (modelType == 'debate-mode') {
-      yield* _streamGemini(
-        effectiveCurriculumKey,
-        debatePrompt,
         history,
         userText,
         imageBytes: imageBytes,

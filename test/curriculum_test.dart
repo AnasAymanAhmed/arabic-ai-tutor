@@ -64,4 +64,28 @@ void main() {
     expect(content.englishContent, contains('heritage means تراث'));
     expect(content.scienceContent, contains('universal solvent'));
   });
+
+  test('searches cached curriculum in both English and Arabic', () {
+    final content = CurriculumContent.fromJson(
+      jsonEncode({
+        'schema_version': 1,
+        'grade': 'الصف الأول الثانوي',
+        'system_instructions': {'tutor': 'تعليمات المدرس', 'debate': 'تعليمات الحوار'},
+        'lessons': [
+          {'subject': 'اللغة العربية', 'title': 'الأفعال', 'content': 'يحقق الطالب هدفه.'},
+        ],
+        'books': {
+          'english': '# Vocabulary\nachieve means يحقق or ينجز',
+          'science': '# Matter\nMatter is a universal solvent.',
+        },
+      }),
+    );
+    AppCurriculum.activate(content);
+
+    expect(AppCurriculum.searchSavedContent('ACHIEVE'), contains('achieve means يحقق'));
+    expect(AppCurriculum.searchSavedContent('يحقق'), contains('achieve means يحقق'));
+    expect(AppCurriculum.searchSavedContent('يحقق'), contains('يحقق الطالب هدفه'));
+    expect(AppCurriculum.searchSavedContent('SOLVENT'), contains('Matter is a universal solvent.'));
+    expect(AppCurriculum.searchSavedContent('not-in-the-curriculum'), isEmpty);
+  });
 }

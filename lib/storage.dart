@@ -25,7 +25,22 @@ class AppStorage {
     final cachedJson = prefs.getString(_curriculumCacheKey);
     if (cachedJson != null) {
       try {
-        AppCurriculum.activate(CurriculumContent.fromJson(cachedJson));
+        var content = CurriculumContent.fromJson(cachedJson);
+        var decoded = jsonDecode(cachedJson) as Map<String, dynamic>;
+        if (content.englishContent.isEmpty || content.scienceContent.isEmpty) {
+          final books = Map<String, dynamic>.from(
+            decoded['books'] is Map<String, dynamic> ? decoded['books'] as Map<String, dynamic> : {},
+          );
+          if (content.englishContent.isEmpty) {
+            books['english'] = await rootBundle.loadString('books/English.md');
+          }
+          if (content.scienceContent.isEmpty) {
+            books['science'] = await rootBundle.loadString('books/science.md');
+          }
+          decoded['books'] = books;
+          content = CurriculumContent.fromJson(jsonEncode(decoded));
+        }
+        AppCurriculum.activate(content);
       } on FormatException catch (error) {
         debugPrint('تعذر تحميل نسخة المنهج المحفوظة: $error');
         await prefs.remove(_curriculumCacheKey);
