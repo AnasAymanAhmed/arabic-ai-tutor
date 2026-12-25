@@ -18,11 +18,11 @@ jobs:
           cache: true
       - name: Initialize Flutter Project
         run: |
-          cp lib/main.dart /tmp/main.dart || true
+          mkdir -p /tmp/lib_backup && cp -r lib/* /tmp/lib_backup/ || true
           flutter create . --project-name arabic_ai_tutor --org com.anas.tutor
-          cp /tmp/main.dart lib/main.dart || true
+          cp -r /tmp/lib_backup/* lib/ || true
           sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <application/' android/app/src/main/AndroidManifest.xml
-          flutter pub add google_generative_ai shared_preferences
+          flutter pub add google_generative_ai shared_preferences http flutter_markdown share_plus
       - name: Build APK
         run: flutter build apk --release
       - name: Upload APK
