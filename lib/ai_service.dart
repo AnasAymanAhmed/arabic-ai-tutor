@@ -48,7 +48,7 @@ class AiService {
   }
 
   static Stream<String> _streamGemini(String key, String sys, List<dynamic> history, String text) async* {
-    final model = GenerativeModel(model: 'gemini-3.5-flash-lite', apiKey: key, systemInstruction: Content.system(sys));
+    final model = GenerativeModel(model: 'gemini-2.5-flash', apiKey: key, systemInstruction: Content.system(sys));
     final chatHistory = <Content>[];
     for (int i = 0; i < history.length - 1; i++) {
       final m = history[i];
@@ -68,7 +68,7 @@ class AiService {
     final msgs = <Map<String, String>>[
       {'role': 'system', 'content': sys},
       for (final m in history) {'role': m['role'] == 'user' ? 'user' : 'assistant', 'content': m['text']},
-      if (history.isEmpty) {'role': 'user', 'content': text},
+      {'role': 'user', 'content': text},
     ];
     final uri = Uri.https(['api', 'groq', 'com'].join('.'), '/openai/v1/chat/completions');
     final req = http.Request('POST', uri)

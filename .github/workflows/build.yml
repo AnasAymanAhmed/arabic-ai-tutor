@@ -16,14 +16,12 @@ jobs:
         with:
           channel: 'stable'
           cache: true
-      - name: Initialize Flutter Project
+      - name: Initialize Android Platform
         run: |
-          mkdir -p /tmp/lib_backup && cp -r lib/* /tmp/lib_backup/ || true
-          flutter create . --project-name arabic_ai_tutor --org com.anas.tutor
-          cp -r /tmp/lib_backup/* lib/ || true
-          sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <application/' android/app/src/main/AndroidManifest.xml
-          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/' android/app/build.gradle.kts || sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 24/' android/app/build.gradle || true
-          flutter pub add google_generative_ai shared_preferences http flutter_markdown share_plus flutter_gemma path_provider
+          flutter create --platforms=android --project-name arabic_ai_tutor --org com.anas.tutor .
+          flutter pub get
+          sed -i '/<application/i\    <uses-permission android:name="android.permission.INTERNET"/>' android/app/src/main/AndroidManifest.xml
+          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/' android/app/build.gradle.kts || sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 24/' android/app/build.gradle
       - name: Build APK
         run: flutter build apk --release
       - name: Upload APK
