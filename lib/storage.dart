@@ -7,7 +7,6 @@ import 'curriculum.dart';
 
 class AppStorage {
   static const String geminiKeyDefault = String.fromEnvironment('GEMINI_API_KEY');
-  static const String groqKeyDefault = String.fromEnvironment('GROQ_API_KEY');
   static const String _curriculumCacheKey = 'curriculum_json';
   static const String _curriculumUpdatedKey = 'curriculum_updated_at';
   static final Uri _curriculumUrl = Uri.https(

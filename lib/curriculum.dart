@@ -1,14 +1,19 @@
 import 'dart:convert';
+import 'dart:math';
 
 class CurriculumContent {
   final String basePrompt;
   final String debatePrompt;
   final List<Map<String, String>> lessons;
+  final String englishContent;
+  final String scienceContent;
 
   const CurriculumContent({
     required this.basePrompt,
     required this.debatePrompt,
     required this.lessons,
+    this.englishContent = '',
+    this.scienceContent = '',
   });
 
   factory CurriculumContent.fromJson(String source) {
@@ -52,16 +57,42 @@ class CurriculumContent {
     if (basePrompt.isEmpty || debatePrompt.isEmpty) {
       throw const FormatException('تعليمات المدرس لا يمكن أن تكون فارغة.');
     }
+    final books = decoded['books'];
+    final englishContent = books is Map<String, dynamic> && books['english'] is String
+        ? books['english'] as String
+        : '';
+    final scienceContent = books is Map<String, dynamic> && books['science'] is String
+        ? books['science'] as String
+        : '';
+    lessons.addAll(_markdownLessons('اللغة الإنجليزية', englishContent));
+    lessons.addAll(_markdownLessons('العلوم المتكاملة', scienceContent));
     return CurriculumContent(
       basePrompt: basePrompt,
       debatePrompt: debatePrompt,
       lessons: List.unmodifiable(lessons),
+      englishContent: englishContent,
+      scienceContent: scienceContent,
     );
   }
 
   String get lessonText => lessons
       .map((lesson) => '[${lesson['subject']} - ${lesson['title']}]:\n${lesson['content']}')
       .join('\n\n');
+
+  static List<Map<String, String>> _markdownLessons(String subject, String markdown) {
+    if (markdown.trim().isEmpty) return [];
+    final lessons = <Map<String, String>>[];
+    final heading = RegExp(r'^(?:#{1,3})\s+(.+)$', multiLine: true);
+    final matches = heading.allMatches(markdown).toList();
+    for (var i = 0; i < matches.length; i++) {
+      final match = matches[i];
+      final title = match.group(1)!.trim();
+      final end = i + 1 < matches.length ? matches[i + 1].start : markdown.length;
+      final content = markdown.substring(match.end, end).trim();
+      if (content.isNotEmpty) lessons.add({'subject': subject, 'title': title, 'content': content});
+    }
+    return lessons;
+  }
 }
 
 class AppCurriculum {
@@ -91,11 +122,61 @@ class AppCurriculum {
   static String debatePrompt = _defaultDebatePrompt;
   static String arabicData = _defaultArabicData;
   static List<Map<String, String>> lessons = const [];
+  static String englishContent = '';
+  static String scienceContent = '';
 
   static void activate(CurriculumContent content) {
     basePrompt = content.basePrompt;
     debatePrompt = content.debatePrompt;
     lessons = content.lessons;
     arabicData = content.lessonText;
+    englishContent = content.englishContent;
+    scienceContent = content.scienceContent;
+  }
+
+  static String relevantContent(String question, {int maxCharacters = 9000}) {
+    final terms = question
+        .toLowerCase()
+        .split(RegExp(r'[\s،؛,.؟?!:()]+'))
+        .where((term) => term.length > 1)
+        .toSet();
+    if (terms.isEmpty) return arabicData.substring(0, min(arabicData.length, maxCharacters));
+
+    final scored = lessons.map((lesson) {
+      final text = '[${lesson['subject']} - ${lesson['title']}]:\n${lesson['content']}';
+      final lower = text.toLowerCase();
+      final score = terms.where(lower.contains).length;
+      return (score: score, text: text);
+    }).where((entry) => entry.score > 0).toList()
+      ..sort((a, b) => b.score.compareTo(a.score));
+    final output = StringBuffer();
+    for (final entry in scored) {
+      if (output.length + entry.text.length > maxCharacters) {
+        final remaining = maxCharacters - output.length;
+        if (remaining > 0) output.write(entry.text.substring(0, min(remaining, entry.text.length)));
+        break;
+      }
+      if (output.isNotEmpty) output.write('\n\n');
+      output.write(entry.text);
+    }
+    if (output.isEmpty) return arabicData.substring(0, min(arabicData.length, maxCharacters));
+    return output.toString();
+  }
+
+  static List<String> randomStarterQuestions({Random? random}) {
+    final rng = random ?? Random();
+    final candidates = <String>[];
+    for (final lesson in lessons) {
+      final title = lesson['title']!.trim();
+      if (title.isNotEmpty) candidates.add('اشرح لي $title');
+      final content = lesson['content']!;
+      final wordPattern = RegExp(r'[\p{L}][\p{L}\p{M}-]{2,}', unicode: true);
+      for (final match in wordPattern.allMatches(content)) {
+        final word = match.group(0)!;
+        if (word.length < 20) candidates.add('ما معنى $word؟');
+      }
+    }
+    candidates.shuffle(rng);
+    return candidates.toSet().take(3).toList();
   }
 }
