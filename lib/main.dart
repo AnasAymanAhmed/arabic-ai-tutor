@@ -1,0 +1,261 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'storage.dart';
+import 'ai_service.dart';
+import 'settings_page.dart';
+import 'message_bubble.dart';
+import 'chat_drawer.dart';
+import 'welcome_view.dart';
+import 'chat_input.dart';
+
+void main() => runApp(const ArabicTutorApp());
+
+class ArabicTutorApp extends StatelessWidget {
+  const ArabicTutorApp({super.key});
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        brightness: Brightness.dark,
+        useMaterial3: true,
+        scaffoldBackgroundColor: const Color(0xFF0E1117),
+        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF4285F4), brightness: Brightness.dark),
+      ),
+      home: const Directionality(textDirection: TextDirection.rtl, child: ChatScreen()),
+    );
+  }
+}
+
+class ChatScreen extends StatefulWidget {
+  const ChatScreen({super.key});
+  @override
+  State<ChatScreen> createState() => _ChatScreenState();
+}
+
+class _ChatScreenState extends State<ChatScreen> {
+  String selectedModel = 'gemini-3.5-flash-lite';
+  final TextEditingController _controller = TextEditingController();
+  final ScrollController _scrollController = ScrollController();
+  List<Map<String, dynamic>> _sessions = [];
+  Map<String, dynamic> _settings = {};
+  Map<String, dynamic>? _activeChat;
+  bool _isLoading = false;
+  bool _showScrollBtn = false;
+  StreamSubscription<String>? _streamSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _initData();
+    _scrollController.addListener(() {
+      if (!_scrollController.hasClients) return;
+      final atBottom = _scrollController.position.pixels >= _scrollController.position.maxScrollExtent - 90;
+      if (_showScrollBtn == atBottom) setState(() => _showScrollBtn = !atBottom);
+    });
+  }
+
+  Future<void> _initData() async {
+    final s = await AppStorage.loadSessions();
+    final cfg = await AppStorage.loadSettings();
+    setState(() {
+      _sessions = s;
+      _settings = cfg;
+      _activeChat = _newEmptyChat();
+    });
+  }
+
+  Map<String, dynamic> _newEmptyChat() =>
+      {'id': DateTime.now().millisecondsSinceEpoch.toString(), 'title': 'محادثة جديدة', 'pinned': false, 'messages': []};
+
+  void _startNewChat() {
+    if (_isLoading) _stopGeneration();
+    setState(() => _activeChat = _newEmptyChat());
+  }
+
+  void _stopGeneration() {
+    _streamSub?.cancel();
+    setState(() => _isLoading = false);
+    AppStorage.saveSessions(_sessions);
+  }
+
+  void _scrollToBottom() {
+    Future.delayed(const Duration(milliseconds: 80), () {
+      if (_scrollController.hasClients) {
+        _scrollController.animateTo(_scrollController.position.maxScrollExtent,
+            duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
+      }
+    });
+  }
+
+  Future<void> _sendMessage({String? customText, int? editIndex}) async {
+    final text = (customText ?? _controller.text).trim();
+    if (text.isEmpty || _isLoading || _activeChat == null) return;
+    final chat = _activeChat!;
+    final msgs = chat['messages'] as List;
+
+    setState(() {
+      if (editIndex != null) msgs.removeRange(editIndex, msgs.length);
+      if (msgs.isEmpty) {
+        chat['title'] = text.length > 26 ? '${text.substring(0, 26)}...' : text;
+        if (!_sessions.any((s) => s['id'] == chat['id'])) _sessions.insert(0, chat);
+      }
+      msgs.add({'role': 'user', 'text': text});
+      msgs.add({'role': 'ai', 'text': ''});
+      _isLoading = true;
+      _controller.clear();
+      _settings['usageCount'] = (_settings['usageCount'] ?? 0) + 1;
+    });
+    AppStorage.saveSettings(_settings);
+    AppStorage.saveSessions(_sessions);
+    _scrollToBottom();
+
+    final aiIdx = msgs.length - 1;
+    _streamSub = AiService.streamResponse(
+      modelType: selectedModel,
+      geminiKey: _settings['geminiKey'] ?? '',
+      groqKey: _settings['groqKey'] ?? '',
+      customInstruction: _settings['customInstruction'] ?? '',
+      history: msgs.sublist(0, aiIdx),
+      userText: text,
+    ).listen(
+      (partial) {
+        setState(() => msgs[aiIdx]['text'] = partial);
+        _scrollToBottom();
+      },
+      onError: (e) {
+        setState(() {
+          msgs[aiIdx]['text'] = 'حدث خطأ: $e';
+          _isLoading = false;
+        });
+        AppStorage.saveSessions(_sessions);
+      },
+      onDone: () {
+        setState(() => _isLoading = false);
+        AppStorage.saveSessions(_sessions);
+      },
+    );
+  }
+
+  void _showEditDialog(String title, String initial, Function(String) onSave) {
+    final ctrl = TextEditingController(text: initial);
+    showDialog(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: Text(title),
+          content: TextField(controller: ctrl, maxLines: 2, autofocus: true),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+            FilledButton(
+              onPressed: () {
+                Navigator.pop(ctx);
+                if (ctrl.text.trim().isNotEmpty) onSave(ctrl.text.trim());
+              },
+              child: const Text('حفظ'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_activeChat == null) return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    final messages = _activeChat!['messages'] as List;
+
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF161B22),
+        centerTitle: true,
+        title: DropdownButtonHideUnderline(
+          child: DropdownButton<String>(
+            value: selectedModel,
+            dropdownColor: const Color(0xFF161B22),
+            items: const [
+              DropdownMenuItem(value: 'gemini-3.5-flash-lite', child: Text('⚡ Gemini 3.5 Flash')),
+              DropdownMenuItem(value: 'groq-llama', child: Text('🚀 Groq Llama 3.3')),
+              DropdownMenuItem(value: 'offline-model', child: Text('📴 نموذج بدون نت')),
+            ],
+            onChanged: (val) => setState(() => selectedModel = val!),
+          ),
+        ),
+        actions: [IconButton(icon: const Icon(Icons.edit_square), onPressed: _startNewChat)],
+      ),
+      drawer: ChatDrawer(
+        sessions: _sessions,
+        activeId: _activeChat!['id'],
+        onNewChat: _startNewChat,
+        onSelect: (s) => setState(() => _activeChat = s),
+        onPin: (idx) {
+          setState(() => _sessions[idx]['pinned'] = !(_sessions[idx]['pinned'] ?? false));
+          AppStorage.saveSessions(_sessions);
+        },
+        onRename: (idx) => _showEditDialog('تعديل اسم المحادثة', _sessions[idx]['title'], (val) {
+          setState(() => _sessions[idx]['title'] = val);
+          AppStorage.saveSessions(_sessions);
+        }),
+        onDelete: (idx) {
+          setState(() {
+            final delId = _sessions[idx]['id'];
+            _sessions.removeAt(idx);
+            if (_activeChat!['id'] == delId) _activeChat = _newEmptyChat();
+          });
+          AppStorage.saveSessions(_sessions);
+        },
+        onOpenSettings: () async {
+          await Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => SettingsPage(
+                settings: _settings,
+                onClearAll: () {
+                  setState(() {
+                    _sessions.clear();
+                    _activeChat = _newEmptyChat();
+                  });
+                  AppStorage.saveSessions(_sessions);
+                },
+              ),
+            ),
+          );
+          setState(() {});
+        },
+      ),
+      floatingActionButton: _showScrollBtn
+          ? Padding(
+              padding: const EdgeInsets.only(bottom: 65),
+              child: FloatingActionButton.small(onPressed: _scrollToBottom, child: const Icon(Icons.arrow_downward)),
+            )
+          : null,
+      body: Column(
+        children: [
+          Expanded(
+            child: messages.isEmpty
+                ? const WelcomeView()
+                : ListView.builder(
+                    controller: _scrollController,
+                    padding: const EdgeInsets.all(12),
+                    itemCount: messages.length,
+                    itemBuilder: (context, idx) => MessageBubble(
+                      msg: messages[idx],
+                      isLastAi: messages[idx]['role'] == 'ai' && idx == messages.length - 1,
+                      isLoading: _isLoading,
+                      onEdit: () => _showEditDialog('تعديل السؤال', messages[idx]['text'],
+                          (val) => _sendMessage(customText: val, editIndex: idx)),
+                      onRegenerate: () {
+                        if (messages.length >= 2) {
+                          _sendMessage(customText: messages[messages.length - 2]['text'], editIndex: messages.length - 2);
+                        }
+                      },
+                    ),
+                  ),
+          ),
+          ChatInput(controller: _controller, isLoading: _isLoading, onSend: () => _sendMessage(), onStop: _stopGeneration),
+        ],
+      ),
+    );
+  }
+}
