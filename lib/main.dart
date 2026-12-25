@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'storage.dart';
 import 'ai_service.dart';
@@ -80,7 +81,7 @@ class ChatScreen extends StatefulWidget {
 }
 
 class _ChatScreenState extends State<ChatScreen> {
-  String selectedModel = 'gemini-curriculum';
+  String selectedModel = 'curriculum-mode';
   final TextEditingController _controller = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   List<Map<String, dynamic>> _sessions = [];
@@ -137,19 +138,33 @@ class _ChatScreenState extends State<ChatScreen> {
       }
     });
   }
-  Future<void> _sendMessage({String? customText, int? editIndex}) async {
+  Future<void> _sendMessage({
+    String? customText,
+    int? editIndex,
+    List<int>? imageBytes,
+    String? imageMimeType,
+  }) async {
     final text = (customText ?? _controller.text).trim();
-    if (text.isEmpty || _isLoading || _activeChat == null) return;
+    if ((text.isEmpty && imageBytes == null) || _isLoading || _activeChat == null) return;
     final chat = _activeChat!;
     final msgs = chat['messages'] as List;
 
     setState(() {
       if (editIndex != null) msgs.removeRange(editIndex, msgs.length);
       if (msgs.isEmpty) {
-        chat['title'] = text.length > 26 ? '${text.substring(0, 26)}...' : text;
+        chat['title'] = text.isEmpty
+            ? 'سؤال بصورة'
+            : text.length > 26
+                ? '${text.substring(0, 26)}...'
+                : text;
         if (!_sessions.any((s) => s['id'] == chat['id'])) _sessions.insert(0, chat);
       }
-      msgs.add({'role': 'user', 'text': text});
+      msgs.add({
+        'role': 'user',
+        'text': text,
+        if (imageBytes != null) 'imageBase64': base64Encode(imageBytes),
+        if (imageBytes != null) 'imageMimeType': imageMimeType ?? 'image/jpeg',
+      });
       msgs.add({'role': 'ai', 'text': ''});
       _isLoading = true;
       _controller.clear();
@@ -162,11 +177,14 @@ class _ChatScreenState extends State<ChatScreen> {
     final aiIdx = msgs.length - 1;
     _streamSub = AiService.streamResponse(
       modelType: selectedModel,
-      geminiKey: _settings['geminiKey'] ?? '',
-      groqKey: _settings['groqKey'] ?? '',
+      geminiGeneralKey: _settings['geminiGeneralKey'] ?? '',
+      geminiCurriculumKey1: _settings['geminiCurriculumKey1'] ?? '',
+      geminiCurriculumKey2: _settings['geminiCurriculumKey2'] ?? '',
       customInstruction: _settings['customInstruction'] ?? '',
       history: msgs.sublist(0, aiIdx),
       userText: text,
+      imageBytes: imageBytes,
+      imageMimeType: imageMimeType,
     ).listen(
       (partial) {
         setState(() => msgs[aiIdx]['text'] = partial);
@@ -224,11 +242,9 @@ class _ChatScreenState extends State<ChatScreen> {
             dropdownColor: Theme.of(context).colorScheme.surface,
             style: TextStyle(color: Theme.of(context).colorScheme.onSurface),
             items: const [
+              DropdownMenuItem(value: 'curriculum-mode', child: Text('📖 المنهج')),
+              DropdownMenuItem(value: 'general-mode', child: Text('✨ الوضع العام')),
               DropdownMenuItem(value: 'debate-mode', child: Text('⚔️ وضع المناظرة')),
-              DropdownMenuItem(value: 'gemini-curriculum', child: Text('📖 Gemini (منهج فقط)')),
-              DropdownMenuItem(value: 'groq-curriculum', child: Text('📘 Groq (منهج فقط)')),
-              DropdownMenuItem(value: 'general-dual', child: Text('🤝 عام (Groq + Gemini)')),
-              DropdownMenuItem(value: 'offline-model', child: Text('📴 بدون نت (طوارئ)')),
             ],
             onChanged: (val) => setState(() => selectedModel = val!),
           ),
@@ -287,7 +303,10 @@ class _ChatScreenState extends State<ChatScreen> {
         children: [
           Expanded(
             child: messages.isEmpty
-                ? WelcomeView(onQuestionSelected: (question) => _sendMessage(customText: question))
+                ? WelcomeView(
+                    key: ValueKey(_activeChat!['id']),
+                    onQuestionSelected: (question) => _sendMessage(customText: question),
+                  )
                 : ListView.builder(
                     controller: _scrollController,
                     padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
@@ -300,13 +319,26 @@ class _ChatScreenState extends State<ChatScreen> {
                           (val) => _sendMessage(customText: val, editIndex: idx)),
                       onRegenerate: () {
                         if (messages.length >= 2) {
-                          _sendMessage(customText: messages[messages.length - 2]['text'], editIndex: messages.length - 2);
+                          final userMessage = messages[messages.length - 2];
+                          _sendMessage(
+                            customText: userMessage['text'],
+                            editIndex: messages.length - 2,
+                            imageBytes: userMessage['imageBase64'] is String
+                                ? base64Decode(userMessage['imageBase64'] as String)
+                                : null,
+                            imageMimeType: userMessage['imageMimeType'] as String?,
+                          );
                         }
                       },
                     ),
                   ),
           ),
-          ChatInput(controller: _controller, isLoading: _isLoading, onSend: () => _sendMessage(), onStop: _stopGeneration),
+          ChatInput(
+            controller: _controller,
+            isLoading: _isLoading,
+            onSend: (bytes, mimeType) => _sendMessage(imageBytes: bytes, imageMimeType: mimeType),
+            onStop: _stopGeneration,
+          ),
         ],
       ),
     );

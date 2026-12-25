@@ -16,6 +16,8 @@ dependencies:
   llamadart: ^0.37.0
   flutter_markdown: ^0.7.7
   share_plus: ^10.1.4
+  image_picker: ^1.1.2
+  permission_handler: ^11.3.1
 
 dev_dependencies:
   flutter_test:
@@ -24,3 +26,7 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - curriculum.json
+    - books/English.md
+    - books/science.md

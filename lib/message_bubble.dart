@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
@@ -52,7 +54,26 @@ class MessageBubble extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               isUser
-                  ? Text(text, style: TextStyle(fontSize: 15.5, color: colorScheme.onPrimary))
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (msg['imageBase64'] is String)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(10),
+                              child: Image.memory(
+                                base64Decode(msg['imageBase64'] as String),
+                                width: 240,
+                                height: 240,
+                                fit: BoxFit.cover,
+                              ),
+                            ),
+                          ),
+                        if (text.isNotEmpty)
+                          Text(text, style: TextStyle(fontSize: 15.5, color: colorScheme.onPrimary)),
+                      ],
+                    )
                   : MarkdownBody(
                       data: text.isEmpty ? '...' : _cleanText(text),
                       styleSheet: MarkdownStyleSheet(

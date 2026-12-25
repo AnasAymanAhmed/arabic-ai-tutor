@@ -20,13 +20,14 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  late TextEditingController gemCtrl;
-  late TextEditingController groqCtrl;
+  late TextEditingController generalGeminiCtrl;
+  late TextEditingController curriculumGeminiCtrl1;
+  late TextEditingController curriculumGeminiCtrl2;
   late TextEditingController instCtrl;
   late bool isDark;
-  bool _showGeminiKey = false;
-  bool _showGroqKey = false;
+  final List<bool> _showGeminiKeys = [false, false, false];
   bool _isModelDownloaded = false;
+  bool _isModelPersistent = false;
   bool _isDownloadingModel = false;
   double _downloadProgress = 0;
   String? _modelError;
@@ -37,8 +38,9 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void initState() {
     super.initState();
-    gemCtrl = TextEditingController(text: AppStorage.resolveGeminiKey(widget.settings['geminiKey']));
-    groqCtrl = TextEditingController(text: AppStorage.resolveGroqKey(widget.settings['groqKey']));
+    generalGeminiCtrl = TextEditingController(text: widget.settings['geminiGeneralKey'] ?? '');
+    curriculumGeminiCtrl1 = TextEditingController(text: widget.settings['geminiCurriculumKey1'] ?? '');
+    curriculumGeminiCtrl2 = TextEditingController(text: widget.settings['geminiCurriculumKey2'] ?? '');
     instCtrl = TextEditingController(text: widget.settings['customInstruction']);
     isDark = widget.settings['isDark'] ?? true;
     _refreshModelStatus();
@@ -47,8 +49,9 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   void dispose() {
-    gemCtrl.dispose();
-    groqCtrl.dispose();
+    generalGeminiCtrl.dispose();
+    curriculumGeminiCtrl1.dispose();
+    curriculumGeminiCtrl2.dispose();
     instCtrl.dispose();
     super.dispose();
   }
@@ -56,7 +59,13 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _refreshModelStatus() async {
     try {
       final downloaded = await OfflineAiService.isModelDownloaded();
-      if (mounted) setState(() => _isModelDownloaded = downloaded);
+      final persistent = await OfflineAiService.isUsingPersistentPublicStorage();
+      if (mounted) {
+        setState(() {
+          _isModelDownloaded = downloaded;
+          _isModelPersistent = persistent;
+        });
+      }
     } catch (error) {
       if (mounted) setState(() => _modelError = 'تعذر التحقق من النموذج: $error');
     }
@@ -105,7 +114,13 @@ class _SettingsPageState extends State<SettingsPage> {
       await OfflineAiService.downloadModel((progress) {
         if (mounted) setState(() => _downloadProgress = progress);
       });
-      if (mounted) setState(() => _isModelDownloaded = true);
+      final persistent = await OfflineAiService.isUsingPersistentPublicStorage();
+      if (mounted) {
+        setState(() {
+          _isModelDownloaded = true;
+          _isModelPersistent = persistent;
+        });
+      }
     } catch (error) {
       if (mounted) setState(() => _modelError = 'فشل تنزيل النموذج: $error');
     } finally {
@@ -206,7 +221,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                 child: CircularProgressIndicator(strokeWidth: 2),
                               )
                             : const Icon(Icons.sync),
-                        label: Text(_isSyncingCurriculum ? 'جارٍ التحديث...' : 'تحديث المنهج الآن (Sync Curriculum)'),
+                        label: Text(_isSyncingCurriculum ? 'جارٍ التحديث...' : 'تحديث المنهج والكلمات الآن'),
                       ),
                     ),
                   ],
@@ -214,50 +229,22 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ),
             const SizedBox(height: 12),
-            TextField(
-              controller: gemCtrl,
-              obscureText: !_showGeminiKey,
-              decoration: InputDecoration(
-                labelText: 'مفتاح Google Gemini API',
-                suffixIcon: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      tooltip: _showGeminiKey ? 'إخفاء المفتاح' : 'إظهار المفتاح',
-                      onPressed: () => setState(() => _showGeminiKey = !_showGeminiKey),
-                      icon: Icon(_showGeminiKey ? Icons.visibility_off : Icons.visibility),
-                    ),
-                    IconButton(
-                      tooltip: 'لصق المفتاح',
-                      onPressed: () => _pasteKey(gemCtrl),
-                      icon: const Icon(Icons.content_paste),
-                    ),
-                  ],
-                ),
-              ),
+            _apiKeyField(
+              controller: generalGeminiCtrl,
+              index: 0,
+              label: 'Gemini API — مفتاح 1 (الوضع العام)',
             ),
             const SizedBox(height: 12),
-            TextField(
-              controller: groqCtrl,
-              obscureText: !_showGroqKey,
-              decoration: InputDecoration(
-                labelText: 'مفتاح Groq API الخارجي',
-                suffixIcon: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      tooltip: _showGroqKey ? 'إخفاء المفتاح' : 'إظهار المفتاح',
-                      onPressed: () => setState(() => _showGroqKey = !_showGroqKey),
-                      icon: Icon(_showGroqKey ? Icons.visibility_off : Icons.visibility),
-                    ),
-                    IconButton(
-                      tooltip: 'لصق المفتاح',
-                      onPressed: () => _pasteKey(groqCtrl),
-                      icon: const Icon(Icons.content_paste),
-                    ),
-                  ],
-                ),
-              ),
+            _apiKeyField(
+              controller: curriculumGeminiCtrl1,
+              index: 1,
+              label: 'Gemini API — مفتاح 2 (المنهج الأساسي)',
+            ),
+            const SizedBox(height: 12),
+            _apiKeyField(
+              controller: curriculumGeminiCtrl2,
+              index: 2,
+              label: 'Gemini API — مفتاح 3 (احتياطي المنهج)',
             ),
             const SizedBox(height: 12),
             TextField(
@@ -294,7 +281,9 @@ class _SettingsPageState extends State<SettingsPage> {
                       _isDownloadingModel
                           ? 'جارٍ التنزيل: ${(100 * _downloadProgress).round()}%'
                           : _isModelDownloaded
-                              ? 'النموذج محفوظ على هذا الجهاز.'
+                              ? _isModelPersistent
+                                  ? 'النموذج محفوظ في مجلد Downloads العام ولن يُحذف عند إعادة تثبيت التطبيق.'
+                                  : 'النموذج محفوظ داخل التطبيق؛ امنح إذن التخزين العام لحفظه عبر إعادة التثبيت.'
                               : 'نزّل النموذج لاستخدام الذكاء الاصطناعي دون اتصال.',
                       style: TextStyle(color: colorScheme.onSurfaceVariant),
                     ),
@@ -328,8 +317,9 @@ class _SettingsPageState extends State<SettingsPage> {
             const SizedBox(height: 16),
             FilledButton.icon(
               onPressed: () async {
-                widget.settings['geminiKey'] = gemCtrl.text.trim();
-                widget.settings['groqKey'] = groqCtrl.text.trim();
+                widget.settings['geminiGeneralKey'] = generalGeminiCtrl.text.trim();
+                widget.settings['geminiCurriculumKey1'] = curriculumGeminiCtrl1.text.trim();
+                widget.settings['geminiCurriculumKey2'] = curriculumGeminiCtrl2.text.trim();
                 widget.settings['customInstruction'] = instCtrl.text.trim();
                 widget.settings['isDark'] = isDark;
                 await AppStorage.saveSettings(widget.settings);
@@ -370,6 +360,36 @@ class _SettingsPageState extends State<SettingsPage> {
               },
               icon: const Icon(Icons.delete_forever),
               label: const Text('مسح جميع المحادثات'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _apiKeyField({
+    required TextEditingController controller,
+    required int index,
+    required String label,
+  }) {
+    final visible = _showGeminiKeys[index];
+    return TextField(
+      controller: controller,
+      obscureText: !visible,
+      decoration: InputDecoration(
+        labelText: label,
+        suffixIcon: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IconButton(
+              tooltip: visible ? 'إخفاء المفتاح' : 'إظهار المفتاح',
+              onPressed: () => setState(() => _showGeminiKeys[index] = !visible),
+              icon: Icon(visible ? Icons.visibility_off : Icons.visibility),
+            ),
+            IconButton(
+              tooltip: 'لصق المفتاح',
+              onPressed: () => _pasteKey(controller),
+              icon: const Icon(Icons.content_paste),
             ),
           ],
         ),
