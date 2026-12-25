@@ -1,22 +1,22 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'curriculum.dart';
 
 class AppStorage {
   static const String geminiKeyDefault = String.fromEnvironment('GEMINI_API_KEY');
-  static const String groqKeyDefault = String.fromEnvironment('GROQ_API_KEY');
   static const String _curriculumCacheKey = 'curriculum_json';
   static const String _curriculumUpdatedKey = 'curriculum_updated_at';
-  static final Uri _curriculumUrl = Uri.https(
-    'raw.githubusercontent.com',
-    '/AnasAymanAhmed/arabic-ai-tutor/main/curriculum.json',
-  );
+  static const String _repositoryRawBase =
+      'https://raw.githubusercontent.com/AnasAymanAhmed/arabic-ai-tutor/main/';
+  static final Uri _curriculumUrl = Uri.parse('${_repositoryRawBase}curriculum.json');
+  static final Uri _englishUrl = Uri.parse('${_repositoryRawBase}books/English.md');
+  static final Uri _scienceUrl = Uri.parse('${_repositoryRawBase}books/science.md');
 
   static String resolveGeminiKey(Object? storedKey) => _resolveApiKey(storedKey, geminiKeyDefault);
-  static String resolveGroqKey(Object? storedKey) => _resolveApiKey(storedKey, groqKeyDefault);
 
   static Future<DateTime?> loadCachedCurriculum() async {
     final prefs = await SharedPreferences.getInstance();
@@ -28,9 +28,25 @@ class AppStorage {
         debugPrint('تعذر تحميل نسخة المنهج المحفوظة: $error');
         await prefs.remove(_curriculumCacheKey);
         await prefs.remove(_curriculumUpdatedKey);
+        await _loadBundledCurriculum();
       }
+    } else {
+      await _loadBundledCurriculum();
     }
     return DateTime.tryParse(prefs.getString(_curriculumUpdatedKey) ?? '');
+  }
+
+  static Future<void> _loadBundledCurriculum() async {
+    final source = await rootBundle.loadString('curriculum.json');
+    final decoded = jsonDecode(source);
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('يجب أن يكون المنهج المرفق كائن JSON.');
+    }
+    decoded['books'] = {
+      'english': await rootBundle.loadString('books/English.md'),
+      'science': await rootBundle.loadString('books/science.md'),
+    };
+    AppCurriculum.activate(CurriculumContent.fromJson(jsonEncode(decoded)));
   }
 
   static Future<DateTime?> curriculumLastUpdated() async {
@@ -41,15 +57,28 @@ class AppStorage {
   static Future<CurriculumSyncResult> syncCurriculum() async {
     final prefs = await SharedPreferences.getInstance();
     try {
-      final response = await http.get(_curriculumUrl).timeout(const Duration(seconds: 12));
-      if (response.statusCode != 200) {
-        return CurriculumSyncResult(
-          error: 'تعذر تحديث المنهج (HTTP ${response.statusCode}).',
-        );
+      final responses = await Future.wait([
+        http.get(_curriculumUrl).timeout(const Duration(seconds: 15)),
+        http.get(_englishUrl).timeout(const Duration(seconds: 15)),
+        http.get(_scienceUrl).timeout(const Duration(seconds: 15)),
+      ]);
+      for (final response in responses) {
+        if (response.statusCode != 200) {
+          return CurriculumSyncResult(error: 'تعذر تحديث المنهج (HTTP ${response.statusCode}).');
+        }
       }
-      final content = CurriculumContent.fromJson(response.body);
+      final decoded = jsonDecode(responses[0].body);
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException('يجب أن يكون المنهج المستلم كائن JSON.');
+      }
+      decoded['books'] = {
+        'english': responses[1].body,
+        'science': responses[2].body,
+      };
+      final cachedJson = jsonEncode(decoded);
+      final content = CurriculumContent.fromJson(cachedJson);
       final updatedAt = DateTime.now().toUtc();
-      await prefs.setString(_curriculumCacheKey, response.body);
+      await prefs.setString(_curriculumCacheKey, cachedJson);
       await prefs.setString(_curriculumUpdatedKey, updatedAt.toIso8601String());
       AppCurriculum.activate(content);
       return CurriculumSyncResult(updatedAt: updatedAt);
@@ -98,8 +127,11 @@ class AppStorage {
     if (savedDate != today) count = 0;
 
     return {
-      'geminiKey': resolveGeminiKey(prefs.getString('geminiKey')),
-      'groqKey': resolveGroqKey(prefs.getString('groqKey')),
+      'geminiGeneralKey': resolveGeminiKey(
+        prefs.getString('geminiGeneralKey') ?? prefs.getString('geminiKey'),
+      ),
+      'geminiCurriculumKey1': prefs.getString('geminiCurriculumKey1') ?? '',
+      'geminiCurriculumKey2': prefs.getString('geminiCurriculumKey2') ?? '',
       'customInstruction': prefs.getString('customInstruction') ?? '',
       'isDark': prefs.getBool('isDark') ?? true,
       'usageCount': count,
@@ -110,8 +142,9 @@ class AppStorage {
 
   static Future<void> saveSettings(Map<String, dynamic> settings) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('geminiKey', settings['geminiKey'] ?? '');
-    await prefs.setString('groqKey', settings['groqKey'] ?? '');
+    await prefs.setString('geminiGeneralKey', settings['geminiGeneralKey'] ?? '');
+    await prefs.setString('geminiCurriculumKey1', settings['geminiCurriculumKey1'] ?? '');
+    await prefs.setString('geminiCurriculumKey2', settings['geminiCurriculumKey2'] ?? '');
     await prefs.setString('customInstruction', settings['customInstruction'] ?? '');
     await prefs.setBool('isDark', settings['isDark'] ?? true);
     await prefs.setInt('usageCount', settings['usageCount'] ?? 0);

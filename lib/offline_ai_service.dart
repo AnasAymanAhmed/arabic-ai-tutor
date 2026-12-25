@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 import 'package:llamadart/llamadart.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:path_provider/path_provider.dart';
 
 class OfflineAiService {
@@ -14,9 +15,25 @@ class OfflineAiService {
   static String? _loadedModelPath;
   static bool _isGenerating = false;
 
-  static Future<File> _modelFile() async {
+  static Future<File> _modelFile({bool requestPublicAccess = false}) async {
+    if (Platform.isAndroid && await _hasPublicStorageAccess(request: requestPublicAccess)) {
+      const publicDirectory = '/storage/emulated/0/Download/ArabicAITutor';
+      return File('$publicDirectory/$modelFilename');
+    }
     final directory = await getApplicationSupportDirectory();
     return File('${directory.path}/$modelFilename');
+  }
+
+  static Future<bool> _hasPublicStorageAccess({bool request = false}) async {
+    if (!Platform.isAndroid) return false;
+    var status = await Permission.manageExternalStorage.status;
+    if (!status.isGranted && request) {
+      status = await Permission.manageExternalStorage.request();
+    }
+    if (status.isGranted) return true;
+    status = await Permission.storage.status;
+    if (!status.isGranted && request) status = await Permission.storage.request();
+    return status.isGranted;
   }
 
   static Future<String?> downloadedModelPath() async {
@@ -26,9 +43,11 @@ class OfflineAiService {
   }
 
   static Future<bool> isModelDownloaded() async => downloadedModelPath() != null;
+  static Future<bool> isUsingPersistentPublicStorage() async =>
+      Platform.isAndroid && await _hasPublicStorageAccess();
 
   static Future<void> downloadModel(void Function(double progress) onProgress) async {
-    final file = await _modelFile();
+    final file = await _modelFile(requestPublicAccess: true);
     await file.parent.create(recursive: true);
     final partialFile = File('${file.path}.part');
     if (await partialFile.exists()) await partialFile.delete();
