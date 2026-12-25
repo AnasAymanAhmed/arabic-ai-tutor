@@ -33,8 +33,8 @@ class AppStorage {
     if (savedDate != today) count = 0;
 
     return {
-      'geminiKey': prefs.getString('geminiKey') ?? 'AQ.Ab8RN6Ld98fPenwT8nYKy-2tyki1BC9cY02GwT3zeKDeHOHkcQ',
-      'groqKey': prefs.getString('groqKey') ?? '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',
+      'geminiKey': prefs.getString('geminiKey') ?? '',
+      'groqKey': prefs.getString('groqKey') ?? '',
       'customInstruction': prefs.getString('customInstruction') ?? '',
       'isDark': prefs.getBool('isDark') ?? true,
       'usageCount': count,
