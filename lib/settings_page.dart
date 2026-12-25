@@ -30,6 +30,9 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _isDownloadingModel = false;
   double _downloadProgress = 0;
   String? _modelError;
+  DateTime? _curriculumLastUpdated;
+  bool _isSyncingCurriculum = false;
+  String? _curriculumSyncError;
 
   @override
   void initState() {
@@ -39,6 +42,7 @@ class _SettingsPageState extends State<SettingsPage> {
     instCtrl = TextEditingController(text: widget.settings['customInstruction']);
     isDark = widget.settings['isDark'] ?? true;
     _refreshModelStatus();
+    _loadCurriculumStatus();
   }
 
   @override
@@ -55,6 +59,39 @@ class _SettingsPageState extends State<SettingsPage> {
       if (mounted) setState(() => _isModelDownloaded = downloaded);
     } catch (error) {
       if (mounted) setState(() => _modelError = 'تعذر التحقق من النموذج: $error');
+    }
+  }
+
+  Future<void> _loadCurriculumStatus() async {
+    final updatedAt = await AppStorage.curriculumLastUpdated();
+    if (mounted) setState(() => _curriculumLastUpdated = updatedAt);
+  }
+
+  Future<void> _syncCurriculum() async {
+    setState(() {
+      _isSyncingCurriculum = true;
+      _curriculumSyncError = null;
+    });
+    String message;
+    try {
+      final result = await AppStorage.syncCurriculum();
+      if (result.succeeded) {
+        _curriculumLastUpdated = result.updatedAt;
+        widget.settings['curriculumLastUpdated'] = result.updatedAt!.toIso8601String();
+        message = 'تم تحديث المنهج بنجاح.';
+      } else {
+        _curriculumSyncError = result.error ?? 'تعذر تحديث المنهج.';
+        message = _curriculumSyncError!;
+      }
+    } catch (error) {
+      _curriculumSyncError = 'تعذر تحديث المنهج: $error';
+      message = _curriculumSyncError!;
+    } finally {
+      if (mounted) setState(() => _isSyncingCurriculum = false);
+    }
+    if (mounted) {
+      setState(() {});
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
     }
   }
 
@@ -129,6 +166,52 @@ class _SettingsPageState extends State<SettingsPage> {
               leading: Icon(Icons.bar_chart, color: colorScheme.primary),
               title: const Text('عدّاد الاستهلاك اليومي'),
               subtitle: Text('الأسئلة المرسلة اليوم: ${widget.settings['usageCount'] ?? 0} سؤال'),
+            ),
+            Card(
+              color: colorScheme.surfaceContainerLow,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.cloud_sync_outlined, color: colorScheme.primary),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text('مزامنة المنهج', style: Theme.of(context).textTheme.titleMedium),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      _curriculumLastUpdated == null
+                          ? 'لم تتم مزامنة المنهج بعد.'
+                          : 'آخر تحديث: ${_curriculumLastUpdated!.toLocal().toString().substring(0, 16).replaceFirst('T', ' ')}',
+                      style: TextStyle(color: colorScheme.onSurfaceVariant),
+                    ),
+                    if (_curriculumSyncError != null) ...[
+                      const SizedBox(height: 8),
+                      Text(_curriculumSyncError!, style: TextStyle(color: colorScheme.error)),
+                    ],
+                    const SizedBox(height: 12),
+                    Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: FilledButton.icon(
+                        onPressed: _isSyncingCurriculum ? null : _syncCurriculum,
+                        icon: _isSyncingCurriculum
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.sync),
+                        label: Text(_isSyncingCurriculum ? 'جارٍ التحديث...' : 'تحديث المنهج الآن (Sync Curriculum)'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
             const SizedBox(height: 12),
             TextField(
