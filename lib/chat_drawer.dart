@@ -24,8 +24,9 @@ class ChatDrawer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Drawer(
-      backgroundColor: const Color(0xFF161B22),
+      backgroundColor: isDark ? const Color(0xFF161B22) : Colors.white,
       child: SafeArea(
         child: Column(
           children: [
