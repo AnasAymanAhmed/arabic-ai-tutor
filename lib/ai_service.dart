@@ -1,18 +1,9 @@
 import 'dart:convert';
 import 'package:google_generative_ai/google_generative_ai.dart';
 import 'package:http/http.dart' as http;
+import 'curriculum.dart';
 
 class AiService {
-  static const String curriculumData = '''
-  [النحو - كان وأخواتها الناقصة والتامة]:
-  كان، أصبح، أضحى، ظل، أمسى، بات، صار، ليس، ما زال، ما برح، ما فتئ، ما انفك، ما دام.
-  ترفع المبتدأ ويسمى اسمها وتنصب الخبر ويسمى خبرها.
-  وتكون تامة إذا اكتفت بمرفوعها (فاعل) ولم تحتج لخبر، مثل: اتق الله حيثما كنت (التاء فاعل).
-  [الأدب - العصر الجاهلي]:
-  يمتد العصر الجاهلي قبل ظهور الإسلام بنحو قرن ونصف (150 عامًا).
-  من أشهر أسواق العرب الأدبية: عكاظ، ذو المجاز، مجنة.
-  ''';
-
   static Stream<String> streamResponse({
     required String modelType,
     required String geminiKey,
@@ -21,13 +12,15 @@ class AiService {
     required List<dynamic> history,
     required String userText,
   }) async* {
-    final sysPrompt =
-        'أنت مدرس لغة عربية ذكي للصف الأول الثانوي. أجب بدقة وبأسلوب منظم ومبسط بالاعتماد على المنهج المرفق. '
+    final sysPrompt = '${AppCurriculum.basePrompt} '
         '${customInstruction.isNotEmpty ? "تعليمات الطالب الإضافية: $customInstruction. " : ""}'
-        '\nالمنهج:\n$curriculumData';
+        '\nالمنهج:\n${AppCurriculum.arabicData}';
 
     if (modelType == 'offline-model') {
-      final matches = curriculumData.split('\n').where((l) => l.contains(userText)).join('\n');
+      final matches = AppCurriculum.arabicData
+          .split('\n')
+          .where((l) => l.contains(userText))
+          .join('\n');
       yield matches.isNotEmpty
           ? '📴 **نتيجة البحث بدون نت:**\n$matches'
           : '📴 لم أجد هذه الكلمة في الجزء المحفوظ حاليًا من المنهج.';
@@ -65,7 +58,8 @@ class AiService {
         for (final m in history)
           {'role': m['role'] == 'user' ? 'user' : 'assistant', 'content': m['text']},
       ];
-      final req = http.Request('POST', Uri.parse('https://groq.com'))
+      final groqUri = Uri.https('https://groq.com', '/openai/v1/chat/completions');
+      final req = http.Request('POST', groqUri)
         ..headers.addAll({
           'Authorization': 'Bearer $groqKey',
           'Content-Type': 'application/json',
@@ -84,9 +78,8 @@ class AiService {
       String full = '';
       await for (final line in res.stream.transform(utf8.decoder).transform(const LineSplitter())) {
         if (line.startsWith('data: ') && line != 'data: [DONE]') {
-          final jsonStr = line.substring(6);
           try {
-            final data = jsonDecode(jsonStr);
+            final data = jsonDecode(line.substring(6));
             final delta = data['choices'][0]['delta']['content'];
             if (delta != null) {
               full += delta;
