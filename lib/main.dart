@@ -10,31 +10,54 @@ import 'chat_input.dart';
 
 void main() => runApp(const ArabicTutorApp());
 
-class ArabicTutorApp extends StatelessWidget {
+class ArabicTutorApp extends StatefulWidget {
   const ArabicTutorApp({super.key});
+  @override
+  State<ArabicTutorApp> createState() => _ArabicTutorAppState();
+}
+
+class _ArabicTutorAppState extends State<ArabicTutorApp> {
+  bool isDark = true;
+
+  @override
+  void initState() {
+    super.initState();
+    AppStorage.loadSettings().then((cfg) => setState(() => isDark = cfg['isDark'] ?? true));
+  }
+
+  void updateTheme(bool dark) => setState(() => isDark = dark);
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        brightness: Brightness.dark,
-        useMaterial3: true,
-        scaffoldBackgroundColor: const Color(0xFF0E1117),
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF4285F4), brightness: Brightness.dark),
-      ),
-      home: const Directionality(textDirection: TextDirection.rtl, child: ChatScreen()),
+      theme: isDark
+          ? ThemeData(
+              brightness: Brightness.dark,
+              useMaterial3: true,
+              scaffoldBackgroundColor: const Color(0xFF0E1117),
+              colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF4285F4), brightness: Brightness.dark),
+            )
+          : ThemeData(
+              brightness: Brightness.light,
+              useMaterial3: true,
+              scaffoldBackgroundColor: Colors.white,
+              colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF2563EB), brightness: Brightness.light),
+            ),
+      home: Directionality(textDirection: TextDirection.rtl, child: ChatScreen(onThemeChanged: updateTheme)),
     );
   }
 }
 
 class ChatScreen extends StatefulWidget {
-  const ChatScreen({super.key});
+  final Function(bool) onThemeChanged;
+  const ChatScreen({super.key, required this.onThemeChanged});
   @override
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
 class _ChatScreenState extends State<ChatScreen> {
-  String selectedModel = 'gemini-3.5-flash-lite';
+  String selectedModel = 'gemini-curriculum';
   final TextEditingController _controller = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   List<Map<String, dynamic>> _sessions = [];
@@ -87,7 +110,6 @@ class _ChatScreenState extends State<ChatScreen> {
       }
     });
   }
-
   Future<void> _sendMessage({String? customText, int? editIndex}) async {
     final text = (customText ?? _controller.text).trim();
     if (text.isEmpty || _isLoading || _activeChat == null) return;
@@ -165,19 +187,21 @@ class _ChatScreenState extends State<ChatScreen> {
   Widget build(BuildContext context) {
     if (_activeChat == null) return const Scaffold(body: Center(child: CircularProgressIndicator()));
     final messages = _activeChat!['messages'] as List;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: const Color(0xFF161B22),
+        backgroundColor: isDark ? const Color(0xFF161B22) : Colors.grey.shade100,
         centerTitle: true,
         title: DropdownButtonHideUnderline(
           child: DropdownButton<String>(
             value: selectedModel,
-            dropdownColor: const Color(0xFF161B22),
+            dropdownColor: isDark ? const Color(0xFF161B22) : Colors.white,
             items: const [
-              DropdownMenuItem(value: 'gemini-3.5-flash-lite', child: Text('⚡ Gemini 3.5 Flash')),
-              DropdownMenuItem(value: 'groq-llama', child: Text('🚀 Groq Llama 3.3')),
-              DropdownMenuItem(value: 'offline-model', child: Text('📴 نموذج بدون نت')),
+              DropdownMenuItem(value: 'gemini-curriculum', child: Text('📖 Gemini (منهج فقط)')),
+              DropdownMenuItem(value: 'groq-curriculum', child: Text('📘 Groq (منهج فقط)')),
+              DropdownMenuItem(value: 'general-dual', child: Text('🤝 عام (Groq + Gemini)')),
+              DropdownMenuItem(value: 'offline-model', child: Text('📴 بدون نت (طوارئ)')),
             ],
             onChanged: (val) => setState(() => selectedModel = val!),
           ),
@@ -221,12 +245,13 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
           );
+          widget.onThemeChanged(_settings['isDark'] ?? true);
           setState(() {});
         },
       ),
       floatingActionButton: _showScrollBtn
           ? Padding(
-              padding: const EdgeInsets.only(bottom: 65),
+              padding: const EdgeInsets.only(bottom: 72),
               child: FloatingActionButton.small(onPressed: _scrollToBottom, child: const Icon(Icons.arrow_downward)),
             )
           : null,
@@ -237,7 +262,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 ? const WelcomeView()
                 : ListView.builder(
                     controller: _scrollController,
-                    padding: const EdgeInsets.all(12),
+                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
                     itemCount: messages.length,
                     itemBuilder: (context, idx) => MessageBubble(
                       msg: messages[idx],
