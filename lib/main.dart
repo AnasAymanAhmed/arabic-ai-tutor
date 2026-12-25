@@ -1,4 +1,4 @@
-import 'import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:google_generative_ai/google_generative_ai.dart';
 
 void main() => runApp(const ArabicTutorApp());
@@ -34,7 +34,7 @@ class ChatScreen extends StatefulWidget {
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
-class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
+class _ChatScreenState extends State<ChatScreen> {
   final String apiKey = 'AQ.Ab8RN6Ld98fPenwT8nYKy-2tyki1BC9cY02GwT3zeKDeHOHkcQ';
   String selectedModel = 'gemini-3.5-flash-lite';
   final TextEditingController _controller = TextEditingController();
@@ -82,7 +82,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
     _scrollToBottom();
 
     if (selectedModel == 'offline-model') {
-      await Future.delayed(const Duration(milliseconds: 400));
+      await Future.delayed(const Duration(milliseconds: 300));
       final lines = curriculumData.split('\n');
       final matches = lines.where((l) => l.contains(text)).join('\n');
       setState(() {
@@ -99,7 +99,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
     }
 
     if (selectedModel == 'second-api') {
-      await Future.delayed(const Duration(milliseconds: 400));
+      await Future.delayed(const Duration(milliseconds: 300));
       setState(() {
         _messages.add({
           'role': 'ai',
@@ -145,7 +145,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
           decoration: BoxDecoration(
             color: const Color(0xFF21262D),
             borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: Colors.blueAccent.withOpacity(0.4)),
+            border: Border.all(color: Colors.blueAccent.withValues(alpha: 0.4)),
           ),
           child: DropdownButtonHideUnderline(
             child: DropdownButton<String>(
@@ -216,7 +216,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
                 gradient: const LinearGradient(colors: [Color(0xFF4285F4), Color(0xFF9B72CB)]),
-                boxShadow: [BoxShadow(color: Colors.blueAccent.withOpacity(0.3), blurRadius: 20)],
+                boxShadow: [BoxShadow(color: Colors.blueAccent.withValues(alpha: 0.3), blurRadius: 20)],
               ),
               child: const Icon(Icons.auto_awesome, size: 42, color: Colors.white),
             ),
@@ -274,8 +274,8 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
       builder: (context, value, child) {
         return Opacity(
           opacity: value,
-:flutter/material.dart';
-import 'package:google_generative_ai/google_generative_ai.dart';
+          child: Transform.translate(
+ 'package:google_generative_ai/google_generative_ai.dart';
 
 void main() => runApp(const ArabicTutorApp());
 
