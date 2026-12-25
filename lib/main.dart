@@ -198,6 +198,7 @@ class _ChatScreenState extends State<ChatScreen> {
             value: selectedModel,
             dropdownColor: isDark ? const Color(0xFF161B22) : Colors.white,
             items: const [
+              DropdownMenuItem(value: 'debate-mode', child: Text('⚔️ وضع المناظرة')),
               DropdownMenuItem(value: 'gemini-curriculum', child: Text('📖 Gemini (منهج فقط)')),
               DropdownMenuItem(value: 'groq-curriculum', child: Text('📘 Groq (منهج فقط)')),
               DropdownMenuItem(value: 'general-dual', child: Text('🤝 عام (Groq + Gemini)')),

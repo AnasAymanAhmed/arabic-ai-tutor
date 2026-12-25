@@ -2,6 +2,17 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class AppStorage {
+  static const String geminiKeyDefault = String.fromEnvironment('GEMINI_API_KEY');
+  static const String groqKeyDefault = String.fromEnvironment('GROQ_API_KEY');
+
+  static String resolveGeminiKey(Object? storedKey) => _resolveApiKey(storedKey, geminiKeyDefault);
+  static String resolveGroqKey(Object? storedKey) => _resolveApiKey(storedKey, groqKeyDefault);
+
+  static String _resolveApiKey(Object? storedKey, String fallback) {
+    final key = storedKey?.toString().trim() ?? '';
+    return key.isEmpty ? fallback : key;
+  }
+
   static Future<List<Map<String, dynamic>>> loadSessions() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString('chat_sessions');
@@ -33,8 +44,8 @@ class AppStorage {
     if (savedDate != today) count = 0;
 
     return {
-      'geminiKey': prefs.getString('geminiKey') ?? '',
-      'groqKey': prefs.getString('groqKey') ?? '',
+      'geminiKey': resolveGeminiKey(prefs.getString('geminiKey')),
+      'groqKey': resolveGroqKey(prefs.getString('groqKey')),
       'customInstruction': prefs.getString('customInstruction') ?? '',
       'isDark': prefs.getBool('isDark') ?? true,
       'usageCount': count,

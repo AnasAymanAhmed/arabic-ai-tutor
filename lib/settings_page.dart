@@ -20,8 +20,8 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void initState() {
     super.initState();
-    gemCtrl = TextEditingController(text: widget.settings['geminiKey']);
-    groqCtrl = TextEditingController(text: widget.settings['groqKey']);
+    gemCtrl = TextEditingController(text: AppStorage.resolveGeminiKey(widget.settings['geminiKey']));
+    groqCtrl = TextEditingController(text: AppStorage.resolveGroqKey(widget.settings['groqKey']));
     instCtrl = TextEditingController(text: widget.settings['customInstruction']);
     isDark = widget.settings['isDark'] ?? true;
   }

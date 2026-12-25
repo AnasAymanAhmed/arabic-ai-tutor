@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:google_generative_ai/google_generative_ai.dart';
 import 'package:http/http.dart' as http;
 import 'curriculum.dart';
+import 'storage.dart';
 
 class AiService {
   static Stream<String> streamResponse({
@@ -12,8 +13,11 @@ class AiService {
     required List<dynamic> history,
     required String userText,
   }) async* {
+    final effectiveGeminiKey = AppStorage.resolveGeminiKey(geminiKey);
+    final effectiveGroqKey = AppStorage.resolveGroqKey(groqKey);
     final extra = customInstruction.isNotEmpty ? '\nتعليمات إضافية: $customInstruction' : '';
     final curriculumPrompt = '${AppCurriculum.basePrompt}$extra\nالمنهج:\n${AppCurriculum.arabicData}';
+    final debatePrompt = '${AppCurriculum.debatePrompt}$extra\nالمنهج:\n${AppCurriculum.arabicData}';
     final generalPrompt = 'أنت مدرس خبير لجميع مواد الصف الأول الثانوي. ادخل في الإجابة مباشرة بدون مقدمات أو خواتيم.$extra';
 
     if (modelType == 'offline-model') {
@@ -23,32 +27,37 @@ class AiService {
     }
 
     if (modelType == 'gemini-curriculum') {
-      yield* _streamGemini(geminiKey, curriculumPrompt, history, userText);
+      yield* _streamGemini(effectiveGeminiKey, curriculumPrompt, history, userText);
+      return;
+    }
+
+    if (modelType == 'debate-mode') {
+      yield* _streamGemini(effectiveGeminiKey, debatePrompt, history, userText);
       return;
     }
 
     if (modelType == 'groq-curriculum') {
-      yield* _streamGroq(groqKey, curriculumPrompt, history, userText);
+      yield* _streamGroq(effectiveGroqKey, curriculumPrompt, history, userText);
       return;
     }
 
     if (modelType == 'general-dual') {
       String groqAnswer = '';
-      await for (final chunk in _streamGroq(groqKey, generalPrompt, history, userText)) {
+      await for (final chunk in _streamGroq(effectiveGroqKey, generalPrompt, history, userText)) {
         groqAnswer = chunk;
         yield '🚀 **إجابة Groq:**\n$groqAnswer';
       }
       yield '🚀 **إجابة Groq:**\n$groqAnswer\n\n---\n⏳ *جاري المراجعة بواسطة Gemini...*';
 
       final reviewPrompt = 'راجع إجابة المساعد التالي على سؤال الطالب. إذا كانت صحيحة وكاملة اكتب فقط: "✅ مراجعة Gemini: الإجابة دقيقة وكاملة." أما إذا كان بها خطأ أو نقص فاكتب التصحيح أو الإضافة باختصار مباشر.\n\nسؤال الطالب: $userText\n\nإجابة المساعد:\n$groqAnswer';
-      await for (final revChunk in _streamGemini(geminiKey, generalPrompt, [], reviewPrompt)) {
+      await for (final revChunk in _streamGemini(effectiveGeminiKey, generalPrompt, [], reviewPrompt)) {
         yield '🚀 **إجابة Groq:**\n$groqAnswer\n\n---\n✨ **مراجعة Gemini:**\n$revChunk';
       }
     }
   }
 
   static Stream<String> _streamGemini(String key, String sys, List<dynamic> history, String text) async* {
-    final model = GenerativeModel(model: 'gemini-2.5-flash', apiKey: key, systemInstruction: Content.system(sys));
+    final model = GenerativeModel(model: 'gemini-3.5-flash-lite', apiKey: key, systemInstruction: Content.system(sys));
     final chatHistory = <Content>[];
     for (int i = 0; i < history.length - 1; i++) {
       final m = history[i];
@@ -73,12 +82,28 @@ class AiService {
     final uri = Uri.https(['api', 'groq', 'com'].join('.'), '/openai/v1/chat/completions');
     final req = http.Request('POST', uri)
       ..headers.addAll({'Authorization': 'Bearer $key', 'Content-Type': 'application/json'})
-      ..body = jsonEncode({'model': 'llama-3.3-70b-versatile', 'messages': msgs, 'stream': true});
+      ..body = jsonEncode({'model': 'openai/gpt-oss-120b', 'messages': msgs, 'stream': true});
 
     final res = await req.send();
     if (res.statusCode != 200) {
-      yield 'خطأ من Groq (${res.statusCode}): تأكد من المفتاح والإنترنت.';
-      return;
+      final body = await res.stream.bytesToString();
+      var errorMessage = '';
+      try {
+        final decoded = jsonDecode(body);
+        if (decoded is Map<String, dynamic>) {
+          final error = decoded['error'];
+          if (error is Map<String, dynamic>) {
+            final message = error['message'];
+            if (message is String) errorMessage = message.trim();
+          }
+        }
+      } on FormatException {
+        // Keep the response body available when Groq does not return JSON.
+      }
+      if (errorMessage.isEmpty) {
+        errorMessage = body.trim().isNotEmpty ? body.trim() : 'لم تُرفق تفاصيل';
+      }
+      throw FormatException('خطأ من Groq (${res.statusCode}): $errorMessage');
     }
     String full = '';
     await for (final line in res.stream.transform(utf8.decoder).transform(const LineSplitter())) {
