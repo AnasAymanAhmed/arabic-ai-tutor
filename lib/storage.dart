@@ -36,6 +36,7 @@ class AppStorage {
       'geminiKey': prefs.getString('geminiKey') ?? 'AQ.Ab8RN6Ld98fPenwT8nYKy-2tyki1BC9cY02GwT3zeKDeHOHkcQ',
       'groqKey': prefs.getString('groqKey') ?? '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',
       'customInstruction': prefs.getString('customInstruction') ?? '',
+      'isDark': prefs.getBool('isDark') ?? true,
       'usageCount': count,
       'usageDate': today,
     };
@@ -46,6 +47,7 @@ class AppStorage {
     await prefs.setString('geminiKey', settings['geminiKey'] ?? '');
     await prefs.setString('groqKey', settings['groqKey'] ?? '');
     await prefs.setString('customInstruction', settings['customInstruction'] ?? '');
+    await prefs.setBool('isDark', settings['isDark'] ?? true);
     await prefs.setInt('usageCount', settings['usageCount'] ?? 0);
     await prefs.setString('usageDate', settings['usageDate'] ?? '');
   }
