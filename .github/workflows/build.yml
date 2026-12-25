@@ -17,7 +17,9 @@ jobs:
           channel: 'stable'
       - name: Initialize Flutter Project
         run: |
+          cp lib/main.dart /tmp/main.dart || true
           flutter create . --project-name arabic_ai_tutor --org com.anas.tutor
+          cp /tmp/main.dart lib/main.dart || true
           flutter pub add google_generative_ai
       - name: Build APK
         run: flutter build apk --release
