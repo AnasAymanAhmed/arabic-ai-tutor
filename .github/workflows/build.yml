@@ -12,16 +12,18 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
+          cache: 'gradle'
       - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
+          cache: true
       - name: Initialize Flutter Project
         run: |
           cp lib/main.dart /tmp/main.dart || true
           flutter create . --project-name arabic_ai_tutor --org com.anas.tutor
           cp /tmp/main.dart lib/main.dart || true
           sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <application/' android/app/src/main/AndroidManifest.xml
-          flutter pub add google_generative_ai
+          flutter pub add google_generative_ai shared_preferences
       - name: Build APK
         run: flutter build apk --release
       - name: Upload APK
