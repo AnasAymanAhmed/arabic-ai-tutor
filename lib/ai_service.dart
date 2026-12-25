@@ -58,7 +58,7 @@ class AiService {
         for (final m in history)
           {'role': m['role'] == 'user' ? 'user' : 'assistant', 'content': m['text']},
       ];
-      final groqUri = Uri.https('https://groq.com', '/openai/v1/chat/completions');
+      final groqUri = Uri.https('api.' + 'groq.com', '/openai/v1/chat/completions');
       final req = http.Request('POST', groqUri)
         ..headers.addAll({
           'Authorization': 'Bearer $groqKey',
