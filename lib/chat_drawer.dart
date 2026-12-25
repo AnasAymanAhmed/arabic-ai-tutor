@@ -24,9 +24,9 @@ class ChatDrawer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final colorScheme = Theme.of(context).colorScheme;
     return Drawer(
-      backgroundColor: isDark ? const Color(0xFF161B22) : Colors.white,
+      backgroundColor: colorScheme.surface,
       child: SafeArea(
         child: Column(
           children: [
@@ -50,8 +50,10 @@ class ChatDrawer extends StatelessWidget {
                   final pinned = s['pinned'] ?? false;
                   return ListTile(
                     selected: s['id'] == activeId,
+                    selectedTileColor: colorScheme.secondaryContainer,
+                    selectedColor: colorScheme.onSecondaryContainer,
                     leading: Icon(pinned ? Icons.push_pin : Icons.chat_bubble_outline,
-                        size: 18, color: pinned ? Colors.amber : null),
+                        size: 18, color: pinned ? colorScheme.tertiary : colorScheme.onSurfaceVariant),
                     title: Text(s['title'], maxLines: 1, overflow: TextOverflow.ellipsis),
                     trailing: PopupMenuButton<String>(
                       onSelected: (v) {
@@ -75,7 +77,7 @@ class ChatDrawer extends StatelessWidget {
             ),
             const Divider(height: 1),
             ListTile(
-              leading: const Icon(Icons.settings, color: Colors.blueAccent),
+              leading: Icon(Icons.settings, color: colorScheme.primary),
               title: const Text('الإعدادات والخصوصية'),
               onTap: () {
                 Navigator.pop(context);
