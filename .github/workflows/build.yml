@@ -22,7 +22,7 @@ jobs:
           flutter create . --project-name arabic_ai_tutor --org com.anas.tutor
           cp -r /tmp/lib_backup/* lib/ || true
           sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <application/' android/app/src/main/AndroidManifest.xml
-          flutter pub add google_generative_ai shared_preferences http flutter_markdown share_plus
+          flutter pub add google_generative_ai shared_preferences http flutter_markdown share_plus flutter_gemma path_provider
       - name: Build APK
         run: flutter build apk --release
       - name: Upload APK
