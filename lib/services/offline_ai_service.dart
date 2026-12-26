@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_edge_ai/flutter_edge_ai.dart';
 import 'package:flutter_edge_ai_mediapipe/flutter_edge_ai_mediapipe.dart';
@@ -6,10 +7,11 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class OfflineAiService {
-  static const String modelFilename = 'Qwen2.5-1.5B-Instruct_seq128_q8_ekv1280.task';
-  static const String _modelKeyPrefix = 'qwen2.5-1.5b-instruct';
+  static const String modelFilename = 'gemma-3n-E2B-it-int4.task';
+  static const String _modelKeyPrefix = 'gemma-3n';
   static const String _modelPathKey = 'offline_model_path';
   static const int _contextLength = 1024;
+  static const List<String> _stopTokens = ['<end_of_turn>', '<eos>'];
 
   static bool _isInitialized = false;
   static InferenceModel? _model;
@@ -73,9 +75,10 @@ class OfflineAiService {
         if (entity is! File) continue;
         final name = entity.path.split(Platform.pathSeparator).last.toLowerCase();
         if (!name.endsWith('.task')) continue;
-        final matchesQwen = name.contains(_modelKeyPrefix) ||
+        final matchesSupported = name.contains(_modelKeyPrefix) ||
+            name.contains('gemma') ||
             (name.contains('qwen2.5') && name.contains('1.5b'));
-        if (matchesQwen && await _isValidModel(entity)) {
+        if (matchesSupported && await _isValidModel(entity)) {
           return entity.path;
         }
       }
@@ -180,11 +183,31 @@ class OfflineAiService {
     await prefs.remove(_modelPathKey);
   }
 
+  static ModelType _modelTypeForPath(String modelPath) {
+    final lower = modelPath.split(Platform.pathSeparator).last.toLowerCase();
+    return lower.contains('qwen') ? ModelType.qwen : ModelType.gemmaIt;
+  }
+
+  static String _trimAtStopToken(String text) {
+    var earliest = -1;
+    for (final token in _stopTokens) {
+      final idx = text.indexOf(token);
+      if (idx != -1 && (earliest == -1 || idx < earliest)) {
+        earliest = idx;
+      }
+    }
+    return earliest == -1 ? text : text.substring(0, earliest).trimRight();
+  }
+
+  static bool _containsStopToken(String text) =>
+      _stopTokens.any((token) => text.contains(token));
+
   static Stream<String> generate({
     required String modelPath,
     required String systemPrompt,
     required List<dynamic> history,
     required String userText,
+    List<Uint8List> images = const [],
   }) async* {
     if (_isGenerating) throw StateError('النموذج يعمل بالفعل.');
     _isGenerating = true;
@@ -194,13 +217,26 @@ class OfflineAiService {
       if (_model == null || _loadedModelPath != modelPath || _model!.isClosed) {
         await _releaseLoadedModel();
         final installation = await FlutterEdgeAi.installModel(
-          modelType: ModelType.qwen,
+          modelType: _modelTypeForPath(modelPath),
           fileType: ModelFileType.task,
         ).fromFile(modelPath).install();
         _installedModelId = installation.installationId;
-        _model = await FlutterEdgeAi.getActiveModel(
-          maxTokens: _contextLength,
-        );
+        try {
+          _model = await FlutterEdgeAi.getActiveModel(
+            maxTokens: _contextLength,
+            preferredBackend: PreferredBackend.gpu,
+            supportImage: true,
+            maxNumImages: 4,
+          );
+        } catch (_) {
+          // Fallback to CPU on devices where GPU delegate is unavailable.
+          _model = await FlutterEdgeAi.getActiveModel(
+            maxTokens: _contextLength,
+            preferredBackend: PreferredBackend.cpu,
+            supportImage: true,
+            maxNumImages: 4,
+          );
+        }
         _loadedModelPath = modelPath;
       }
 
@@ -210,12 +246,27 @@ class OfflineAiService {
       );
 
       // Strictly stateless (single-turn): never replay previous chat history.
-      await session.addQueryChunk(Message.text(text: userText, isUser: true));
+      if (images.isNotEmpty) {
+        await session.addQueryChunk(
+          Message.withImage(
+            text: userText,
+            imageBytes: images.first,
+            isUser: true,
+          ),
+        );
+      } else {
+        await session.addQueryChunk(Message.text(text: userText, isUser: true));
+      }
 
       var fullResponse = '';
       await for (final chunk in session.getResponseAsync()) {
         if (chunk.isNotEmpty) {
           fullResponse += chunk;
+          if (_containsStopToken(fullResponse)) {
+            final cleaned = _trimAtStopToken(fullResponse);
+            if (cleaned.isNotEmpty) yield cleaned;
+            break;
+          }
           yield fullResponse;
         }
       }

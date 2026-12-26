@@ -6,7 +6,6 @@ import '../models/curriculum.dart';
 import '../models/curriculum_subject.dart';
 import '../models/skill.dart';
 import '../storage/app_storage.dart';
-import 'ocr_service.dart';
 import 'offline_ai_service.dart';
 
 class AiService {
@@ -54,35 +53,27 @@ class AiService {
       return;
     }
 
-    // 3. Standalone local AI mode with fast offline OCR (no dictionary tables injected)
+    // 3. Standalone local AI mode with Gemma-3n multimodal vision (no OCR)
     if (modelType == 'offline-model') {
       final modelPath = await OfflineAiService.downloadedModelPath();
       if (modelPath == null) {
         yield '📴 لم يتم العثور على نموذج ذكاء اصطناعي بدون إنترنت (.task).\n'
-            'من فضلك ضع ملف Qwen2.5-1.5B-Instruct (.task) في مجلد التنزيلات أو حدّده من الإعدادات.';
+            'من فضلك ضع ملف gemma-3n-E2B-it-int4.task في مجلد التنزيلات أو حدّده من الإعدادات.';
         return;
       }
 
+      final imageBytes = attachments.map((a) => a.bytes).toList(growable: false);
       var combinedPrompt = userText.trim();
-      if (attachments.isNotEmpty) {
-        final extractedText = await OcrService.extractTextFromAttachments(attachments);
-        if (extractedText.isNotEmpty) {
-          combinedPrompt = combinedPrompt.isEmpty
-              ? extractedText
-              : '$combinedPrompt\n\nالنص المستخرج من الصورة:\n$extractedText';
-        } else if (combinedPrompt.isEmpty) {
-          yield '⚠️ قارئ الصور الأوفلاين يدعم الصور الإنجليزية (English / Math / Science) فقط. '
-              'لحل الصور العربية، يرجى استخدام وضع المنهج أو العام.';
-          return;
-        }
+      if (combinedPrompt.isEmpty && imageBytes.isNotEmpty) {
+        combinedPrompt = 'اشرح ما في الصورة وحل السؤال الموجود بها بإيجاز ووضوح.';
       }
 
-      if (combinedPrompt.isEmpty) {
+      if (combinedPrompt.isEmpty && imageBytes.isEmpty) {
         yield 'اكتب سؤالك أو أرفق صورة واضحة للبدء.';
         return;
       }
 
-      // Safely cap prompt + OCR text so input_size never exceeds maxTokens.
+      // Safely cap prompt length so input_size stays well below maxTokens.
       if (combinedPrompt.length > 600) {
         combinedPrompt = combinedPrompt.substring(0, 600).trim();
       }
@@ -95,8 +86,9 @@ class AiService {
       final baseOfflinePrompt =
           activeSkill != null && activeSkill.instructions.trim().isNotEmpty
               ? activeSkill.instructions.trim()
-              : 'أنت معلم عام ذكي ومباشر لطلاب الثانوية. '
-                  'أجب على سؤال الطالب بدقة واختصار ووضوح بنفس لغة السؤال دون تكرار أو مقدمات طويلة.';
+              : 'أنت معلم ذكي ومباشر لطلاب الثانوية. أجب مباشرة باللغة العربية الفصحى المبسطة وبإيجاز ووضوح دون تكرار. '
+                  'إذا كان السؤال أو الصورة باللغة الإنجليزية، التزم بالرد المزدوج: اكتب الإجابة بالإنجليزية أولًا، '
+                  'ثم اكتب ترجمتها العربية مباشرة في السطر التالي أسفلها (سطرًا بسطر).';
       final offlineSystemPrompt = snippet.isNotEmpty
           ? '$baseOfflinePrompt\nمعلومة مرجعية مختصرة من المنهج (استخدمها إذا كانت مرتبطة بالسؤال):\n$snippet'
           : baseOfflinePrompt;
@@ -106,6 +98,7 @@ class AiService {
         systemPrompt: offlineSystemPrompt,
         history: const [],
         userText: combinedPrompt,
+        images: imageBytes,
       );
       return;
     }
