@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'curriculum.dart';
+import '../models/curriculum.dart';
 
 class WelcomeView extends StatefulWidget {
   final ValueChanged<String> onQuestionSelected;

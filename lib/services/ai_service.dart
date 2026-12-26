@@ -1,10 +1,10 @@
 import 'dart:convert';
 import 'package:google_generative_ai/google_generative_ai.dart';
 import 'package:http/http.dart' as http;
-import 'curriculum.dart';
+import '../models/chat_attachment.dart';
+import '../models/curriculum.dart';
+import '../storage/app_storage.dart';
 import 'offline_ai_service.dart';
-import 'storage.dart';
-import 'chat_attachment.dart';
 
 class AiService {
   static Stream<String> streamResponse({

@@ -5,15 +5,15 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'storage.dart';
-import 'offline_ai_service.dart';
-import 'ai_service.dart';
-import 'settings_page.dart';
-import 'message_bubble.dart';
-import 'chat_drawer.dart';
-import 'welcome_view.dart';
-import 'chat_input.dart';
-import 'chat_attachment.dart';
+import 'models/chat_attachment.dart';
+import 'services/ai_service.dart';
+import 'services/offline_ai_service.dart';
+import 'storage/app_storage.dart';
+import 'screens/settings_page.dart';
+import 'widgets/message_bubble.dart';
+import 'widgets/chat_drawer.dart';
+import 'widgets/welcome_view.dart';
+import 'widgets/chat_input.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 
 void main() {

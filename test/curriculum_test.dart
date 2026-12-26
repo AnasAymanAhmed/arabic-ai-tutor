@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:arabic_ai_tutor/curriculum.dart';
+import 'package:arabic_ai_tutor/models/curriculum.dart';
 
 void main() {
   test('loads structured lesson content and system instructions', () {
