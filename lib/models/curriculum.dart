@@ -198,7 +198,10 @@ class AppCurriculum {
   static Map<String, _DictionaryEntry> _dictionary = {};
   static List<String> _dictionaryKeys = [];
 
-  static void activate(CurriculumContent content) {
+  static void activate(
+    CurriculumContent content, {
+    List<Map<String, Object?>>? dictionaryIndex,
+  }) {
     basePrompt = content.basePrompt;
     debatePrompt = content.debatePrompt;
     lessons = content.lessons;
@@ -207,7 +210,59 @@ class AppCurriculum {
     bookNames = List.unmodifiable(content.books.keys.toList()..sort());
     englishContent = content.englishContent;
     scienceContent = content.scienceContent;
-    _buildDictionary();
+    if (dictionaryIndex == null || dictionaryIndex.isEmpty) {
+      _buildDictionary();
+    } else {
+      _restoreDictionary(dictionaryIndex);
+    }
+  }
+
+  static List<Map<String, Object?>> exportDictionaryIndex() => [
+        for (final entry in _dictionary.entries)
+          {
+            'key': entry.key,
+            'payload': jsonEncode({
+              'word': entry.value.word,
+              'translation': entry.value.translation,
+              'aliases': entry.value.aliases.toList(),
+              'derivatives': entry.value.derivatives.toList(),
+              'synonyms': entry.value.synonyms.toList(),
+              'antonyms': entry.value.antonyms.toList(),
+            }),
+          },
+      ];
+
+  static void _restoreDictionary(List<Map<String, Object?>> rows) {
+    final dictionary = <String, _DictionaryEntry>{};
+    for (final row in rows) {
+      final key = row['key'];
+      final payload = row['payload'];
+      if (key is! String || payload is! String) continue;
+      final decoded = jsonDecode(payload);
+      if (decoded is! Map<String, dynamic> ||
+          decoded['word'] is! String ||
+          decoded['translation'] is! String) {
+        continue;
+      }
+      final entry = _DictionaryEntry(
+        word: decoded['word'] as String,
+        translation: decoded['translation'] as String,
+      );
+      void addValues(String field, Set<String> target) {
+        final values = decoded[field];
+        if (values is List) {
+          target.addAll(values.whereType<String>());
+        }
+      }
+
+      addValues('aliases', entry.aliases);
+      addValues('derivatives', entry.derivatives);
+      addValues('synonyms', entry.synonyms);
+      addValues('antonyms', entry.antonyms);
+      if (entry.aliases.isNotEmpty) dictionary[key] = entry;
+    }
+    _dictionary = dictionary;
+    _dictionaryKeys = dictionary.keys.toList(growable: false);
   }
 
   static void _buildDictionary() {

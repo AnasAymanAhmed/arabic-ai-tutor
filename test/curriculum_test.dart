@@ -163,4 +163,29 @@ void main() {
     expect(AppCurriculum.dictionarySuggestions('مح'), contains('مُحَفِّز'));
     expect(AppCurriculum.dictionarySuggestions('محفذ'), contains('مُحَفِّز'));
   });
+
+  test('restores a previously persisted offline dictionary index', () {
+    final content = CurriculumContent.fromJson(
+      jsonEncode({
+        'schema_version': 1,
+        'grade': 'الصف الأول الثانوي',
+        'system_instructions': {'tutor': 'تعليمات المدرس', 'debate': 'تعليمات الحوار'},
+        'lessons': [
+          {'subject': 'اللغة العربية', 'title': 'درس', 'content': 'محتوى.'},
+        ],
+        'books': {
+          'vocabulary.json': jsonEncode([
+            {'word': 'heritage', 'translation': 'تراث', 'synonyms': ['legacy']},
+          ]),
+        },
+      }),
+    );
+
+    AppCurriculum.activate(content);
+    final persistedIndex = AppCurriculum.exportDictionaryIndex();
+    AppCurriculum.activate(content, dictionaryIndex: persistedIndex);
+
+    expect(AppCurriculum.dictionaryLookup('legacy'), contains('تراث'));
+    expect(AppCurriculum.dictionarySuggestions('he'), contains('heritage'));
+  });
 }
