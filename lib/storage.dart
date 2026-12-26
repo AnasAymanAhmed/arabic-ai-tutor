@@ -11,11 +11,10 @@ class AppStorage {
   static const String groqKeyDefault = String.fromEnvironment('GROQ_API_KEY');
   static const String _curriculumCacheKey = 'curriculum_json';
   static const String _curriculumUpdatedKey = 'curriculum_updated_at';
+  static const String _curriculumFilesKey = 'curriculum_synced_files';
   static const String _repositoryRawBase =
       'https://raw.githubusercontent.com/AnasAymanAhmed/arabic-ai-tutor/main/';
   static final Uri _curriculumUrl = Uri.parse('${_repositoryRawBase}curriculum.json');
-  static final Uri _englishUrl = Uri.parse('${_repositoryRawBase}books/English.md');
-  static final Uri _scienceUrl = Uri.parse('${_repositoryRawBase}books/science.md');
 
   static String resolveGeminiKey(Object? storedKey) => _resolveApiKey(storedKey, geminiKeyDefault);
   static String resolveGroqKey(Object? storedKey) => _resolveApiKey(storedKey, groqKeyDefault);
@@ -27,24 +26,26 @@ class AppStorage {
       try {
         var content = CurriculumContent.fromJson(cachedJson);
         var decoded = jsonDecode(cachedJson) as Map<String, dynamic>;
-        if (content.englishContent.isEmpty || content.scienceContent.isEmpty) {
-          final books = Map<String, dynamic>.from(
-            decoded['books'] is Map<String, dynamic> ? decoded['books'] as Map<String, dynamic> : {},
-          );
+        final previouslySyncedFiles = prefs.getStringList(_curriculumFilesKey);
+        if (previouslySyncedFiles == null) {
+          final books = Map<String, dynamic>.from(content.books);
           if (content.englishContent.isEmpty) {
-            books['english'] = await rootBundle.loadString('books/English.md');
+            books['English.md'] = await rootBundle.loadString('books/English.md');
           }
           if (content.scienceContent.isEmpty) {
-            books['science'] = await rootBundle.loadString('books/science.md');
+            books['science.md'] = await rootBundle.loadString('books/science.md');
           }
           decoded['books'] = books;
-          content = CurriculumContent.fromJson(jsonEncode(decoded));
+          final migratedJson = jsonEncode(decoded);
+          content = CurriculumContent.fromJson(migratedJson);
+          await prefs.setString(_curriculumCacheKey, migratedJson);
         }
         AppCurriculum.activate(content);
       } on FormatException catch (error) {
         debugPrint('تعذر تحميل نسخة المنهج المحفوظة: $error');
         await prefs.remove(_curriculumCacheKey);
         await prefs.remove(_curriculumUpdatedKey);
+        await prefs.remove(_curriculumFilesKey);
         await _loadBundledCurriculum();
       }
     } else {
@@ -60,8 +61,8 @@ class AppStorage {
       throw const FormatException('يجب أن يكون المنهج المرفق كائن JSON.');
     }
     decoded['books'] = {
-      'english': await rootBundle.loadString('books/English.md'),
-      'science': await rootBundle.loadString('books/science.md'),
+      'English.md': await rootBundle.loadString('books/English.md'),
+      'science.md': await rootBundle.loadString('books/science.md'),
     };
     AppCurriculum.activate(CurriculumContent.fromJson(jsonEncode(decoded)));
   }
@@ -71,34 +72,38 @@ class AppStorage {
     return DateTime.tryParse(prefs.getString(_curriculumUpdatedKey) ?? '');
   }
 
+  static Future<List<String>> curriculumSyncedFiles() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getStringList(_curriculumFilesKey) ?? AppCurriculum.bookNames;
+  }
+
   static Future<CurriculumSyncResult> syncCurriculum() async {
     final prefs = await SharedPreferences.getInstance();
     try {
-      final responses = await Future.wait([
-        http.get(_curriculumUrl).timeout(const Duration(seconds: 15)),
-        http.get(_englishUrl).timeout(const Duration(seconds: 15)),
-        http.get(_scienceUrl).timeout(const Duration(seconds: 15)),
-      ]);
-      for (final response in responses) {
-        if (response.statusCode != 200) {
-          return CurriculumSyncResult(error: 'تعذر تحديث المنهج (HTTP ${response.statusCode}).');
-        }
-      }
-      final decoded = jsonDecode(responses[0].body);
+      final curriculumJson = await _getText(_curriculumUrl, 'ملف المنهج');
+      final remoteFiles = await _listCurriculumFiles('books');
+      final contents = await Future.wait(
+        remoteFiles.map((file) => _getText(file.downloadUrl, file.path)),
+      );
+      final decoded = jsonDecode(curriculumJson);
       if (decoded is! Map<String, dynamic>) {
         throw const FormatException('يجب أن يكون المنهج المستلم كائن JSON.');
       }
       decoded['books'] = {
-        'english': responses[1].body,
-        'science': responses[2].body,
+        for (var index = 0; index < remoteFiles.length; index++)
+          remoteFiles[index].relativePath: contents[index],
       };
       final cachedJson = jsonEncode(decoded);
       final content = CurriculumContent.fromJson(cachedJson);
       final updatedAt = DateTime.now().toUtc();
       await prefs.setString(_curriculumCacheKey, cachedJson);
+      final files = remoteFiles.map((file) => file.relativePath).toList(growable: false);
+      await prefs.setStringList(_curriculumFilesKey, files);
       await prefs.setString(_curriculumUpdatedKey, updatedAt.toIso8601String());
       AppCurriculum.activate(content);
-      return CurriculumSyncResult(updatedAt: updatedAt);
+      return CurriculumSyncResult(updatedAt: updatedAt, files: files);
+    } on _CurriculumSyncException catch (error) {
+      return CurriculumSyncResult(error: error.message);
     } on TimeoutException {
       return const CurriculumSyncResult(error: 'انتهت مهلة الاتصال أثناء تحديث المنهج.');
     } on http.ClientException catch (error) {
@@ -106,6 +111,73 @@ class AppStorage {
     } on FormatException catch (error) {
       return CurriculumSyncResult(error: 'ملف المنهج المستلم غير صالح: $error');
     }
+  }
+
+  static Future<List<_CurriculumFile>> _listCurriculumFiles(String initialPath) async {
+    final files = <_CurriculumFile>[];
+
+    Future<void> visitDirectory(String path) async {
+      final uri = Uri.https(
+        'api.github.com',
+        '/repos/AnasAymanAhmed/arabic-ai-tutor/contents/$path',
+        const {'ref': 'main'},
+      );
+      final response = await http.get(
+        uri,
+        headers: const {
+          'Accept': 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
+      ).timeout(const Duration(seconds: 15));
+      if (response.statusCode != 200) {
+        throw _CurriculumSyncException('تعذر استعراض ملفات المنهج (HTTP ${response.statusCode}).');
+      }
+      final entries = jsonDecode(response.body);
+      if (entries is! List) {
+        throw const FormatException('استجابة GitHub لمجلد الكتب غير صالحة.');
+      }
+      for (final entry in entries) {
+        if (entry is! Map<String, dynamic> || entry['path'] is! String) continue;
+        final entryPath = entry['path'] as String;
+        if (!entryPath.startsWith('$initialPath/')) {
+          throw const FormatException('مسار ملف المنهج المستلم غير صالح.');
+        }
+        if (entry['type'] == 'dir') {
+          await visitDirectory(entryPath);
+          continue;
+        }
+        final lowerPath = entryPath.toLowerCase();
+        if (entry['type'] != 'file' || !(lowerPath.endsWith('.md') || lowerPath.endsWith('.json'))) continue;
+        final rawUrl = entry['download_url'];
+        if (rawUrl is! String) {
+          throw _CurriculumSyncException('لا يتوفر رابط تنزيل للملف ${entryPath.split('/').last}.');
+        }
+        final downloadUrl = Uri.tryParse(rawUrl);
+        if (downloadUrl == null ||
+            downloadUrl.scheme != 'https' ||
+            downloadUrl.host != 'raw.githubusercontent.com' ||
+            !downloadUrl.path.startsWith('/AnasAymanAhmed/arabic-ai-tutor/')) {
+          throw const _CurriculumSyncException('رابط تنزيل أحد ملفات المنهج غير موثوق.');
+        }
+        files.add(_CurriculumFile(
+          path: entryPath,
+          relativePath: entryPath.substring(initialPath.length + 1),
+          downloadUrl: downloadUrl,
+        ));
+      }
+    }
+
+    await visitDirectory(initialPath);
+    files.sort((a, b) => a.path.compareTo(b.path));
+    return files;
+  }
+
+  static Future<String> _getText(Uri uri, String label) async {
+    final response = await http.get(uri).timeout(const Duration(seconds: 15));
+    if (response.statusCode != 200) {
+      throw _CurriculumSyncException('تعذر تنزيل $label (HTTP ${response.statusCode}).');
+    }
+    return response.body;
   }
 
   static String _resolveApiKey(Object? storedKey, String fallback) {
@@ -174,8 +246,27 @@ class AppStorage {
 class CurriculumSyncResult {
   final DateTime? updatedAt;
   final String? error;
+  final List<String> files;
 
-  const CurriculumSyncResult({this.updatedAt, this.error});
+  const CurriculumSyncResult({this.updatedAt, this.error, this.files = const []});
 
   bool get succeeded => updatedAt != null;
+}
+
+class _CurriculumFile {
+  final String path;
+  final String relativePath;
+  final Uri downloadUrl;
+
+  const _CurriculumFile({
+    required this.path,
+    required this.relativePath,
+    required this.downloadUrl,
+  });
+}
+
+class _CurriculumSyncException implements Exception {
+  final String message;
+
+  const _CurriculumSyncException(this.message);
 }

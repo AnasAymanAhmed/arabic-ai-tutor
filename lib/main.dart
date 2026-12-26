@@ -1,17 +1,20 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
+import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'storage.dart';
+import 'offline_ai_service.dart';
 import 'ai_service.dart';
 import 'settings_page.dart';
 import 'message_bubble.dart';
 import 'chat_drawer.dart';
 import 'welcome_view.dart';
 import 'chat_input.dart';
+import 'chat_attachment.dart';
+import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 
 void main() {
   // Cairo assets are bundled so font loading never needs a network connection.
@@ -106,12 +109,17 @@ class _ChatScreenState extends State<ChatScreen> {
   String selectedModel = 'curriculum-mode';
   final TextEditingController _controller = TextEditingController();
   final ScrollController _scrollController = ScrollController();
+  final GlobalKey<ChatInputState> _chatInputKey = GlobalKey<ChatInputState>();
   List<Map<String, dynamic>> _sessions = [];
   Map<String, dynamic> _settings = {};
   Map<String, dynamic>? _activeChat;
   bool _isLoading = false;
   bool _showScrollBtn = false;
   StreamSubscription<String>? _streamSub;
+  StreamSubscription<List<SharedMediaFile>>? _sharingSubscription;
+  bool _initialShareHandled = false;
+  final List<List<SharedMediaFile>> _queuedShareEvents = [];
+  final List<SharedMediaFile> _pendingSharedImages = [];
 
   @override
   void initState() {
@@ -122,10 +130,22 @@ class _ChatScreenState extends State<ChatScreen> {
       final atBottom = _scrollController.position.pixels >= _scrollController.position.maxScrollExtent - 90;
       if (_showScrollBtn == atBottom) setState(() => _showScrollBtn = !atBottom);
     });
+    _sharingSubscription = ReceiveSharingIntent.instance.getMediaStream().listen(
+      (media) {
+        if (!_initialShareHandled) {
+          _queuedShareEvents.add(media);
+        } else {
+          unawaited(_handleSharedMedia(media));
+        }
+      },
+      onError: (Object error) => debugPrint('تعذر استقبال المشاركة: $error'),
+    );
+    unawaited(_loadInitialSharedMedia());
   }
 
   Future<void> _initData() async {
     await AppStorage.loadCachedCurriculum();
+    await OfflineAiService.discoverModelOnStartup();
     unawaited(AppStorage.syncCurriculum().then((result) {
       if (!result.succeeded) debugPrint('تعذر تحديث المنهج تلقائيًا: ${result.error}');
     }));
@@ -136,6 +156,97 @@ class _ChatScreenState extends State<ChatScreen> {
       _settings = cfg;
       _activeChat = _newEmptyChat();
     });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_processPendingSharedImages());
+    });
+  }
+
+  @override
+  void dispose() {
+    _sharingSubscription?.cancel();
+    _streamSub?.cancel();
+    _controller.dispose();
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadInitialSharedMedia() async {
+    var initialMedia = <SharedMediaFile>[];
+    try {
+      initialMedia = await ReceiveSharingIntent.instance.getInitialMedia();
+      await _handleSharedMedia(initialMedia);
+      await ReceiveSharingIntent.instance.reset();
+    } catch (error) {
+      debugPrint('تعذر تحميل المشاركة عند بدء التطبيق: $error');
+    } finally {
+      final initialKeys = initialMedia.map(_shareKey).toSet();
+      _initialShareHandled = true;
+      final queuedEvents = List<List<SharedMediaFile>>.from(_queuedShareEvents);
+      _queuedShareEvents.clear();
+      for (final event in queuedEvents) {
+        final unique = event.where((item) => !initialKeys.remove(_shareKey(item))).toList();
+        if (unique.isNotEmpty) await _handleSharedMedia(unique);
+      }
+    }
+  }
+
+  String _shareKey(SharedMediaFile item) => '${item.type.value}:${item.mimeType}:${item.path}';
+
+  Future<void> _handleSharedMedia(List<SharedMediaFile> media) async {
+    final sharedTexts = <String>[];
+    for (final item in media) {
+      final isImage = item.type == SharedMediaType.image || (item.mimeType?.startsWith('image/') ?? false);
+      if (isImage) {
+        final input = _chatInputKey.currentState;
+        if (input == null) {
+          _pendingSharedImages.add(item);
+        } else {
+          try {
+            await input.addSharedImagePath(item.path);
+          } catch (error) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text('تعذر تجهيز الصورة المشتركة: $error')),
+              );
+            }
+          }
+        }
+      } else if (item.type == SharedMediaType.text ||
+          item.type == SharedMediaType.url ||
+          (item.mimeType?.startsWith('text/plain') ?? false)) {
+        final text = await _readSharedText(item.path);
+        if (text.trim().isNotEmpty) sharedTexts.add(text.trim());
+      }
+    }
+    if (sharedTexts.isNotEmpty) {
+      final sharedText = sharedTexts.join('\n');
+      final currentText = _controller.text.trim();
+      final text = currentText.isEmpty ? sharedText : '$currentText\n$sharedText';
+      _controller.value = TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: text.length),
+      );
+    }
+  }
+
+  Future<String> _readSharedText(String value) async {
+    final file = File(value);
+    try {
+      if (await file.exists()) return await file.readAsString();
+    } on FileSystemException catch (error) {
+      debugPrint('تعذر قراءة الملف النصي المشترك: $error');
+    }
+    return value;
+  }
+
+  Future<void> _processPendingSharedImages() async {
+    final input = _chatInputKey.currentState;
+    if (input == null || _pendingSharedImages.isEmpty) return;
+    final pending = List<SharedMediaFile>.from(_pendingSharedImages);
+    _pendingSharedImages.clear();
+    for (final item in pending) {
+      await _handleSharedMedia([item]);
+    }
   }
 
   Map<String, dynamic> _newEmptyChat() =>
@@ -160,14 +271,42 @@ class _ChatScreenState extends State<ChatScreen> {
       }
     });
   }
+
+  List<ChatAttachment> _attachmentsFromMessage(Map<String, dynamic> message) {
+    final attachments = <ChatAttachment>[];
+    final images = message['images'];
+    if (images is List) {
+      for (final image in images) {
+        if (image is Map && image['imageBase64'] is String) {
+          attachments.add(
+            ChatAttachment(
+              bytes: base64Decode(image['imageBase64'] as String),
+              mimeType: image['imageMimeType'] as String? ?? 'image/jpeg',
+            ),
+          );
+          if (attachments.length == 4) break;
+        }
+      }
+    }
+    if (attachments.isEmpty && message['imageBase64'] is String) {
+      attachments.add(
+        ChatAttachment(
+          bytes: base64Decode(message['imageBase64'] as String),
+          mimeType: message['imageMimeType'] as String? ?? 'image/jpeg',
+        ),
+      );
+    }
+    return attachments;
+  }
+
   Future<void> _sendMessage({
     String? customText,
     int? editIndex,
-    Uint8List? imageBytes,
-    String? imageMimeType,
+    List<ChatAttachment> attachments = const [],
   }) async {
     final text = (customText ?? _controller.text).trim();
-    if ((text.isEmpty && imageBytes == null) || _isLoading || _activeChat == null) return;
+    final selectedAttachments = attachments.take(4).toList(growable: false);
+    if ((text.isEmpty && selectedAttachments.isEmpty) || _isLoading || _activeChat == null) return;
     final chat = _activeChat!;
     final msgs = chat['messages'] as List;
 
@@ -184,8 +323,14 @@ class _ChatScreenState extends State<ChatScreen> {
       msgs.add({
         'role': 'user',
         'text': text,
-        if (imageBytes != null) 'imageBase64': base64Encode(imageBytes),
-        if (imageBytes != null) 'imageMimeType': imageMimeType ?? 'image/jpeg',
+        if (selectedAttachments.isNotEmpty)
+          'images': [
+            for (final attachment in selectedAttachments)
+              {
+                'imageBase64': base64Encode(attachment.bytes),
+                'imageMimeType': attachment.mimeType,
+              },
+          ],
       });
       msgs.add({'role': 'ai', 'text': ''});
       _isLoading = true;
@@ -206,8 +351,7 @@ class _ChatScreenState extends State<ChatScreen> {
       customInstruction: _settings['customInstruction'] ?? '',
       history: msgs.sublist(0, aiIdx),
       userText: text,
-      imageBytes: imageBytes,
-      imageMimeType: imageMimeType,
+      attachments: selectedAttachments,
     ).listen(
       (partial) {
         setState(() => msgs[aiIdx]['text'] = partial);
@@ -373,10 +517,7 @@ class _ChatScreenState extends State<ChatScreen> {
                           _sendMessage(
                             customText: userMessage['text'],
                             editIndex: messages.length - 2,
-                            imageBytes: userMessage['imageBase64'] is String
-                                ? base64Decode(userMessage['imageBase64'] as String)
-                                : null,
-                            imageMimeType: userMessage['imageMimeType'] as String?,
+                            attachments: _attachmentsFromMessage(userMessage),
                           );
                         }
                       },
@@ -384,9 +525,12 @@ class _ChatScreenState extends State<ChatScreen> {
                   ),
           ),
           ChatInput(
+            key: _chatInputKey,
             controller: _controller,
             isLoading: _isLoading,
-            onSend: (bytes, mimeType) => _sendMessage(imageBytes: bytes, imageMimeType: mimeType),
+            isDebateMode: selectedModel == 'debate-mode',
+            onSuggestionSelected: (word) => _sendMessage(customText: word),
+            onSend: (attachments) => _sendMessage(attachments: attachments),
             onStop: _stopGeneration,
           ),
         ],

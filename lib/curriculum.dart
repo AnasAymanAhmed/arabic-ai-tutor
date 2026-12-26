@@ -5,16 +5,25 @@ class CurriculumContent {
   final String basePrompt;
   final String debatePrompt;
   final List<Map<String, String>> lessons;
-  final String englishContent;
-  final String scienceContent;
+  final Map<String, String> books;
 
   const CurriculumContent({
     required this.basePrompt,
     required this.debatePrompt,
     required this.lessons,
-    this.englishContent = '',
-    this.scienceContent = '',
+    this.books = const {},
   });
+
+  String get englishContent => _bookContent('english');
+  String get scienceContent => _bookContent('science');
+
+  String _bookContent(String name) {
+    for (final entry in books.entries) {
+      final basename = entry.key.split('/').last.toLowerCase();
+      if (basename == name || basename == '$name.md') return entry.value;
+    }
+    return '';
+  }
 
   factory CurriculumContent.fromJson(String source) {
     final decoded = jsonDecode(source);
@@ -57,21 +66,28 @@ class CurriculumContent {
     if (basePrompt.isEmpty || debatePrompt.isEmpty) {
       throw const FormatException('تعليمات المدرس لا يمكن أن تكون فارغة.');
     }
-    final books = decoded['books'];
-    final englishContent = books is Map<String, dynamic> && books['english'] is String
-        ? books['english'] as String
-        : '';
-    final scienceContent = books is Map<String, dynamic> && books['science'] is String
-        ? books['science'] as String
-        : '';
-    lessons.addAll(_markdownLessons('اللغة الإنجليزية', englishContent));
-    lessons.addAll(_markdownLessons('العلوم المتكاملة', scienceContent));
+    final rawBooks = decoded['books'];
+    final books = <String, String>{};
+    if (rawBooks is Map) {
+      for (final entry in rawBooks.entries) {
+        if (entry.key is String && entry.value is String) {
+          books[entry.key as String] = entry.value as String;
+        }
+      }
+    }
+    for (final entry in books.entries) {
+      final subject = _bookSubject(entry.key);
+      if (entry.key.toLowerCase().endsWith('.json')) {
+        lessons.addAll(_jsonBookLessons(subject, entry.key, entry.value));
+      } else {
+        lessons.addAll(_markdownLessons(subject, entry.value, fallbackTitle: _bookTitle(entry.key)));
+      }
+    }
     return CurriculumContent(
       basePrompt: basePrompt,
       debatePrompt: debatePrompt,
       lessons: List.unmodifiable(lessons),
-      englishContent: englishContent,
-      scienceContent: scienceContent,
+      books: Map.unmodifiable(books),
     );
   }
 
@@ -79,7 +95,11 @@ class CurriculumContent {
       .map((lesson) => '[${lesson['subject']} - ${lesson['title']}]:\n${lesson['content']}')
       .join('\n\n');
 
-  static List<Map<String, String>> _markdownLessons(String subject, String markdown) {
+  static List<Map<String, String>> _markdownLessons(
+    String subject,
+    String markdown, {
+    required String fallbackTitle,
+  }) {
     if (markdown.trim().isEmpty) return [];
     final lessons = <Map<String, String>>[];
     final heading = RegExp(r'^(?:#{1,3})\s+(.+)$', multiLine: true);
@@ -91,7 +111,56 @@ class CurriculumContent {
       final content = markdown.substring(match.end, end).trim();
       if (content.isNotEmpty) lessons.add({'subject': subject, 'title': title, 'content': content});
     }
-    return lessons;
+    return lessons.isEmpty ? [{'subject': subject, 'title': fallbackTitle, 'content': markdown.trim()}] : lessons;
+  }
+
+  static List<Map<String, String>> _jsonBookLessons(String subject, String path, String source) {
+    final decoded = jsonDecode(source);
+    final title = _bookTitle(path);
+    if (decoded is List && decoded.isNotEmpty) {
+      final lessons = <Map<String, String>>[];
+      for (var index = 0; index < decoded.length; index++) {
+        final item = decoded[index];
+        if (item is Map) {
+          final itemTitle = item['title'] ?? item['name'] ?? item['lesson'];
+          final itemContent = item['content'] ?? item['text'] ?? item['body'] ?? item['description'];
+          if (itemTitle is String && itemContent is String && itemContent.trim().isNotEmpty) {
+            lessons.add({
+              'subject': subject,
+              'title': itemTitle.trim(),
+              'content': itemContent.trim(),
+            });
+            continue;
+          }
+        }
+        lessons.add({
+          'subject': subject,
+          'title': '$title ${index + 1}',
+          'content': const JsonEncoder.withIndent('  ').convert(item),
+        });
+      }
+      return lessons;
+    }
+    return [
+      {
+        'subject': subject,
+        'title': title,
+        'content': const JsonEncoder.withIndent('  ').convert(decoded),
+      },
+    ];
+  }
+
+  static String _bookSubject(String path) {
+    final name = _bookTitle(path).toLowerCase();
+    if (name == 'english') return 'اللغة الإنجليزية';
+    if (name == 'science') return 'العلوم المتكاملة';
+    return _bookTitle(path);
+  }
+
+  static String _bookTitle(String path) {
+    final filename = path.split('/').last;
+    final extension = filename.lastIndexOf('.');
+    return extension > 0 ? filename.substring(0, extension) : filename;
   }
 }
 
@@ -122,16 +191,306 @@ class AppCurriculum {
   static String debatePrompt = _defaultDebatePrompt;
   static String arabicData = _defaultArabicData;
   static List<Map<String, String>> lessons = const [];
+  static Map<String, String> books = const {};
+  static List<String> bookNames = const [];
   static String englishContent = '';
   static String scienceContent = '';
+  static Map<String, _DictionaryEntry> _dictionary = {};
+  static List<String> _dictionaryKeys = [];
 
   static void activate(CurriculumContent content) {
     basePrompt = content.basePrompt;
     debatePrompt = content.debatePrompt;
     lessons = content.lessons;
     arabicData = content.lessonText;
+    books = content.books;
+    bookNames = List.unmodifiable(content.books.keys.toList()..sort());
     englishContent = content.englishContent;
     scienceContent = content.scienceContent;
+    _buildDictionary();
+  }
+
+  static void _buildDictionary() {
+    final entries = <_DictionaryEntry>[];
+    final derivativeEntries = <_DictionaryEntry>[];
+    var inDerivatives = false;
+    var inSynonyms = false;
+    var inAntonyms = false;
+    final dictionarySources = [
+      ...books.entries.where((entry) => !entry.key.toLowerCase().endsWith('.json')).map((entry) => entry.value),
+      ...lessons.map((lesson) => lesson['content'] ?? ''),
+    ];
+    for (final source in dictionarySources) {
+      inDerivatives = false;
+      inSynonyms = false;
+      inAntonyms = false;
+      for (final line in source.split('\n')) {
+        final heading = RegExp(r'^#{1,6}\s+(.+)$').firstMatch(line.trim());
+        if (heading != null) {
+          final title = heading.group(1)!.toLowerCase();
+          inDerivatives = title.contains('derivative');
+          inSynonyms = title.contains('synonym') || title.contains('مرادف');
+          inAntonyms = title.contains('antonym') || title.contains('مضاد');
+          continue;
+        }
+        if (!line.trimLeft().startsWith('|')) continue;
+        final cells = line.split('|').map((cell) => cell.trim()).where((cell) => cell.isNotEmpty).toList();
+        if (cells.length < 2 || cells.every((cell) => RegExp(r'^[-:\s]+$').hasMatch(cell))) continue;
+        if (inSynonyms || inAntonyms) {
+          final headword = cells.first.replaceAll(RegExp(r'\s*\([^)]*\)'), '').trim();
+          if (RegExp(r'^(english|word|term)$', caseSensitive: false).hasMatch(headword)) continue;
+          final relation = _DictionaryEntry(word: headword, translation: '');
+          relation.addAlias(headword);
+          if (inSynonyms) relation.synonyms.addAll(cells.skip(1));
+          if (inAntonyms) relation.antonyms.addAll(cells.skip(1));
+          entries.add(relation);
+          continue;
+        }
+        final arabicCells = cells.where((cell) => RegExp(r'[\u0600-\u06FF]').hasMatch(cell)).toList();
+        final englishCells = cells.where((cell) => !RegExp(r'[\u0600-\u06FF]').hasMatch(cell)).toList();
+        if (arabicCells.isEmpty || englishCells.isEmpty) continue;
+        final english = _cleanDictionaryTerm(englishCells.last);
+        final translation = arabicCells.join(' — ');
+        if (RegExp(r'^(english|word|term)$', caseSensitive: false).hasMatch(english) ||
+            RegExp(r'^(arabic|translation)$', caseSensitive: false).hasMatch(translation)) {
+          continue;
+        }
+        final entry = _DictionaryEntry(word: english, translation: translation);
+        for (final englishCell in englishCells) {
+          final termText = _cleanDictionaryTerm(englishCell);
+          entry.addAlias(termText);
+          for (final term in termText.split(RegExp(r'[^\p{L}\p{N}]+', unicode: true))) {
+            if (term.length >= 3) entry.addAlias(term);
+          }
+        }
+        for (final arabic in arabicCells) {
+          for (final alias in arabic.split(RegExp(r'\s*[-/]\s*'))) {
+            entry.addAlias(alias);
+            for (final term in alias.split(RegExp(r'\s+'))) {
+              if (term.length >= 3) entry.addAlias(term);
+            }
+          }
+        }
+        entries.add(entry);
+        if (inDerivatives) derivativeEntries.add(entry);
+      }
+    }
+    for (final book in books.entries.where((entry) => entry.key.toLowerCase().endsWith('.json'))) {
+      _collectJsonDictionaryEntries(jsonDecode(book.value), entries);
+    }
+
+    final derivativeGroups = <String, List<_DictionaryEntry>>{};
+    for (final entry in derivativeEntries) {
+      final stem = _englishStem(entry.word);
+      if (stem.length >= 4) derivativeGroups.putIfAbsent(stem, () => []).add(entry);
+    }
+    for (final group in derivativeGroups.values) {
+      if (group.length < 2) continue;
+      for (final entry in group) {
+        entry.derivatives.addAll(group.where((other) => !identical(entry, other)).map((other) => other.word));
+      }
+    }
+
+    final dictionary = <String, _DictionaryEntry>{};
+    for (final entry in entries) {
+      for (final alias in entry.aliases) {
+        final key = normalizeDictionaryText(alias);
+        if (key.isNotEmpty) dictionary.putIfAbsent(key, () => entry);
+      }
+    }
+    for (final entry in entries) {
+      for (final alias in entry.aliases) {
+        final primary = dictionary[normalizeDictionaryText(alias)];
+        if (primary == null || identical(primary, entry)) continue;
+        primary.derivatives.addAll(entry.derivatives);
+        primary.synonyms.addAll(entry.synonyms);
+        primary.antonyms.addAll(entry.antonyms);
+      }
+    }
+    _dictionary = dictionary;
+    _dictionaryKeys = dictionary.keys.toList(growable: false);
+  }
+
+  static void _collectJsonDictionaryEntries(dynamic value, List<_DictionaryEntry> entries) {
+    if (value is List) {
+      for (final item in value) {
+        _collectJsonDictionaryEntries(item, entries);
+      }
+      return;
+    }
+    if (value is! Map) return;
+
+    dynamic rawField(Iterable<String> names) {
+      for (final name in names) {
+        dynamic candidate;
+        for (final entry in value.entries) {
+          if (entry.key is String && (entry.key as String).toLowerCase() == name) {
+            candidate = entry.value;
+            break;
+          }
+        }
+        if (candidate != null) return candidate;
+      }
+      return null;
+    }
+
+    String? field(Iterable<String> names) {
+      final candidate = rawField(names);
+      if (candidate is String && candidate.trim().isNotEmpty) {
+        return candidate.trim();
+      }
+      return null;
+    }
+
+    List<String> terms(dynamic source) {
+      if (source is String) {
+        return source
+            .split(RegExp(r'[,،;؛|]'))
+            .map((item) => item.trim())
+            .where((item) => item.isNotEmpty)
+            .toList();
+      }
+      if (source is List) {
+        return source.whereType<String>().map((item) => item.trim()).where((item) => item.isNotEmpty).toList();
+      }
+      return const [];
+    }
+
+    final explicitWord = field(['word', 'term', 'headword', 'expression']);
+    final english = field(['english', 'en', 'english_word']);
+    final arabic = field(['arabic', 'ar', 'arabic_word']);
+    final word = explicitWord ?? english ?? arabic;
+    final pairedTranslation = english != null && arabic != null
+        ? (word == english ? arabic : english)
+        : word == arabic
+            ? english
+            : arabic ?? english;
+    final translation = field(['translation', 'meaning', 'definition', 'arabic_translation', 'english_translation']) ??
+        pairedTranslation;
+    if (word != null && translation != null) {
+      final wordIsArabic = RegExp(r'[\u0600-\u06FF]').hasMatch(word);
+      final translationIsArabic = RegExp(r'[\u0600-\u06FF]').hasMatch(translation);
+      final entryWord = wordIsArabic && !translationIsArabic ? translation : word;
+      final entryTranslation = wordIsArabic && !translationIsArabic ? word : translation;
+      final entry = _DictionaryEntry(word: entryWord, translation: entryTranslation)..addAlias(word);
+      entry.addAlias(entryWord);
+      if (english != null) entry.addAlias(english);
+      if (arabic != null) entry.addAlias(arabic);
+      final synonyms = terms(rawField(['synonyms', 'synonym']));
+      entry.synonyms.addAll(synonyms);
+      for (final synonym in synonyms) {
+        entry.addAlias(synonym);
+      }
+      entry.antonyms.addAll(terms(rawField(['antonyms', 'antonym'])));
+      final derivatives = terms(rawField(['derivatives', 'derivative', 'word_family']));
+      entry.derivatives.addAll(derivatives);
+      for (final derivative in derivatives) {
+        entry.addAlias(derivative);
+      }
+      entries.add(entry);
+    } else if (explicitWord == null) {
+      for (final pair in value.entries) {
+        if (pair.key is! String || pair.value is! String) continue;
+        final key = (pair.key as String).trim();
+        final text = (pair.value as String).trim();
+        final hasArabicKey = RegExp(r'[\u0600-\u06FF]').hasMatch(key);
+        final hasArabicValue = RegExp(r'[\u0600-\u06FF]').hasMatch(text);
+        if (key.isEmpty || text.isEmpty || hasArabicKey == hasArabicValue) continue;
+        final word = hasArabicKey ? text : key;
+        final translation = hasArabicKey ? key : text;
+        final entry = _DictionaryEntry(word: word, translation: translation)..addAlias(word);
+        entry.addAlias(key);
+        entry.addAlias(text);
+        entries.add(entry);
+      }
+    }
+
+    for (final child in value.values) {
+      _collectJsonDictionaryEntries(child, entries);
+    }
+  }
+
+  static String normalizeDictionaryText(String text) {
+    var normalized = text.toLowerCase().trim().replaceAll(RegExp(r'^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$', unicode: true), '');
+    normalized = normalized
+        .replaceAll(RegExp(r'[\u064B-\u065F\u0670\u0640]'), '')
+        .replaceAll(RegExp('[أإآٱ]'), 'ا')
+        .replaceAll('ة', 'ه')
+        .replaceAll('ى', 'ي')
+        .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ')
+        .trim();
+    if (RegExp(r'^[\u0600-\u06FF]').hasMatch(normalized)) {
+      normalized = normalized.replaceFirst(RegExp(r'^ال(?=[\u0600-\u06FF])'), '');
+    }
+    return normalized;
+  }
+
+  static String _cleanDictionaryTerm(String term) =>
+      term.replaceAll(RegExp(r'\s*\([^)]*\)'), '').replaceAll(RegExp(r'[*_`]'), '').trim();
+
+  static String? dictionaryLookup(String query) {
+    final key = normalizeDictionaryText(query);
+    if (key.isEmpty) return null;
+    final entry = _dictionary[key];
+    if (entry != null) return entry.toMarkdown(query: query);
+    final suggestion = _closestDictionaryKey(key);
+    if (suggestion == null) return null;
+    return '${_dictionary[suggestion]!.toMarkdown(query: suggestion)}\n\n*اقتراح للكلمة: ${_dictionary[suggestion]!.displayForKey(suggestion)}*';
+  }
+
+  static List<String> dictionarySuggestions(String query, {int limit = 8}) {
+    final key = normalizeDictionaryText(query);
+    if (key.length < 2) return const [];
+    final matches = _dictionaryKeys.where((candidate) => candidate.startsWith(key)).toList()
+      ..sort((a, b) => a.length.compareTo(b.length));
+    if (matches.isEmpty && key.length >= 4) {
+      final closest = _closestDictionaryKey(key);
+      if (closest != null) return [_dictionary[closest]!.displayForKey(closest)];
+    }
+    return matches.take(limit).map((match) => _dictionary[match]!.displayForKey(match)).toSet().toList();
+  }
+
+  static String? _closestDictionaryKey(String key) {
+    String? closest;
+    var bestDistance = 3;
+    for (final candidate in _dictionaryKeys) {
+      if ((candidate.length - key.length).abs() > 2) continue;
+      final distance = _levenshteinDistance(key, candidate, bestDistance);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        closest = candidate;
+      }
+    }
+    return closest;
+  }
+
+  static int _levenshteinDistance(String first, String second, int cutoff) {
+    if ((first.length - second.length).abs() > cutoff) return cutoff + 1;
+    var previous = List<int>.generate(second.length + 1, (index) => index);
+    for (var i = 1; i <= first.length; i++) {
+      final current = List<int>.filled(second.length + 1, 0)..[0] = i;
+      var rowMinimum = current[0];
+      for (var j = 1; j <= second.length; j++) {
+        current[j] = min(
+          min(current[j - 1] + 1, previous[j] + 1),
+          previous[j - 1] + (first[i - 1] == second[j - 1] ? 0 : 1),
+        );
+        rowMinimum = min(rowMinimum, current[j]);
+      }
+      if (rowMinimum > cutoff) return cutoff + 1;
+      previous = current;
+    }
+    return previous.last;
+  }
+
+  static String _englishStem(String word) {
+    final normalized = normalizeDictionaryText(word).split(' ').first;
+    for (final suffix in ['ational', 'ation', 'ated', 'ment', 'ing', 'ive', 'ity', 'ed', 'er', 'ly', 'al', 'ate', 's']) {
+      if (normalized.length > suffix.length + 3 && normalized.endsWith(suffix)) {
+        return normalized.substring(0, normalized.length - suffix.length);
+      }
+    }
+    return normalized;
   }
 
   static String relevantContent(String question, {int maxCharacters = 9000}) {
@@ -195,6 +554,7 @@ class AppCurriculum {
         results.add('**$subject — $title**\n${matchingLines.join('\n')}');
       }
     }
+
     return results.join('\n\n');
   }
 
@@ -217,7 +577,49 @@ class AppCurriculum {
         if (word.length < 20) candidates.add('ما معنى $word؟');
       }
     }
+
     candidates.shuffle(rng);
     return candidates.toSet().take(3).toList();
+  }
+}
+
+class _DictionaryEntry {
+  final String word;
+  final String translation;
+  final Set<String> aliases = {};
+  final Set<String> derivatives = {};
+  final Set<String> synonyms = {};
+  final Set<String> antonyms = {};
+
+  _DictionaryEntry({required this.word, required this.translation});
+
+  void addAlias(String alias) {
+    if (AppCurriculum.normalizeDictionaryText(alias).isNotEmpty) aliases.add(alias);
+  }
+
+  String displayForKey(String key) {
+    return aliases.firstWhere(
+      (value) => AppCurriculum.normalizeDictionaryText(value) == key,
+      orElse: () => word,
+    );
+  }
+
+  String toMarkdown({String? query}) {
+    final queryKey = query == null ? '' : AppCurriculum.normalizeDictionaryText(query);
+    final matchedAlias = aliases.firstWhere(
+      (value) => AppCurriculum.normalizeDictionaryText(value) == queryKey,
+      orElse: () => '',
+    );
+    final arabicAlias = RegExp(r'[\u0600-\u06FF]').hasMatch(matchedAlias);
+    final displayWord = arabicAlias ? matchedAlias : word;
+    final displayTranslation = arabicAlias ? word : translation;
+    final lines = [
+      '**الكلمة / Word:** **$displayWord**',
+      '**الترجمة / Translation:** $displayTranslation',
+      '**المرادف (Synonyms):** ${synonyms.isEmpty ? '—' : synonyms.join('، ')}',
+      '**المضاد (Antonyms):** ${antonyms.isEmpty ? '—' : antonyms.join('، ')}',
+      if (derivatives.isNotEmpty) '**المشتقات (Derivatives):** ${derivatives.join('، ')}',
+    ];
+    return lines.join('\n\n');
   }
 }
