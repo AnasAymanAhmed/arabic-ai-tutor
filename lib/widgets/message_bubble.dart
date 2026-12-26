@@ -66,67 +66,96 @@ class MessageBubble extends StatelessWidget {
   ) {
     final bubbleColor =
         isDark ? const Color(0xFF1E293B) : const Color(0xFFE8EEF5);
+    final messageKey = ValueKey(
+      'user-msg-${text.hashCode}-${imageData.length}-${imageData.isEmpty ? 0 : imageData.first.hashCode}',
+    );
 
-    return Align(
-      alignment: AlignmentDirectional.centerEnd,
-      child: Container(
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.of(context).size.width * 0.84,
-        ),
-        margin: const EdgeInsets.symmetric(vertical: 10),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-        decoration: BoxDecoration(
-          color: bubbleColor,
-          borderRadius: const BorderRadiusDirectional.only(
-            topStart: Radius.circular(22),
-            topEnd: Radius.circular(22),
-            bottomStart: Radius.circular(22),
-            bottomEnd: Radius.circular(6),
-          ),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (imageData.isNotEmpty)
-              Padding(
-                padding: EdgeInsets.only(bottom: text.isNotEmpty ? 8 : 4),
-                child: Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: imageData
-                      .map(
-                        (image) => ClipRRect(
-                          borderRadius: BorderRadius.circular(14),
-                          child: Image.memory(
-                            base64Decode(image),
-                            width: imageData.length == 1 ? 180 : 88,
-                            height: imageData.length == 1 ? 180 : 88,
-                            fit: BoxFit.cover,
+    return RepaintBoundary(
+      key: messageKey,
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: MediaQuery.of(context).size.width * 0.84,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (imageData.isNotEmpty)
+                  Padding(
+                    padding: EdgeInsets.only(bottom: text.isNotEmpty ? 8 : 4),
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (var i = 0; i < imageData.length; i++)
+                          RepaintBoundary(
+                            key: ValueKey('user-img-$i-${imageData[i].hashCode}'),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(16),
+                              child: Image.memory(
+                                base64Decode(imageData[i]),
+                                width: imageData.length == 1 ? 200 : 92,
+                                height: imageData.length == 1 ? 200 : 92,
+                                fit: BoxFit.cover,
+                                gaplessPlayback: true,
+                              ),
+                            ),
                           ),
-                        ),
-                      )
-                      .toList(),
-                ),
-              ),
-            if (text.isNotEmpty)
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Flexible(
-                    child: SelectableText(
-                      text,
-                      textDirection: _directionFor(text),
-                      style: TextStyle(
-                        fontSize: 16,
-                        height: 1.65,
-                        color: colorScheme.onSurface,
-                        fontWeight: FontWeight.w400,
-                      ),
+                      ],
                     ),
                   ),
-                  const SizedBox(width: 4),
+                if (text.isNotEmpty)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+                    decoration: BoxDecoration(
+                      color: bubbleColor,
+                      borderRadius: const BorderRadius.only(
+                        topLeft: Radius.circular(22),
+                        topRight: Radius.circular(22),
+                        bottomLeft: Radius.circular(6),
+                        bottomRight: Radius.circular(22),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Flexible(
+                          child: Directionality(
+                            textDirection: TextDirection.rtl,
+                            child: SelectableText(
+                              text,
+                              textDirection: TextDirection.rtl,
+                              style: TextStyle(
+                                fontFamily: 'Cairo',
+                                fontFamilyFallback: const ['Roboto'],
+                                fontSize: 16,
+                                height: 1.65,
+                                color: colorScheme.onSurface,
+                                fontWeight: FontWeight.w400,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        _ActionIcon(
+                          tooltip: 'تعديل',
+                          icon: Icons.edit_outlined,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            onEdit();
+                          },
+                          color: colorScheme.onSurfaceVariant.withValues(alpha: 0.72),
+                          size: 16,
+                        ),
+                      ],
+                    ),
+                  )
+                else
                   _ActionIcon(
                     tooltip: 'تعديل',
                     icon: Icons.edit_outlined,
@@ -137,20 +166,9 @@ class MessageBubble extends StatelessWidget {
                     color: colorScheme.onSurfaceVariant.withValues(alpha: 0.72),
                     size: 16,
                   ),
-                ],
-              )
-            else
-              _ActionIcon(
-                tooltip: 'تعديل',
-                icon: Icons.edit_outlined,
-                onTap: () {
-                  HapticFeedback.selectionClick();
-                  onEdit();
-                },
-                color: colorScheme.onSurfaceVariant.withValues(alpha: 0.72),
-                size: 16,
-              ),
-          ],
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -165,94 +183,97 @@ class MessageBubble extends StatelessWidget {
   ) {
     final muted = colorScheme.onSurfaceVariant.withValues(alpha: 0.78);
 
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.symmetric(vertical: 10),
-      padding: const EdgeInsets.symmetric(horizontal: 2),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (text.isEmpty && isStreamingThis)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _ThinkingDots(color: colorScheme.primary),
-                  const SizedBox(width: 6),
-                  Text(
-                    'جاري التفكير...',
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w500,
-                      color: muted,
+    return Align(
+      alignment: Alignment.centerRight,
+      child: Container(
+        width: double.infinity,
+        margin: const EdgeInsets.symmetric(vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 2),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (text.isEmpty && isStreamingThis)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _ThinkingDots(color: colorScheme.primary),
+                    const SizedBox(width: 6),
+                    Text(
+                      'جاري التفكير...',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w500,
+                        color: muted,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
+              )
+            else
+              AnimatedSize(
+                duration: const Duration(milliseconds: 140),
+                alignment: Alignment.topRight,
+                curve: Curves.easeOut,
+                child: _buildAiResponse(
+                  context,
+                  text.isEmpty ? '...' : text,
+                  colorScheme,
+                  isDark,
+                ),
               ),
-            )
-          else
-            AnimatedSize(
-              duration: const Duration(milliseconds: 140),
-              alignment: AlignmentDirectional.topStart,
-              curve: Curves.easeOut,
-              child: _buildAiResponse(
-                context,
-                text.isEmpty ? '...' : text,
-                colorScheme,
-                isDark,
-              ),
-            ),
-          if (text.isNotEmpty && !isStreamingThis)
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Wrap(
-                spacing: 2,
-                runSpacing: 2,
-                children: [
-                  _ActionIcon(
-                    tooltip: 'نسخ',
-                    icon: Icons.copy_rounded,
-                    onTap: () {
-                      HapticFeedback.lightImpact();
-                      Clipboard.setData(ClipboardData(text: text));
-                      ScaffoldMessenger.of(context).clearSnackBars();
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: const Text('تم النسخ ✓'),
-                          behavior: SnackBarBehavior.floating,
-                          duration: const Duration(milliseconds: 1400),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                      );
-                    },
-                    color: muted,
-                  ),
-                  if (isLastAi && !isLoading)
+            if (text.isNotEmpty && !isStreamingThis)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Wrap(
+                  spacing: 2,
+                  runSpacing: 2,
+                  children: [
                     _ActionIcon(
-                      tooltip: 'إعادة التوليد',
-                      icon: Icons.refresh_rounded,
+                      tooltip: 'نسخ',
+                      icon: Icons.copy_rounded,
                       onTap: () {
                         HapticFeedback.lightImpact();
-                        onRegenerate();
+                        Clipboard.setData(ClipboardData(text: text));
+                        ScaffoldMessenger.of(context).clearSnackBars();
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: const Text('تم النسخ ✓'),
+                            behavior: SnackBarBehavior.floating,
+                            duration: const Duration(milliseconds: 1400),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                        );
                       },
                       color: muted,
                     ),
-                  _ActionIcon(
-                    tooltip: 'مشاركة',
-                    icon: Icons.share_outlined,
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      Share.share(text);
-                    },
-                    color: muted,
-                  ),
-                ],
+                    if (isLastAi && !isLoading)
+                      _ActionIcon(
+                        tooltip: 'إعادة التوليد',
+                        icon: Icons.refresh_rounded,
+                        onTap: () {
+                          HapticFeedback.lightImpact();
+                          onRegenerate();
+                        },
+                        color: muted,
+                      ),
+                    _ActionIcon(
+                      tooltip: 'مشاركة',
+                      icon: Icons.share_outlined,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        Share.share(text);
+                      },
+                      color: muted,
+                    ),
+                  ],
+                ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -349,45 +370,60 @@ class MessageBubble extends StatelessWidget {
 
     final styleSheet = MarkdownStyleSheet(
       p: TextStyle(
+        fontFamily: 'Cairo',
+        fontFamilyFallback: const ['Roboto'],
         fontSize: 16,
         fontWeight: FontWeight.w400,
         height: 1.6,
         color: colorScheme.onSurface.withValues(alpha: isDark ? 0.93 : 0.95),
       ),
       strong: TextStyle(
-        fontWeight: FontWeight.w700,
+        fontFamily: 'Cairo',
+        fontFamilyFallback: const ['Roboto'],
+        fontWeight: FontWeight.w800,
         color: colorScheme.onSurface,
       ),
       em: TextStyle(
-        fontStyle: FontStyle.italic,
-        color: colorScheme.onSurface.withValues(alpha: 0.9),
+        fontFamily: 'Cairo',
+        fontFamilyFallback: const ['Roboto'],
+        fontStyle: FontStyle.normal,
+        fontWeight: FontWeight.w600,
+        color: colorScheme.onSurface.withValues(alpha: 0.92),
       ),
       h1: TextStyle(
+        fontFamily: 'Cairo',
+        fontFamilyFallback: const ['Roboto'],
         fontSize: 21,
         height: 1.45,
-        fontWeight: FontWeight.w700,
+        fontWeight: FontWeight.w800,
         color: colorScheme.onSurface,
       ),
       h1Padding: const EdgeInsets.only(top: 10, bottom: 4),
       h2: TextStyle(
+        fontFamily: 'Cairo',
+        fontFamilyFallback: const ['Roboto'],
         fontSize: 18.5,
         height: 1.5,
-        fontWeight: FontWeight.w700,
+        fontWeight: FontWeight.w800,
         color: colorScheme.onSurface,
       ),
       h2Padding: const EdgeInsets.only(top: 8, bottom: 3),
       h3: TextStyle(
+        fontFamily: 'Cairo',
+        fontFamilyFallback: const ['Roboto'],
         fontSize: 16.5,
         height: 1.55,
-        fontWeight: FontWeight.w600,
+        fontWeight: FontWeight.w700,
         color: accent,
       ),
       h3Padding: const EdgeInsets.only(top: 6, bottom: 2),
       listBullet: TextStyle(
+        fontFamily: 'Cairo',
+        fontFamilyFallback: const ['Roboto'],
         fontSize: 16,
         height: 1.6,
         color: accent,
-        fontWeight: FontWeight.w700,
+        fontWeight: FontWeight.w800,
       ),
       listIndent: 20,
       blockSpacing: 10,

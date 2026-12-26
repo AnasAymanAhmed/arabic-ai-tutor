@@ -161,8 +161,11 @@ class _ChatScreenState extends State<ChatScreen> {
     _initData();
     _scrollController.addListener(() {
       if (!_scrollController.hasClients) return;
-      final atBottom = _scrollController.position.pixels >= _scrollController.position.maxScrollExtent - 90;
-      if (_showScrollBtn == atBottom) setState(() => _showScrollBtn = !atBottom);
+      final messages = (_activeChat?['messages'] as List?) ?? const [];
+      final position = _scrollController.position;
+      final scrollOffset = position.maxScrollExtent - position.pixels;
+      final shouldShow = messages.isNotEmpty && scrollOffset > 100;
+      if (_showScrollBtn != shouldShow) setState(() => _showScrollBtn = shouldShow);
     });
     _sharingSubscription = ReceiveSharingIntent.instance.getMediaStream().listen(
       (media) {
@@ -340,7 +343,10 @@ class _ChatScreenState extends State<ChatScreen> {
     _sessionSelectionGeneration++;
     final previousChat = _activeChat;
     if (previousChat != null) unawaited(_unloadSession(previousChat));
-    setState(() => _activeChat = _newEmptyChat());
+    setState(() {
+      _activeChat = _newEmptyChat();
+      _showScrollBtn = false;
+    });
   }
 
   Future<void> _unloadSession(Map<String, dynamic> session) async {
@@ -828,7 +834,7 @@ class _ChatScreenState extends State<ChatScreen> {
           AppStorage.saveSessions(_sessions);
         },
       ),
-      floatingActionButton: _showScrollBtn
+      floatingActionButton: (_showScrollBtn && messages.isNotEmpty)
           ? Padding(
               padding: const EdgeInsets.only(bottom: 72),
               child: FloatingActionButton.small(
@@ -855,6 +861,7 @@ class _ChatScreenState extends State<ChatScreen> {
                       padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
                       itemCount: messages.length,
                       itemBuilder: (context, idx) => MessageBubble(
+                        key: ValueKey('msg-${_activeChat!['id']}-$idx-${messages[idx]['role']}'),
                         msg: messages[idx],
                         isLastAi: messages[idx]['role'] == 'ai' && idx == messages.length - 1,
                         isLoading: _isLoading,

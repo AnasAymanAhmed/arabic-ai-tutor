@@ -848,30 +848,40 @@ class AppCurriculum {
       .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ')
       .trim();
 
+  static const List<String> _techPrompts = [
+    'ما هي أحدث تقنيات الذكاء الاصطناعي والحوسبة الكمية حالياً؟',
+    'كيف تغيّر الروبوتات الذكية مستقبل الطب والهندسة؟',
+    'ما الفرق بين الذكاء الاصطناعي التوليدي وتعلم الآلة التقليدي؟',
+    'كيف تعمل تقنية الجيل السادس للاتصالات وما الذي ستضيفه لحياتنا؟',
+    'ما أبرز ابتكارات الطاقة المتجددة والبطاريات الحديثة هذا العام؟',
+    'كيف تحمي تقنيات التشفير الحديثة بياناتنا على الإنترنت؟',
+  ];
+
+  static const List<String> _sciencePrompts = [
+    'ما أحدث الاكتشافات العلمية في الفضاء والطب هذا العام؟',
+    'كيف ساعدت تلسكوبات الفضاء الحديثة في فهم نشأة الكون؟',
+    'ما هي تقنية تعديل الجينات كريسبر وكيف تُستخدم في علاج الأمراض؟',
+    'ما أغرب الظواهر الفيزيائية في الثقوب السوداء والزمن؟',
+    'كيف يتم اكتشاف الكواكب الصالحة للحياة خارج المجموعة الشمسية؟',
+    'ما هي المواد فائقة التوصيل ولماذا تمثل ثورة علمية؟',
+  ];
+
+  static const List<String> _naturePrompts = [
+    'ما أغرب قدرات الكائنات البحرية والحيوانات المكتشفة حديثاً؟',
+    'كيف تتواصل الأشجار والنباتات مع بعضها تحت الأرض؟',
+    'ما سر قدرة الطيور المهاجرة على قطع آلاف الكيلومترات دون أن تضل؟',
+    'كيف تعيش الكائنات الدقيقة في أعماق المحيطات المظلمة؟',
+    'ما هي أغرب التكيّفات الطبيعية للحيوانات في الصحارى والقطبين؟',
+    'كيف تنتج بعض الكائنات البحرية ضوءاً طبيعياً في الظلام؟',
+  ];
+
   static List<String> randomStarterQuestions({Random? random}) {
     final rng = random ?? Random();
-    final candidates = <String>[];
-    for (final lesson in lessons) {
-      final title = lesson['title']!.trim();
-      if (title.isNotEmpty) {
-        final hasLatinTitle = RegExp(r'[A-Za-z]').hasMatch(title);
-        final formattedTitle = hasLatinTitle ? '\u2066$title\u2069' : title;
-        candidates.add('اشرح لي $formattedTitle');
-      }
-      final content = lesson['content']!;
-      final wordPattern = RegExp(r'[\p{L}][\p{L}\p{M}-]{2,}', unicode: true);
-      for (final match in wordPattern.allMatches(content)) {
-        final word = match.group(0)!;
-        if (word.length < 20) {
-          final isLatin = RegExp(r'[A-Za-z]').hasMatch(word);
-          final formattedWord = isLatin ? '\u2066$word\u2069' : word;
-          candidates.add('ما معنى كلمة $formattedWord\u200F؟');
-        }
-      }
-    }
-
-    candidates.shuffle(rng);
-    return candidates.toSet().take(3).toList();
+    return [
+      _techPrompts[rng.nextInt(_techPrompts.length)],
+      _sciencePrompts[rng.nextInt(_sciencePrompts.length)],
+      _naturePrompts[rng.nextInt(_naturePrompts.length)],
+    ];
   }
 }
 

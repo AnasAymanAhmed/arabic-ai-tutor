@@ -643,6 +643,60 @@ class AppStorage {
     return matched.join('\n\n');
   }
 
+  /// Lightweight RAG lookup for offline mode: returns at most one short matching
+  /// snippet (up to [maxCharacters]) from SQLite curriculum tables, or empty string.
+  static Future<String> searchCurriculumSnippet(
+    String query, {
+    int maxCharacters = 250,
+  }) async {
+    final terms = query
+        .toLowerCase()
+        .split(RegExp(r'[\s،؛,.؟?!:()]+'))
+        .where((term) => term.length > 2)
+        .take(6)
+        .toList();
+    if (terms.isEmpty) return '';
+
+    await _ensureLegacyMigration();
+    final db = await _database;
+    final whereClauses = <String>[];
+    final whereArgs = <Object?>[];
+    for (final term in terms) {
+      whereClauses.add('(LOWER(title) LIKE ? OR LOWER(content) LIKE ?)');
+      whereArgs.add('%$term%');
+      whereArgs.add('%$term%');
+    }
+
+    final rows = await db.query(
+      'curriculum_lessons',
+      columns: ['title', 'content'],
+      where: whereClauses.join(' OR '),
+      whereArgs: whereArgs,
+      limit: 5,
+    );
+    if (rows.isEmpty) return '';
+
+    String bestText = '';
+    var bestScore = 0;
+    for (final row in rows) {
+      final title = (row['title'] as String? ?? '').trim();
+      final content = AppCurriculum.normalizeEscapedNewlines(
+        (row['content'] as String? ?? '').trim(),
+      );
+      final combined = title.isEmpty ? content : '$title: $content';
+      final lower = combined.toLowerCase();
+      final score = terms.where(lower.contains).length;
+      if (score > bestScore) {
+        bestScore = score;
+        bestText = combined;
+      }
+    }
+    if (bestText.isEmpty) return '';
+    return bestText.length <= maxCharacters
+        ? bestText
+        : bestText.substring(0, maxCharacters).trim();
+  }
+
   static Future<List<Skill>> loadSkills() async {
     await _ensureLegacyMigration();
     final db = await _database;

@@ -81,16 +81,24 @@ class AiService {
         return;
       }
 
-      final offlineSystemPrompt = activeSkill != null && activeSkill.instructions.trim().isNotEmpty
-          ? activeSkill.instructions.trim()
-          : 'أنت مساعد دراسي ذكي وسريع لطلاب الصف الأول الثانوي. '
-              'أجب بدقة واختصار وبخطوات مرتبة بنفس لغة السؤال دون مقدمات طويلة.'
-              '$_mathScienceSolvingRules';
+      final snippet = await AppStorage.searchCurriculumSnippet(
+        combinedPrompt,
+        maxCharacters: 250,
+      );
+
+      final baseOfflinePrompt =
+          activeSkill != null && activeSkill.instructions.trim().isNotEmpty
+              ? activeSkill.instructions.trim()
+              : 'أنت معلم عام ذكي ومباشر لطلاب الثانوية. '
+                  'أجب على سؤال الطالب بدقة واختصار ووضوح بنفس لغة السؤال دون تكرار أو مقدمات طويلة.';
+      final offlineSystemPrompt = snippet.isNotEmpty
+          ? '$baseOfflinePrompt\nمعلومة مرجعية مختصرة من المنهج (استخدمها إذا كانت مرتبطة بالسؤال):\n$snippet'
+          : baseOfflinePrompt;
 
       yield* OfflineAiService.generate(
         modelPath: modelPath,
         systemPrompt: offlineSystemPrompt,
-        history: history,
+        history: const [],
         userText: combinedPrompt,
       );
       return;
@@ -102,9 +110,14 @@ class AiService {
       return;
     }
 
+    const onlineAnswerStyleRules =
+        'أسلوب الإجابة: ابدأ دائمًا بجملة أولى موجزة تحتوي على **الإجابة الأساسية المباشرة بخط عريض (**...**)**، '
+        'ثم اتبعها بنقاط منظمة بعناوين فرعية عريضة.';
+
     // 5. Skill-governed chat session
     if (activeSkill != null) {
-      final skillPrompt = '${activeSkill.instructions.trim()}\n$_mathScienceSolvingRules$extra';
+      final skillPrompt =
+          '${activeSkill.instructions.trim()}\n$onlineAnswerStyleRules\n$_mathScienceSolvingRules$extra';
       final skillKeys = _uniqueNonEmpty([generalKey, curriculumKey1, curriculumKey2]);
       yield* _streamGeneralWithFallback(
         primaryKey: generalKey,
@@ -131,11 +144,13 @@ class AiService {
       final curriculumPrompt = isolatedContent.isNotEmpty
           ? 'أنت مدرس خبير لمادة ${subject.arabicName} (${subject.label}) للصف الأول الثانوي في المنهج المصري. '
               'ادخل في الإجابة مباشرة بدون مقدمات ترحيبية أو خواتيم إنشائية.\n'
+              '$onlineAnswerStyleRules\n'
               '$_mathScienceSolvingRules$extra\n'
               'المحتوى المرجعي الخاص بهذه المادة فقط:\n$isolatedContent'
           : 'أنت مدرس خبير لمادة ${subject.arabicName} (${subject.label}) للصف الأول الثانوي (Grade 10) في المنهج المصري. '
               'ادخل في الإجابة مباشرة بدون مقدمات ترحيبية أو خواتيم إنشائية، '
               'وأجب بسلاسة اعتمادًا على المنهج المصري للصف الأول الثانوي لهذه المادة.\n'
+              '$onlineAnswerStyleRules\n'
               '$_mathScienceSolvingRules$extra';
 
       yield* _streamCurriculumWithFailover(
@@ -155,6 +170,7 @@ class AiService {
       final generalPrompt =
           'أنت مدرس خبير لجميع مواد الصف الأول الثانوي في المنهج المصري. '
           'ادخل في الإجابة مباشرة بدون مقدمات أو خواتيم.\n'
+          '$onlineAnswerStyleRules\n'
           '$_mathScienceSolvingRules$extra';
       yield* _streamGeneralWithFallback(
         primaryKey: generalKey,

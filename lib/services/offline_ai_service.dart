@@ -9,7 +9,7 @@ class OfflineAiService {
   static const String modelFilename = 'Qwen2.5-1.5B-Instruct_seq128_q8_ekv1280.task';
   static const String _modelKeyPrefix = 'qwen2.5-1.5b-instruct';
   static const String _modelPathKey = 'offline_model_path';
-  static const int _contextLength = 1280;
+  static const int _contextLength = 256;
 
   static bool _isInitialized = false;
   static InferenceModel? _model;
@@ -206,28 +206,10 @@ class OfflineAiService {
 
       session = await _model!.openSession(
         systemInstruction: systemPrompt,
-        temperature: 0.7,
+        temperature: 0.2,
       );
 
-      final priorMessages = history.isEmpty
-          ? const <dynamic>[]
-          : history.sublist(0, history.length - 1);
-      final recentMessages = priorMessages.length > 4
-          ? priorMessages.sublist(priorMessages.length - 4)
-          : priorMessages;
-
-      for (final message in recentMessages) {
-        if (message is! Map) continue;
-        final text = (message['text'] as String? ?? '').trim();
-        if (text.isEmpty) continue;
-        await session.addQueryChunk(
-          Message.text(
-            text: text,
-            isUser: message['role'] == 'user',
-          ),
-        );
-      }
-
+      // Strictly stateless (single-turn): never replay previous chat history.
       await session.addQueryChunk(Message.text(text: userText, isUser: true));
 
       var fullResponse = '';
