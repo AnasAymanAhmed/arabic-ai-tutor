@@ -7,6 +7,8 @@ import 'package:path/path.dart' as path;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 import '../models/curriculum.dart';
+import '../models/curriculum_subject.dart';
+import '../models/skill.dart';
 
 class AppStorage {
   static const String geminiKeyDefault = String.fromEnvironment('GEMINI_API_KEY');
@@ -14,6 +16,7 @@ class AppStorage {
   static const String _curriculumUpdatedKey = 'curriculum_updated_at';
   static const String _curriculumFilesKey = 'curriculum_synced_files';
   static const String _migrationKey = 'storage_migration_v1';
+  static const String _dictionaryIndexVersion = '3';
   static const String _repositoryRawBase =
       'https://raw.githubusercontent.com/AnasAymanAhmed/arabic-ai-tutor/main/';
   static final Uri _curriculumUrl = Uri.parse('${_repositoryRawBase}curriculum.json');
@@ -28,7 +31,7 @@ class AppStorage {
     final databasePath = path.join(await getDatabasesPath(), 'arabic_ai_tutor.db');
     return openDatabase(
       databasePath,
-      version: 1,
+      version: 2,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE app_metadata (
@@ -79,7 +82,31 @@ class AppStorage {
             PRIMARY KEY (session_id, position)
           )
         ''');
+        await db.execute('''
+          CREATE TABLE skills (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL,
+            instructions TEXT NOT NULL,
+            is_pinned INTEGER NOT NULL DEFAULT 0,
+            icon TEXT NOT NULL DEFAULT 'auto_awesome'
+          )
+        ''');
         await db.execute('CREATE INDEX chat_sessions_pinned ON chat_sessions(pinned DESC)');
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await db.execute('''
+            CREATE TABLE IF NOT EXISTS skills (
+              id TEXT PRIMARY KEY,
+              name TEXT NOT NULL,
+              description TEXT NOT NULL,
+              instructions TEXT NOT NULL,
+              is_pinned INTEGER NOT NULL DEFAULT 0,
+              icon TEXT NOT NULL DEFAULT 'auto_awesome'
+            )
+          ''');
+        }
       },
     );
   }
@@ -172,7 +199,7 @@ class AppStorage {
         await _loadBundledCurriculum(db);
       } else {
         final indexVersion = await _getMetadata(db, 'dictionary_index_version');
-        final dictionaryRows = indexVersion == '2'
+        final dictionaryRows = indexVersion == _dictionaryIndexVersion
             ? await db.query(
                 'dictionary_index',
                 columns: ['normalized_key', 'payload'],
@@ -185,7 +212,7 @@ class AppStorage {
         if (dictionaryRows.isEmpty) {
           await db.transaction((transaction) async {
             await _storeDictionaryIndex(transaction);
-            await _setMetadata(transaction, 'dictionary_index_version', '2');
+            await _setMetadata(transaction, 'dictionary_index_version', _dictionaryIndexVersion);
           });
         }
       }
@@ -222,7 +249,7 @@ class AppStorage {
     AppCurriculum.activate(content);
     await db.transaction((transaction) async {
       await _storeDictionaryIndex(transaction);
-      await _setMetadata(transaction, 'dictionary_index_version', '2');
+      await _setMetadata(transaction, 'dictionary_index_version', _dictionaryIndexVersion);
     });
   }
 
@@ -268,7 +295,7 @@ class AppStorage {
       AppCurriculum.activate(content);
       await db.transaction((transaction) async {
         await _storeDictionaryIndex(transaction);
-        await _setMetadata(transaction, 'dictionary_index_version', '2');
+        await _setMetadata(transaction, 'dictionary_index_version', _dictionaryIndexVersion);
       });
       return CurriculumSyncResult(updatedAt: updatedAt, files: files);
     } on _CurriculumSyncException catch (error) {
@@ -378,7 +405,7 @@ class AppStorage {
       await executor.insert('curriculum_lessons', {
         'subject': lesson['subject'] as String,
         'title': lesson['title'] as String,
-        'content': lesson['content'] as String,
+        'content': AppCurriculum.normalizeEscapedNewlines(lesson['content'] as String),
       });
     }
     if (rawBooks is Map) {
@@ -386,7 +413,7 @@ class AppStorage {
         if (entry.key is String && entry.value is String) {
           await executor.insert('curriculum_books', {
             'path': entry.key as String,
-            'content': entry.value as String,
+            'content': AppCurriculum.normalizeEscapedNewlines(entry.value as String),
           });
         }
       }
@@ -408,11 +435,12 @@ class AppStorage {
           {
             'subject': lesson['subject'] as String,
             'title': lesson['title'] as String,
-            'content': lesson['content'] as String,
+            'content': AppCurriculum.normalizeEscapedNewlines(lesson['content'] as String),
           },
       ],
       books: {
-        for (final book in books) book['path'] as String: book['content'] as String,
+        for (final book in books)
+          book['path'] as String: AppCurriculum.normalizeEscapedNewlines(book['content'] as String),
       },
     );
   }
@@ -595,6 +623,70 @@ class AppStorage {
     await prefs.setBool('isDark', settings['isDark'] ?? true);
     await prefs.setInt('usageCount', settings['usageCount'] ?? 0);
     await prefs.setString('usageDate', settings['usageDate'] ?? '');
+  }
+
+  static Future<String> getBookContentForSubject(String subjectId) async {
+    await _ensureLegacyMigration();
+    final subject = CurriculumSubject.byId(subjectId);
+    final db = await _database;
+    final rows = await db.query('curriculum_books', columns: ['path', 'content'], orderBy: 'path');
+    final matched = <String>[];
+    for (final row in rows) {
+      final bookPath = row['path'] as String? ?? '';
+      if (subject.matchesPath(bookPath)) {
+        final content = row['content'] as String? ?? '';
+        if (content.trim().isNotEmpty) {
+          matched.add(AppCurriculum.normalizeEscapedNewlines(content));
+        }
+      }
+    }
+    return matched.join('\n\n');
+  }
+
+  static Future<List<Skill>> loadSkills() async {
+    await _ensureLegacyMigration();
+    final db = await _database;
+    final rows = await db.query('skills', orderBy: 'is_pinned DESC, rowid DESC');
+    return rows.map(Skill.fromMap).toList();
+  }
+
+  static Future<List<Skill>> loadPinnedSkills() async {
+    await _ensureLegacyMigration();
+    final db = await _database;
+    final rows = await db.query(
+      'skills',
+      where: 'is_pinned = ?',
+      whereArgs: [1],
+      orderBy: 'rowid DESC',
+    );
+    return rows.map(Skill.fromMap).toList();
+  }
+
+  static Future<void> saveSkill(Skill skill) async {
+    await _ensureLegacyMigration();
+    final db = await _database;
+    await db.insert(
+      'skills',
+      skill.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  static Future<void> deleteSkill(String id) async {
+    await _ensureLegacyMigration();
+    final db = await _database;
+    await db.delete('skills', where: 'id = ?', whereArgs: [id]);
+  }
+
+  static Future<void> toggleSkillPin(String id, bool isPinned) async {
+    await _ensureLegacyMigration();
+    final db = await _database;
+    await db.update(
+      'skills',
+      {'is_pinned': isPinned ? 1 : 0},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
   }
 }
 

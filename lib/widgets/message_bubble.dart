@@ -3,7 +3,10 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:flutter_math_fork/flutter_math.dart';
+import 'package:markdown/markdown.dart' as md;
 import 'package:share_plus/share_plus.dart';
+import '../models/curriculum.dart';
 
 class MessageBubble extends StatelessWidget {
   final Map<String, dynamic> msg;
@@ -26,7 +29,8 @@ class MessageBubble extends StatelessWidget {
     final isUser = msg['role'] == 'user';
     final colorScheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final text = msg['text'] as String? ?? '';
+    final rawText = msg['text'] as String? ?? '';
+    final text = isUser ? rawText : AppCurriculum.normalizeEscapedNewlines(rawText);
     final imageData = _imageData();
     final isStreamingThis = isLastAi && isLoading;
 
@@ -328,7 +332,7 @@ class MessageBubble extends StatelessWidget {
                       ),
                     ],
                   ),
-                  style: const TextStyle(fontSize: 16, height: 1.65),
+                  style: const TextStyle(fontSize: 16, height: 1.6),
                 ),
               ),
             );
@@ -347,7 +351,7 @@ class MessageBubble extends StatelessWidget {
       p: TextStyle(
         fontSize: 16,
         fontWeight: FontWeight.w400,
-        height: 1.65,
+        height: 1.6,
         color: colorScheme.onSurface.withValues(alpha: isDark ? 0.93 : 0.95),
       ),
       strong: TextStyle(
@@ -381,7 +385,7 @@ class MessageBubble extends StatelessWidget {
       h3Padding: const EdgeInsets.only(top: 6, bottom: 2),
       listBullet: TextStyle(
         fontSize: 16,
-        height: 1.65,
+        height: 1.6,
         color: accent,
         fontWeight: FontWeight.w700,
       ),
@@ -389,7 +393,7 @@ class MessageBubble extends StatelessWidget {
       blockSpacing: 10,
       blockquote: TextStyle(
         fontSize: 14.8,
-        height: 1.68,
+        height: 1.6,
         color: colorScheme.onSurfaceVariant,
       ),
       blockquotePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -426,12 +430,26 @@ class MessageBubble extends StatelessWidget {
       tableBody: TextStyle(
         color: colorScheme.onSurface,
         fontSize: 14,
-        height: 1.5,
+        height: 1.6,
       ),
       tableCellsPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
     );
 
-    final paragraphs = text.split(RegExp(r'\n{2,}'));
+    final normalizedLatex = _normalizeLatexDelimiters(text);
+    final extensionSet = md.ExtensionSet(
+      [_LatexBlockSyntax(), ...md.ExtensionSet.gitHubFlavored.blockSyntaxes],
+      [_LatexInlineSyntax(), ...md.ExtensionSet.gitHubFlavored.inlineSyntaxes],
+    );
+    final builders = <String, MarkdownElementBuilder>{
+      'latex': _LatexElementBuilder(
+        textStyle: TextStyle(
+          fontSize: 16,
+          color: colorScheme.onSurface,
+        ),
+      ),
+    };
+
+    final paragraphs = normalizedLatex.split(RegExp(r'\n{2,}'));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -445,11 +463,25 @@ class MessageBubble extends StatelessWidget {
                   data: paragraphs[i].trim(),
                   selectable: true,
                   styleSheet: styleSheet,
+                  extensionSet: extensionSet,
+                  builders: builders,
                 ),
               ),
             ),
       ],
     );
+  }
+
+  String _normalizeLatexDelimiters(String input) {
+    return input
+        .replaceAllMapped(
+          RegExp(r'\\\[([\s\S]+?)\\\]'),
+          (match) => '\n\n\$\$${match.group(1)!.trim()}\$\$\n\n',
+        )
+        .replaceAllMapped(
+          RegExp(r'\\\(([\s\S]+?)\\\)'),
+          (match) => '\$${match.group(1)!.trim()}\$',
+        );
   }
 
   TextDirection _directionFor(String text) {
@@ -540,3 +572,110 @@ class _ActionIcon extends StatelessWidget {
         icon: Icon(icon, size: size, color: color),
       );
 }
+
+class _LatexBlockSyntax extends md.BlockSyntax {
+  @override
+  RegExp get pattern => RegExp(r'^\s*\$\$(.*)\$\$\s*$');
+
+  static final RegExp _openPattern = RegExp(r'^\s*\$\$\s*$');
+
+  @override
+  bool canParse(md.BlockParser parser) {
+    final line = parser.current.content;
+    return pattern.hasMatch(line) || _openPattern.hasMatch(line);
+  }
+
+  @override
+  md.Node? parse(md.BlockParser parser) {
+    final firstLine = parser.current.content;
+    final singleLineMatch = pattern.firstMatch(firstLine);
+    if (singleLineMatch != null) {
+      parser.advance();
+      final formula = singleLineMatch.group(1)?.trim() ?? '';
+      return md.Element.text('latex', formula)
+        ..attributes['style'] = 'block';
+    }
+
+    // Multi-line $$ ... $$ block
+    parser.advance();
+    final buffer = StringBuffer();
+    while (!parser.isDone) {
+      final line = parser.current.content;
+      parser.advance();
+      if (_openPattern.hasMatch(line)) break;
+      if (buffer.isNotEmpty) buffer.writeln();
+      buffer.write(line);
+    }
+    return md.Element.text('latex', buffer.toString().trim())
+      ..attributes['style'] = 'block';
+  }
+}
+
+class _LatexInlineSyntax extends md.InlineSyntax {
+  _LatexInlineSyntax() : super(r'\$\$([\s\S]+?)\$\$|\$([^\$\n]+?)\$');
+
+  @override
+  bool onMatch(md.InlineParser parser, Match match) {
+    final blockContent = match.group(1);
+    final inlineContent = match.group(2);
+    final formula = (blockContent ?? inlineContent ?? '').trim();
+    if (formula.isEmpty) return false;
+
+    final element = md.Element.text('latex', formula);
+    element.attributes['style'] = blockContent != null ? 'block' : 'inline';
+    parser.addNode(element);
+    return true;
+  }
+}
+
+class _LatexElementBuilder extends MarkdownElementBuilder {
+  final TextStyle textStyle;
+
+  _LatexElementBuilder({required this.textStyle});
+
+  @override
+  Widget? visitElementAfter(md.Element element, TextStyle? preferredStyle) {
+    final rawFormula = element.textContent.trim();
+    if (rawFormula.isEmpty) return const SizedBox.shrink();
+    final isBlock = element.attributes['style'] == 'block';
+    final effectiveStyle = (preferredStyle ?? textStyle).copyWith(
+      color: textStyle.color,
+    );
+
+    final mathWidget = Directionality(
+      textDirection: TextDirection.ltr,
+      child: Math.tex(
+        rawFormula,
+        textStyle: effectiveStyle,
+        mathStyle: isBlock ? MathStyle.display : MathStyle.text,
+        onErrorFallback: (_) => Text(
+          rawFormula,
+          textDirection: TextDirection.ltr,
+          style: effectiveStyle.copyWith(fontFamily: 'monospace'),
+        ),
+      ),
+    );
+
+    if (isBlock) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Align(
+          alignment: Alignment.center,
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: mathWidget,
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      child: mathWidget,
+    );
+  }
+}
+

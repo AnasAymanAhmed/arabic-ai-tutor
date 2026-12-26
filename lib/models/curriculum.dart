@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:math';
 
+import 'curriculum_subject.dart';
+
 class CurriculumContent {
   final String basePrompt;
   final String debatePrompt;
@@ -265,6 +267,11 @@ class AppCurriculum {
     _dictionaryKeys = dictionary.keys.toList(growable: false);
   }
 
+  static String normalizeEscapedNewlines(String text) {
+    if (!text.contains(r'\n')) return text;
+    return text.replaceAll(r'\\n', '\n').replaceAll(r'\n', '\n');
+  }
+
   static void _buildDictionary() {
     final entries = <_DictionaryEntry>[];
     final derivativeEntries = <_DictionaryEntry>[];
@@ -272,8 +279,9 @@ class AppCurriculum {
     var inSynonyms = false;
     var inAntonyms = false;
     final dictionarySources = [
-      ...books.entries.where((entry) => !entry.key.toLowerCase().endsWith('.json')).map((entry) => entry.value),
-      ...lessons.map((lesson) => lesson['content'] ?? ''),
+      ...books.entries
+          .where((entry) => _isEnglishDictionaryBook(entry.key))
+          .map((entry) => normalizeEscapedNewlines(entry.value)),
     ];
     for (final source in dictionarySources) {
       inDerivatives = false;
@@ -613,6 +621,12 @@ class AppCurriculum {
     return lines.join('\n\n');
   }
 
+  static bool _isEnglishDictionaryBook(String path) {
+    final lower = path.toLowerCase();
+    if (lower.endsWith('.json')) return false; // handled separately by _collectJsonDictionaryEntries
+    return CurriculumSubject.english.matchesPath(lower) || lower.contains('vocab') || lower.contains('dictionary');
+  }
+
   static String? dictionaryLookup(String query) {
     final key = normalizeDictionaryText(query);
     if (key.isEmpty) return null;
@@ -621,7 +635,7 @@ class AppCurriculum {
 
     if (isArabicQuery) {
       final reverseResult = _formatArabicReverseLookup(query, key, entry);
-      if (reverseResult.isNotEmpty) return reverseResult;
+      if (reverseResult.isNotEmpty) return normalizeEscapedNewlines(reverseResult);
       final suggestion = _closestDictionaryKey(key);
       if (suggestion == null) return null;
       final suggestedEntry = _dictionary[suggestion]!;
@@ -630,13 +644,17 @@ class AppCurriculum {
         suggestion,
         suggestedEntry,
       );
-      return '$suggestedResult\n\n*اقتراح للكلمة: ${suggestedEntry.displayForKey(suggestion)}*';
+      return normalizeEscapedNewlines(
+        '$suggestedResult\n\n*اقتراح للكلمة: ${suggestedEntry.displayForKey(suggestion)}*',
+      );
     }
 
-    if (entry != null) return entry.toMarkdown(query: query);
+    if (entry != null) return normalizeEscapedNewlines(entry.toMarkdown(query: query));
     final suggestion = _closestDictionaryKey(key);
     if (suggestion == null) return null;
-    return '${_dictionary[suggestion]!.toMarkdown(query: suggestion)}\n\n*اقتراح للكلمة: ${_dictionary[suggestion]!.displayForKey(suggestion)}*';
+    return normalizeEscapedNewlines(
+      '${_dictionary[suggestion]!.toMarkdown(query: suggestion)}\n\n*اقتراح للكلمة: ${_dictionary[suggestion]!.displayForKey(suggestion)}*',
+    );
   }
 
   static List<String> dictionarySuggestions(String query, {int limit = 8}) {
@@ -692,6 +710,71 @@ class AppCurriculum {
       }
     }
     return normalized;
+  }
+
+  static String contentForSubject(
+    String subjectId,
+    String question, {
+    String? bookContentOverride,
+    int maxCharacters = 9000,
+  }) {
+    final subject = CurriculumSubject.byId(subjectId);
+    final rawBook = (bookContentOverride != null && bookContentOverride.trim().isNotEmpty)
+        ? normalizeEscapedNewlines(bookContentOverride)
+        : books.entries
+            .where((entry) => subject.matchesPath(entry.key))
+            .map((entry) => normalizeEscapedNewlines(entry.value))
+            .join('\n\n');
+
+    final subjectLessons = lessons
+        .where((lesson) => subject.matchesLessonSubject(lesson['subject'] ?? ''))
+        .toList();
+
+    final segments = <String>[];
+    if (subjectLessons.isNotEmpty) {
+      for (final lesson in subjectLessons) {
+        segments.add('[${lesson['subject']} - ${lesson['title']}]:\n${lesson['content']}');
+      }
+    } else if (rawBook.trim().isNotEmpty) {
+      segments.addAll(
+        rawBook.split(RegExp(r'\n{2,}')).where((part) => part.trim().isNotEmpty),
+      );
+    }
+
+    if (segments.isEmpty) return '';
+
+    final terms = question
+        .toLowerCase()
+        .split(RegExp(r'[\s،؛,.؟?!:()]+'))
+        .where((term) => term.length > 1)
+        .toSet();
+    final combined = segments.join('\n\n');
+    if (terms.isEmpty) {
+      return combined.substring(0, min(combined.length, maxCharacters));
+    }
+
+    final scored = segments.map((text) {
+      final lower = text.toLowerCase();
+      final score = terms.where(lower.contains).length;
+      return (score: score, text: text);
+    }).where((entry) => entry.score > 0).toList()
+      ..sort((a, b) => b.score.compareTo(a.score));
+
+    if (scored.isEmpty) {
+      return combined.substring(0, min(combined.length, maxCharacters));
+    }
+
+    final output = StringBuffer();
+    for (final entry in scored) {
+      if (output.length + entry.text.length > maxCharacters) {
+        final remaining = maxCharacters - output.length;
+        if (remaining > 0) output.write(entry.text.substring(0, min(remaining, entry.text.length)));
+        break;
+      }
+      if (output.isNotEmpty) output.write('\n\n');
+      output.write(entry.text);
+    }
+    return output.toString();
   }
 
   static String relevantContent(String question, {int maxCharacters = 9000}) {

@@ -1,11 +1,28 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:google_generative_ai/google_generative_ai.dart';
 import '../models/chat_attachment.dart';
 import '../models/curriculum.dart';
+import '../models/curriculum_subject.dart';
+import '../models/skill.dart';
 import '../storage/app_storage.dart';
+import 'ocr_service.dart';
 import 'offline_ai_service.dart';
 
 class AiService {
+  static const String _missingApiKeyMessage =
+      'لم يتم العثور على مفتاح API. يُرجى إدخال مفتاح Gemini API في الإعدادات.';
+
+  static const String _mathScienceSolvingRules =
+      'قواعد حل مسائل الرياضيات والعلوم: '
+      'تحقق من جميع الحسابات والخطوات بصمت ودقة كاملة قبل كتابة الإجابة. '
+      'يُمنع منعًا باتًا كتابة أي تراجع أو تصحيح ذاتي مثل "عفوًا" أو "لنتراجع" أو "آسف أخطأت". '
+      'قدّم الحل في خطوات مرتبة وواضحة ومفصولة بمسافات مريحة بنفس لغة السؤال. '
+      'اكتب جميع المعادلات والصيغ الرياضية والكيميائية باستخدام صيغة LaTeX القياسية فقط: '
+      '\$...\$ للصيغ داخل السطر، و\$\$...\$\$ للمعادلات المستقلة.';
+
+  static const Duration _curriculumPrimaryTimeout = Duration(seconds: 5);
+
   static Stream<String> streamResponse({
     required String modelType,
     required String geminiGeneralKey,
@@ -14,126 +31,193 @@ class AiService {
     required String customInstruction,
     required List<dynamic> history,
     required String userText,
+    String? subjectId,
+    Skill? activeSkill,
     List<ChatAttachment> attachments = const [],
   }) async* {
-    final extra = customInstruction.isNotEmpty ? '\nتعليمات إضافية: $customInstruction' : '';
-    final curriculumPrompt = '${AppCurriculum.basePrompt}$extra\nالمنهج:\n${AppCurriculum.arabicData}';
-    final generalPrompt = 'أنت مدرس خبير لجميع مواد الصف الأول الثانوي. ادخل في الإجابة مباشرة بدون مقدمات أو خواتيم.$extra';
-    final curriculumKeys = _orderedUniqueKeys([
-      geminiCurriculumKey1,
-      geminiCurriculumKey2,
-      geminiGeneralKey,
-    ]);
-    final generalKeys = _orderedUniqueKeys([
-      geminiGeneralKey,
-      geminiCurriculumKey1,
-      geminiCurriculumKey2,
-    ]);
+    final extra = customInstruction.trim().isNotEmpty
+        ? '\nتعليمات إضافية: ${customInstruction.trim()}'
+        : '';
 
+    final generalKey = AppStorage.resolveGeminiKey(geminiGeneralKey).trim();
+    final curriculumKey1 = AppStorage.resolveGeminiKey(geminiCurriculumKey1).trim();
+    final curriculumKey2 = AppStorage.resolveGeminiKey(geminiCurriculumKey2).trim();
+
+    // 4. Clean offline dictionary-only debate mode (no LLM, no Science paragraphs)
     if (modelType == 'debate-mode') {
       final dictionaryResult = AppCurriculum.dictionaryLookup(userText);
-      final isSingleWord = userText.trim().split(RegExp(r'\s+')).length == 1;
-      if (isSingleWord) {
-        yield dictionaryResult ?? 'غير موجودة في قاموس المنهج.';
-        return;
+      if (dictionaryResult != null && dictionaryResult.trim().isNotEmpty) {
+        yield AppCurriculum.normalizeEscapedNewlines(dictionaryResult);
+      } else {
+        yield 'غير موجودة في قاموس المنهج.';
       }
-      final modelPath = await OfflineAiService.downloadedModelPath();
-      if (modelPath != null) {
-        final context = AppCurriculum.relevantContent(userText, maxCharacters: 1600);
-        final offlinePrompt = '${AppCurriculum.debatePrompt}$extra\n'
-            'استخدم هذا المحتوى المحفوظ فقط:\n$context';
-        yield* OfflineAiService.generate(
-          modelPath: modelPath,
-          systemPrompt: offlinePrompt,
-          history: history,
-          userText: userText,
-        );
-        return;
-      }
-
-      yield dictionaryResult ?? 'غير موجودة في قاموس المنهج.';
       return;
     }
 
+    // 3. Standalone local AI mode with fast offline OCR (no dictionary tables injected)
     if (modelType == 'offline-model') {
       final modelPath = await OfflineAiService.downloadedModelPath();
-      if (modelPath != null) {
-        final context = AppCurriculum.relevantContent(userText, maxCharacters: 1800);
-        final offlinePrompt =
-            '${AppCurriculum.basePrompt}$extra\nالمنهج ذو الصلة:\n$context';
-        yield* OfflineAiService.generate(
-          modelPath: modelPath,
-          systemPrompt: offlinePrompt,
-          history: history,
-          userText: userText,
-        );
+      if (modelPath == null) {
+        yield '📴 لم يتم العثور على نموذج ذكاء اصطناعي بدون إنترنت (.task).\n'
+            'من فضلك ضع ملف Qwen2.5-1.5B-Instruct (.task) في مجلد التنزيلات أو حدّده من الإعدادات.';
         return;
       }
 
-      final keywords = userText
-          .toLowerCase()
-          .split(RegExp(r'[\s،؛,.؟?!]+'))
-          .where((word) => word.length > 2)
-          .toList();
-      final matches = AppCurriculum.arabicData
-          .split('\n')
-          .where((line) => keywords.any((word) => line.toLowerCase().contains(word)))
-          .toSet()
-          .join('\n');
-      yield matches.isNotEmpty
-          ? '📴 **نتيجة البحث المحلي:**\n$matches\n\nلإجابات ذكية دون إنترنت، اربط نموذج Qwen2.5-1.5B-Instruct (.task) من الإعدادات.'
-          : '📴 لم أجد كلمة مطابقة في المنهج المحفوظ. اربط نموذج Qwen2.5-1.5B-Instruct (.task) من الإعدادات لإجابات ذكية دون إنترنت.';
+      var combinedPrompt = userText.trim();
+      if (attachments.isNotEmpty) {
+        final extractedText = await OcrService.extractTextFromAttachments(attachments);
+        if (extractedText.isNotEmpty) {
+          combinedPrompt = combinedPrompt.isEmpty
+              ? extractedText
+              : '$combinedPrompt\n\nالنص المستخرج من الصورة:\n$extractedText';
+        } else if (combinedPrompt.isEmpty) {
+          yield 'تعذر قراءة نص واضح من الصورة محليًا. جرّب صورة أوضح أو اكتب السؤال مباشرة.';
+          return;
+        }
+      }
+
+      if (combinedPrompt.isEmpty) {
+        yield 'اكتب سؤالك أو أرفق صورة واضحة للبدء.';
+        return;
+      }
+
+      final offlineSystemPrompt = activeSkill != null && activeSkill.instructions.trim().isNotEmpty
+          ? activeSkill.instructions.trim()
+          : 'أنت مساعد دراسي ذكي وسريع لطلاب الصف الأول الثانوي. '
+              'أجب بدقة واختصار وبخطوات مرتبة بنفس لغة السؤال دون مقدمات طويلة.'
+              '$_mathScienceSolvingRules';
+
+      yield* OfflineAiService.generate(
+        modelPath: modelPath,
+        systemPrompt: offlineSystemPrompt,
+        history: history,
+        userText: combinedPrompt,
+      );
       return;
     }
 
-    if (modelType == 'gemini-curriculum' || modelType == 'curriculum-mode') {
-      yield* _streamGeminiWithFailover(
-        curriculumKeys,
-        curriculumPrompt,
-        history,
-        userText,
+    // Check if ALL Gemini API keys are empty
+    if (generalKey.isEmpty && curriculumKey1.isEmpty && curriculumKey2.isEmpty) {
+      yield _missingApiKeyMessage;
+      return;
+    }
+
+    // 5. Skill-governed chat session
+    if (activeSkill != null) {
+      final skillPrompt = '${activeSkill.instructions.trim()}\n$_mathScienceSolvingRules$extra';
+      final skillKeys = _uniqueNonEmpty([generalKey, curriculumKey1, curriculumKey2]);
+      yield* _streamGeneralWithFallback(
+        primaryKey: generalKey,
+        fallbackKeys: _uniqueNonEmpty([curriculumKey1, curriculumKey2]),
+        allKeys: skillKeys,
+        sys: skillPrompt,
+        history: history,
+        text: userText,
         attachments: attachments,
       );
       return;
     }
 
-    if (modelType == 'general-mode') {
-      yield* _streamGeminiWithFailover(
-        generalKeys,
-        generalPrompt,
-        history,
+    // 2. Curriculum mode with strict 7-subject isolation & smart key failover
+    if (modelType == 'gemini-curriculum' || modelType == 'curriculum-mode') {
+      final subject = CurriculumSubject.byId(subjectId);
+      final sqliteBookContent = await AppStorage.getBookContentForSubject(subject.id);
+      final isolatedContent = AppCurriculum.contentForSubject(
+        subject.id,
         userText,
+        bookContentOverride: sqliteBookContent,
+      );
+
+      final curriculumPrompt = isolatedContent.isNotEmpty
+          ? 'أنت مدرس خبير لمادة ${subject.arabicName} (${subject.label}) للصف الأول الثانوي في المنهج المصري. '
+              'ادخل في الإجابة مباشرة بدون مقدمات ترحيبية أو خواتيم إنشائية.\n'
+              '$_mathScienceSolvingRules$extra\n'
+              'المحتوى المرجعي الخاص بهذه المادة فقط:\n$isolatedContent'
+          : 'أنت مدرس خبير لمادة ${subject.arabicName} (${subject.label}) للصف الأول الثانوي (Grade 10) في المنهج المصري. '
+              'ادخل في الإجابة مباشرة بدون مقدمات ترحيبية أو خواتيم إنشائية، '
+              'وأجب بسلاسة اعتمادًا على المنهج المصري للصف الأول الثانوي لهذه المادة.\n'
+              '$_mathScienceSolvingRules$extra';
+
+      yield* _streamCurriculumWithFailover(
+        curriculumKey1: curriculumKey1,
+        curriculumKey2: curriculumKey2,
+        generalKey: generalKey,
+        sys: curriculumPrompt,
+        history: history,
+        text: userText,
+        attachments: attachments,
+      );
+      return;
+    }
+
+    // 1. General mode with smart key priority & rate-limit fallback
+    if (modelType == 'general-mode') {
+      final generalPrompt =
+          'أنت مدرس خبير لجميع مواد الصف الأول الثانوي في المنهج المصري. '
+          'ادخل في الإجابة مباشرة بدون مقدمات أو خواتيم.\n'
+          '$_mathScienceSolvingRules$extra';
+      yield* _streamGeneralWithFallback(
+        primaryKey: generalKey,
+        fallbackKeys: _uniqueNonEmpty([curriculumKey1, curriculumKey2]),
+        allKeys: _uniqueNonEmpty([generalKey, curriculumKey1, curriculumKey2]),
+        sys: generalPrompt,
+        history: history,
+        text: userText,
         attachments: attachments,
       );
       return;
     }
   }
 
-  static List<String> _orderedUniqueKeys(List<String> rawKeys) {
+  static List<String> _uniqueNonEmpty(List<String> keys) {
     final seen = <String>{};
     final result = <String>[];
-    for (final raw in rawKeys) {
-      final resolved = AppStorage.resolveGeminiKey(raw).trim();
-      if (resolved.isNotEmpty && seen.add(resolved)) {
-        result.add(resolved);
+    for (final key in keys) {
+      final trimmed = key.trim();
+      if (trimmed.isNotEmpty && seen.add(trimmed)) {
+        result.add(trimmed);
       }
     }
     return result;
   }
 
-  static Stream<String> _streamGeminiWithFailover(
-    List<String> keys,
-    String sys,
-    List<dynamic> history,
-    String text, {
+  static bool _isRateLimitError(Object error) {
+    final msg = error.toString().toLowerCase();
+    return msg.contains('429') ||
+        msg.contains('rate limit') ||
+        msg.contains('rate_limit') ||
+        msg.contains('quota') ||
+        msg.contains('resource_exhausted') ||
+        msg.contains('resource exhausted') ||
+        msg.contains('too many requests');
+  }
+
+  /// General mode: prioritize geminiGeneralKey.
+  /// Only fallback to curriculum keys if primary is empty or hits a rate limit.
+  static Stream<String> _streamGeneralWithFallback({
+    required String primaryKey,
+    required List<String> fallbackKeys,
+    required List<String> allKeys,
+    required String sys,
+    required List<dynamic> history,
+    required String text,
     List<ChatAttachment> attachments = const [],
   }) async* {
-    if (keys.isEmpty) {
-      throw StateError('لا يوجد مفتاح Gemini API صالح. أضف مفتاحًا في الإعدادات.');
+    if (allKeys.isEmpty) {
+      yield _missingApiKeyMessage;
+      return;
     }
+
+    final attempts = primaryKey.isNotEmpty
+        ? _uniqueNonEmpty([primaryKey, ...fallbackKeys])
+        : fallbackKeys;
+
     Object? lastError;
     StackTrace? lastStack;
-    for (final key in keys) {
+
+    for (var i = 0; i < attempts.length; i++) {
+      final key = attempts[i];
+      final isPrimary = primaryKey.isNotEmpty && i == 0;
       var yieldedAny = false;
       try {
         await for (final partial in _streamGemini(
@@ -151,11 +235,138 @@ class AiService {
         lastError = error;
         lastStack = stackTrace;
         if (yieldedAny) rethrow;
+        // Only fallback from primary to curriculum keys on rate limit.
+        if (isPrimary && !_isRateLimitError(error)) {
+          Error.throwWithStackTrace(error, stackTrace);
+        }
+        // If already on fallback keys, continue to next fallback on rate limit.
+        if (!isPrimary && !_isRateLimitError(error)) {
+          Error.throwWithStackTrace(error, stackTrace);
+        }
       }
     }
+
     if (lastError != null && lastStack != null) {
       Error.throwWithStackTrace(lastError, lastStack);
     }
+  }
+
+  /// Curriculum mode: prioritize curriculumKey1 (switch to curriculumKey2 after 5s timeout
+  /// or rate limit). Only fallback to generalKey if both are empty or hit rate limits.
+  static Stream<String> _streamCurriculumWithFailover({
+    required String curriculumKey1,
+    required String curriculumKey2,
+    required String generalKey,
+    required String sys,
+    required List<dynamic> history,
+    required String text,
+    List<ChatAttachment> attachments = const [],
+  }) async* {
+    final orderedCurriculum = _uniqueNonEmpty([curriculumKey1, curriculumKey2]);
+    if (orderedCurriculum.isEmpty && generalKey.isEmpty) {
+      yield _missingApiKeyMessage;
+      return;
+    }
+
+    Object? lastError;
+    StackTrace? lastStack;
+    var curriculumFailedWithLimitOrTimeout = true;
+
+    for (var i = 0; i < orderedCurriculum.length; i++) {
+      final key = orderedCurriculum[i];
+      final isFirstWithBackup = i == 0 && orderedCurriculum.length > 1;
+      var yieldedAny = false;
+      try {
+        final stream = _streamGemini(
+          key,
+          sys,
+          history,
+          text,
+          attachments: attachments,
+        );
+        await for (final partial in isFirstWithBackup
+            ? _withFirstChunkTimeout(stream, _curriculumPrimaryTimeout)
+            : stream) {
+          yieldedAny = true;
+          yield partial;
+        }
+        return;
+      } catch (error, stackTrace) {
+        lastError = error;
+        lastStack = stackTrace;
+        if (yieldedAny) rethrow;
+        if (error is TimeoutException || _isRateLimitError(error)) {
+          curriculumFailedWithLimitOrTimeout = true;
+          continue;
+        }
+        curriculumFailedWithLimitOrTimeout = false;
+        Error.throwWithStackTrace(error, stackTrace);
+      }
+    }
+
+    if (generalKey.isNotEmpty &&
+        !orderedCurriculum.contains(generalKey) &&
+        curriculumFailedWithLimitOrTimeout) {
+      await for (final partial in _streamGemini(
+        generalKey,
+        sys,
+        history,
+        text,
+        attachments: attachments,
+      )) {
+        yield partial;
+      }
+      return;
+    }
+
+    if (lastError != null && lastStack != null) {
+      Error.throwWithStackTrace(lastError, lastStack);
+    }
+  }
+
+  /// Applies a timeout ONLY while waiting for the first chunk of a stream.
+  static Stream<String> _withFirstChunkTimeout(
+    Stream<String> source,
+    Duration timeout,
+  ) {
+    final controller = StreamController<String>();
+    StreamSubscription<String>? sub;
+    var receivedFirst = false;
+
+    final timer = Timer(timeout, () {
+      if (!receivedFirst && !controller.isClosed) {
+        sub?.cancel();
+        controller.addError(
+          TimeoutException('تجاوز المفتاح الأول مهلة الاستجابة (${timeout.inSeconds} ثوانٍ).'),
+        );
+        controller.close();
+      }
+    });
+
+    sub = source.listen(
+      (event) {
+        if (!receivedFirst) {
+          receivedFirst = true;
+          timer.cancel();
+        }
+        if (!controller.isClosed) controller.add(event);
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        timer.cancel();
+        if (!controller.isClosed) controller.addError(error, stackTrace);
+      },
+      onDone: () {
+        timer.cancel();
+        if (!controller.isClosed) controller.close();
+      },
+    );
+
+    controller.onCancel = () {
+      timer.cancel();
+      return sub?.cancel();
+    };
+
+    return controller.stream;
   }
 
   static Stream<String> _streamGemini(
@@ -165,16 +376,22 @@ class AiService {
     String text, {
     List<ChatAttachment> attachments = const [],
   }) async* {
-    final model = GenerativeModel(model: 'gemini-3.5-flash-lite', apiKey: key, systemInstruction: Content.system(sys));
+    final model = GenerativeModel(
+      model: 'gemini-3.5-flash-lite',
+      apiKey: key,
+      systemInstruction: Content.system(sys),
+    );
     final chatHistory = <Content>[];
     for (int i = 0; i < history.length - 1; i++) {
       final m = history[i];
       if (m['role'] == 'user') {
         final parts = _storedUserParts(m);
         final historyText = m['text'] as String? ?? '';
-        chatHistory.add(parts.isEmpty || (parts.length == 1 && parts.first is TextPart)
-            ? Content.text(historyText)
-            : Content.multi(parts));
+        chatHistory.add(
+          parts.isEmpty || (parts.length == 1 && parts.first is TextPart)
+              ? Content.text(historyText)
+              : Content.multi(parts),
+        );
       } else {
         chatHistory.add(Content.model([TextPart(m['text'] as String? ?? '')]));
       }

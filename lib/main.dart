@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'models/chat_attachment.dart';
+import 'models/curriculum_subject.dart';
+import 'models/skill.dart';
 import 'services/ai_service.dart';
 import 'services/offline_ai_service.dart';
 import 'storage/app_storage.dart';
@@ -132,6 +134,10 @@ class ChatScreen extends StatefulWidget {
 
 class _ChatScreenState extends State<ChatScreen> {
   String selectedModel = 'curriculum-mode';
+  CurriculumSubject _selectedSubject = CurriculumSubject.arabic;
+  Skill? _activeSkill;
+  List<Skill> _pinnedSkills = [];
+  final GlobalKey _modePillKey = GlobalKey();
   final TextEditingController _controller = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   final GlobalKey<ChatInputState> _chatInputKey = GlobalKey<ChatInputState>();
@@ -180,6 +186,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final s = await AppStorage.loadSessions();
     final cfg = await AppStorage.loadSettings();
     final draft = await AppStorage.loadDraft();
+    final pinned = await AppStorage.loadPinnedSkills();
     if (!mounted) return;
     _controller.value = TextEditingValue(
       text: draft,
@@ -188,11 +195,18 @@ class _ChatScreenState extends State<ChatScreen> {
     setState(() {
       _sessions = s;
       _settings = cfg;
+      _pinnedSkills = pinned;
       _activeChat = _newEmptyChat();
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_processPendingSharedImages());
     });
+  }
+
+  Future<void> _refreshPinnedSkills() async {
+    final pinned = await AppStorage.loadPinnedSkills();
+    if (!mounted) return;
+    setState(() => _pinnedSkills = pinned);
   }
 
   @override
@@ -436,6 +450,8 @@ class _ChatScreenState extends State<ChatScreen> {
       customInstruction: _settings['customInstruction'] ?? '',
       history: msgs.sublist(0, aiIdx),
       userText: text,
+      subjectId: _selectedSubject.id,
+      activeSkill: _activeSkill,
       attachments: selectedAttachments,
     ).listen(
       (partial) {
@@ -443,8 +459,9 @@ class _ChatScreenState extends State<ChatScreen> {
         _scrollToBottom();
       },
       onError: (e) {
+        final msgText = e is StateError ? e.message : 'حدث خطأ: $e';
         setState(() {
-          msgs[aiIdx]['text'] = 'حدث خطأ: $e';
+          msgs[aiIdx]['text'] = msgText;
           _isLoading = false;
         });
         AppStorage.saveSessions(_sessions);
@@ -480,6 +497,233 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  void _launchSkill(Skill skill) {
+    HapticFeedback.selectionClick();
+    _sessionSelectionGeneration++;
+    final previousChat = _activeChat;
+    if (previousChat != null) unawaited(_unloadSession(previousChat));
+    setState(() {
+      _activeSkill = skill;
+      selectedModel = 'general-mode';
+      _activeChat = _newEmptyChat();
+    });
+  }
+
+  String _currentModePillTitle() {
+    if (_activeSkill != null) {
+      return '✨ ${_activeSkill!.name}';
+    }
+    return switch (selectedModel) {
+      'curriculum-mode' => _selectedSubject.pillTitle,
+      'general-mode' => '🌐 العام',
+      'debate-mode' => '⚔️ وضع المناظرة',
+      'offline-model' => '🧠 ذاكرلي بدون نت',
+      _ => _selectedSubject.pillTitle,
+    };
+  }
+
+  Future<void> _showModeMenu() async {
+    final pillContext = _modePillKey.currentContext;
+    if (pillContext == null) return;
+    final box = pillContext.findRenderObject() as RenderBox;
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
+    final position = RelativeRect.fromRect(
+      Rect.fromPoints(
+        box.localToGlobal(Offset(0, box.size.height + 6), ancestor: overlay),
+        box.localToGlobal(box.size.bottomRight(const Offset(0, 6)), ancestor: overlay),
+      ),
+      Offset.zero & overlay.size,
+    );
+    final colorScheme = Theme.of(context).colorScheme;
+    final textStyle = TextStyle(
+      color: colorScheme.onSurface,
+      fontFamily: 'Cairo',
+      fontWeight: FontWeight.w600,
+      fontSize: 14,
+    );
+
+    final selection = await showMenu<String>(
+      context: context,
+      position: position,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      color: colorScheme.surface,
+      items: [
+        PopupMenuItem<String>(
+          value: 'curriculum-submenu',
+          child: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Row(
+              children: [
+                Text('📚 المنهج', style: textStyle),
+                const Spacer(),
+                Icon(
+                  Icons.chevron_left_rounded,
+                  size: 18,
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ],
+            ),
+          ),
+        ),
+        PopupMenuItem<String>(
+          value: 'general-mode',
+          child: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Row(
+              children: [
+                Text('🌐 العام', style: textStyle),
+                if (_activeSkill == null && selectedModel == 'general-mode') ...[
+                  const Spacer(),
+                  Icon(Icons.check_rounded, size: 18, color: colorScheme.primary),
+                ],
+              ],
+            ),
+          ),
+        ),
+        PopupMenuItem<String>(
+          value: 'debate-mode',
+          child: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Row(
+              children: [
+                Text('⚔️ وضع المناظرة', style: textStyle),
+                if (_activeSkill == null && selectedModel == 'debate-mode') ...[
+                  const Spacer(),
+                  Icon(Icons.check_rounded, size: 18, color: colorScheme.primary),
+                ],
+              ],
+            ),
+          ),
+        ),
+        PopupMenuItem<String>(
+          value: 'offline-model',
+          child: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Row(
+              children: [
+                Text('🧠 ذاكرلي بدون نت', style: textStyle),
+                if (_activeSkill == null && selectedModel == 'offline-model') ...[
+                  const Spacer(),
+                  Icon(Icons.check_rounded, size: 18, color: colorScheme.primary),
+                ],
+              ],
+            ),
+          ),
+        ),
+        if (_pinnedSkills.isNotEmpty) ...[
+          const PopupMenuDivider(),
+          for (final skill in _pinnedSkills)
+            PopupMenuItem<String>(
+              value: 'skill:${skill.id}',
+              child: Directionality(
+                textDirection: TextDirection.rtl,
+                child: Row(
+                  children: [
+                    Icon(skill.iconData, size: 17, color: colorScheme.primary),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        skill.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textStyle,
+                      ),
+                    ),
+                    if (_activeSkill?.id == skill.id) ...[
+                      const Spacer(),
+                      Icon(Icons.check_rounded, size: 18, color: colorScheme.primary),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ],
+    );
+
+    if (!mounted || selection == null) return;
+    HapticFeedback.selectionClick();
+
+    if (selection == 'curriculum-submenu') {
+      await _showSubjectsSubMenu();
+      return;
+    }
+
+    if (selection.startsWith('skill:')) {
+      final skillId = selection.substring(6);
+      final skill = _pinnedSkills.firstWhere(
+        (s) => s.id == skillId,
+        orElse: () => _pinnedSkills.first,
+      );
+      setState(() {
+        _activeSkill = skill;
+        selectedModel = 'general-mode';
+      });
+      return;
+    }
+
+    setState(() {
+      _activeSkill = null;
+      selectedModel = selection;
+    });
+  }
+
+  Future<void> _showSubjectsSubMenu() async {
+    final pillContext = _modePillKey.currentContext;
+    if (pillContext == null) return;
+    final box = pillContext.findRenderObject() as RenderBox;
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
+    final position = RelativeRect.fromRect(
+      Rect.fromPoints(
+        box.localToGlobal(Offset(0, box.size.height + 6), ancestor: overlay),
+        box.localToGlobal(box.size.bottomRight(const Offset(0, 6)), ancestor: overlay),
+      ),
+      Offset.zero & overlay.size,
+    );
+    final colorScheme = Theme.of(context).colorScheme;
+    final textStyle = TextStyle(
+      color: colorScheme.onSurface,
+      fontFamily: 'Cairo',
+      fontWeight: FontWeight.w600,
+      fontSize: 14,
+    );
+
+    final chosenSubjectId = await showMenu<String>(
+      context: context,
+      position: position,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      color: colorScheme.surface,
+      items: [
+        for (final subject in CurriculumSubject.all)
+          PopupMenuItem<String>(
+            value: subject.id,
+            child: Directionality(
+              textDirection: TextDirection.rtl,
+              child: Row(
+                children: [
+                  Text(subject.displayName, style: textStyle),
+                  if (_activeSkill == null &&
+                      selectedModel == 'curriculum-mode' &&
+                      _selectedSubject.id == subject.id) ...[
+                    const Spacer(),
+                    Icon(Icons.check_rounded, size: 18, color: colorScheme.primary),
+                  ],
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+
+    if (!mounted || chosenSubjectId == null) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _activeSkill = null;
+      selectedModel = 'curriculum-mode';
+      _selectedSubject = CurriculumSubject.byId(chosenSubjectId);
+    });
+  }
+
   Future<void> _openSettings() async {
     await Navigator.push(
       context,
@@ -487,6 +731,7 @@ class _ChatScreenState extends State<ChatScreen> {
         builder: (_) => SettingsPage(
           settings: _settings,
           onThemeChanged: widget.onThemeChanged,
+          onLaunchSkill: _launchSkill,
           onClearAll: () {
             setState(() {
               _sessions.clear();
@@ -498,6 +743,7 @@ class _ChatScreenState extends State<ChatScreen> {
       ),
     );
     widget.onThemeChanged(_settings['isDark'] ?? true);
+    await _refreshPinnedSkills();
     if (mounted) setState(() {});
   }
 
@@ -505,44 +751,50 @@ class _ChatScreenState extends State<ChatScreen> {
   Widget build(BuildContext context) {
     if (_activeChat == null) return const Scaffold(body: Center(child: CircularProgressIndicator()));
     final messages = _activeChat!['messages'] as List;
+    final colorScheme = Theme.of(context).colorScheme;
 
     return Scaffold(
       appBar: AppBar(
         centerTitle: true,
-        title: DropdownButtonHideUnderline(
+        title: InkWell(
+          key: _modePillKey,
+          borderRadius: BorderRadius.circular(24),
+          onTap: _showModeMenu,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 220),
-            padding: const EdgeInsetsDirectional.only(start: 14, end: 8, top: 4, bottom: 4),
+            padding: const EdgeInsetsDirectional.only(start: 14, end: 10, top: 6, bottom: 6),
             decoration: BoxDecoration(
-              color: Theme.of(context).colorScheme.surface,
+              color: colorScheme.surface,
               borderRadius: BorderRadius.circular(24),
               border: Border.all(
-                color: Theme.of(context).colorScheme.outlineVariant.withValues(alpha: 0.4),
+                color: _activeSkill != null
+                    ? colorScheme.primary.withValues(alpha: 0.55)
+                    : colorScheme.outlineVariant.withValues(alpha: 0.4),
               ),
             ),
-            child: DropdownButton<String>(
-              value: selectedModel,
-              isDense: true,
-              borderRadius: BorderRadius.circular(18),
-              icon: const Icon(Icons.keyboard_arrow_down_rounded),
-              dropdownColor: Theme.of(context).colorScheme.surface,
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.onSurface,
-                fontFamily: 'Cairo',
-                fontWeight: FontWeight.w600,
-                fontSize: 14,
-              ),
-              items: const [
-                DropdownMenuItem(value: 'curriculum-mode', child: Text('📚 المنهج')),
-                DropdownMenuItem(value: 'general-mode', child: Text('🌍 العام')),
-                DropdownMenuItem(value: 'debate-mode', child: Text('⚔️ وضع المناظرة')),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: Text(
+                    _currentModePillTitle(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: colorScheme.onSurface,
+                      fontFamily: 'Cairo',
+                      fontWeight: FontWeight.w600,
+                      fontSize: 14,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 20,
+                  color: colorScheme.onSurfaceVariant,
+                ),
               ],
-              onChanged: (val) {
-                if (val != null && val != selectedModel) {
-                  HapticFeedback.selectionClick();
-                  setState(() => selectedModel = val);
-                }
-              },
             ),
           ),
         ),

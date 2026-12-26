@@ -5,19 +5,23 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:http/http.dart' as http;
+import '../models/skill.dart';
 import '../services/offline_ai_service.dart';
 import '../storage/app_storage.dart';
+import 'skills_page.dart';
 
 class SettingsPage extends StatefulWidget {
   final Map<String, dynamic> settings;
   final VoidCallback onClearAll;
   final ValueChanged<bool> onThemeChanged;
+  final ValueChanged<Skill>? onLaunchSkill;
 
   const SettingsPage({
     super.key,
     required this.settings,
     required this.onClearAll,
     required this.onThemeChanged,
+    this.onLaunchSkill,
   });
 
   @override
@@ -315,6 +319,81 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
               controller: curriculumGeminiCtrl2,
               index: 2,
               label: 'Gemini API — مفتاح 3 (احتياطي المنهج)',
+            ),
+            const SizedBox(height: 14),
+            Card(
+              color: colorScheme.surfaceContainerLow,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: BorderSide(
+                  color: colorScheme.primary.withValues(alpha: 0.25),
+                ),
+              ),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(18),
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => SkillsPage(
+                        onLaunchSkill: (skill) {
+                          Navigator.pop(context); // Close SkillsPage
+                          if (widget.onLaunchSkill != null) {
+                            Navigator.pop(context); // Close SettingsPage
+                            widget.onLaunchSkill!(skill);
+                          }
+                        },
+                      ),
+                    ),
+                  );
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: colorScheme.primaryContainer,
+                        ),
+                        child: Icon(
+                          Icons.auto_awesome_rounded,
+                          color: colorScheme.onPrimaryContainer,
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '✨ المهارات',
+                              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'إدارة المهارات المخصصة وطريقة تنفيذ المهام',
+                              style: TextStyle(
+                                color: colorScheme.onSurfaceVariant,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ),
             const SizedBox(height: 12),
             TextField(

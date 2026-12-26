@@ -160,10 +160,12 @@ class _WelcomeViewState extends State<WelcomeView> {
                                 child: Text(
                                   questions[index],
                                   textDirection: TextDirection.rtl,
+                                  textAlign: TextAlign.start,
+                                  locale: const Locale('ar'),
                                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                                         color: colorScheme.onSurface,
                                         fontWeight: FontWeight.w500,
-                                        height: 1.5,
+                                        height: 1.55,
                                       ),
                                 ),
                               ),
