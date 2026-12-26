@@ -31,14 +31,53 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
         run: |
-          if [ -f android/app/build.gradle.kts ]; then
-            printf '\nandroid {\n    compileSdk = 37\n}\n' >> android/app/build.gradle.kts
-            cat android/app/build.gradle.kts
-          fi
-          if [ -f android/app/build.gradle ]; then
-            printf '\nandroid {\n    compileSdkVersion 37\n}\n' >> android/app/build.gradle
-            cat android/app/build.gradle
-          fi
+          python3 - <<'PY'
+          import pathlib
+          import re
+
+          for path in (
+              pathlib.Path("android/app/build.gradle.kts"),
+              pathlib.Path("android/app/build.gradle"),
+          ):
+              if path.exists():
+                  text = path.read_text()
+                  text = re.sub(
+                      r"compileSdk\s*=\s*flutter\.compileSdkVersion",
+                      "compileSdk = 37",
+                      text,
+                  )
+                  text = re.sub(
+                      r"compileSdkVersion\s+flutter\.compileSdkVersion",
+                      "compileSdkVersion 37",
+                      text,
+                  )
+                  path.write_text(text)
+                  print(f"Updated {path}")
+
+          root_gradle = pathlib.Path("android/build.gradle.kts")
+          if not root_gradle.exists():
+              raise FileNotFoundError(f"Expected generated Gradle file: {root_gradle}")
+
+          text = root_gradle.read_text()
+          subproject_compile_sdk = """
+          subprojects {
+              afterEvaluate {
+                  val androidExtension = extensions.findByName("android")
+                  if (androidExtension != null) {
+                      val compileSdkSetter = androidExtension.javaClass.methods.firstOrNull {
+                          it.name == "compileSdkVersion" &&
+                              it.parameterCount == 1 &&
+                              it.parameterTypes[0] == Integer.TYPE
+                      } ?: error("Unable to set compileSdkVersion on $name")
+                      compileSdkSetter.invoke(androidExtension, 37)
+                  }
+              }
+          }
+          """
+          if "Unable to set compileSdkVersion on $name" not in text:
+              root_gradle.write_text(text.rstrip() + "\n\n" + subproject_compile_sdk)
+          print(f"Ensured compileSdk 37 for Android subprojects in {root_gradle}")
+          PY
           flutter build apk --release --target-platform android-arm64 --dart-define=GEMINI_API_KEY="$GEMINI_API_KEY" --dart-define=GROQ_API_KEY="$GROQ_API_KEY"
       - name: Upload APK
         uses: actions/upload-artifact@v4
