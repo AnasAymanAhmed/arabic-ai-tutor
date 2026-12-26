@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_cropper/image_cropper.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:flutter_image_compress/flutter_image_compress.dart';
@@ -34,11 +35,14 @@ class ChatInputState extends State<ChatInput> {
   final ImagePicker _picker = ImagePicker();
   final ImageCropper _cropper = ImageCropper();
   final List<ChatAttachment> _attachments = [];
+  final FocusNode _focusNode = FocusNode();
+  bool _hasFocus = false;
 
   @override
   void initState() {
     super.initState();
     widget.controller.addListener(_onTextChanged);
+    _focusNode.addListener(_onFocusChanged);
   }
 
   @override
@@ -53,11 +57,19 @@ class ChatInputState extends State<ChatInput> {
   @override
   void dispose() {
     widget.controller.removeListener(_onTextChanged);
+    _focusNode.removeListener(_onFocusChanged);
+    _focusNode.dispose();
     super.dispose();
   }
 
   void _onTextChanged() {
     if (mounted) setState(() {});
+  }
+
+  void _onFocusChanged() {
+    if (mounted && _hasFocus != _focusNode.hasFocus) {
+      setState(() => _hasFocus = _focusNode.hasFocus);
+    }
   }
 
   Future<void> addSharedImagePath(String path) => _cropAndAddImage(path);
@@ -160,8 +172,10 @@ class ChatInputState extends State<ChatInput> {
       var sourcePath = _attachments[index].sourcePath;
       if (sourcePath == null || !await File(sourcePath).exists()) {
         final directory = await getTemporaryDirectory();
-        sourcePath = '${directory.path}/chat-crop-${DateTime.now().microsecondsSinceEpoch}.jpg';
-        await File(sourcePath).writeAsBytes(_attachments[index].bytes, flush: true);
+        sourcePath =
+            '${directory.path}/chat-crop-${DateTime.now().microsecondsSinceEpoch}.jpg';
+        await File(sourcePath)
+            .writeAsBytes(_attachments[index].bytes, flush: true);
       }
       await _cropAndAddImage(sourcePath, replaceIndex: index);
     } catch (error) {
@@ -181,8 +195,10 @@ class ChatInputState extends State<ChatInput> {
   }
 
   Future<void> _showImageSourceMenu() async {
+    HapticFeedback.selectionClick();
     final source = await showModalBottomSheet<ImageSource>(
       context: context,
+      showDragHandle: true,
       builder: (context) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -197,6 +213,7 @@ class ChatInputState extends State<ChatInput> {
               title: const Text('اختيار من المعرض'),
               onTap: () => Navigator.pop(context, ImageSource.gallery),
             ),
+            const SizedBox(height: 6),
           ],
         ),
       ),
@@ -205,6 +222,7 @@ class ChatInputState extends State<ChatInput> {
   }
 
   void _send() {
+    HapticFeedback.lightImpact();
     widget.onSend(List.unmodifiable(_attachments));
     setState(() {
       _attachments.clear();
@@ -218,97 +236,136 @@ class ChatInputState extends State<ChatInput> {
     final suggestions = widget.isDebateMode
         ? AppCurriculum.dictionarySuggestions(widget.controller.text)
         : const <String>[];
+    final containerColor = isDark ? const Color(0xFF172033) : Colors.white;
+    final borderColor = _hasFocus
+        ? colorScheme.primary.withValues(alpha: isDark ? 0.65 : 0.7)
+        : colorScheme.outlineVariant.withValues(alpha: isDark ? 0.35 : 0.65);
+
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 6, 14, 10),
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (suggestions.isNotEmpty)
-              SizedBox(
-                height: 42,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: suggestions.length,
-                  separatorBuilder: (_, __) => const SizedBox(width: 8),
-                  itemBuilder: (context, index) => ActionChip(
-                    label: Text(
-                      suggestions[index],
-                      textDirection: RegExp(r'[\u0600-\u06FF]').hasMatch(suggestions[index])
-                          ? TextDirection.rtl
-                          : TextDirection.ltr,
-                    ),
-                    onPressed: () => widget.onSuggestionSelected(suggestions[index]),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                ),
-              ),
-            if (_attachments.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: SizedBox(
-                  height: 70,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    itemCount: _attachments.length + 1,
-                    separatorBuilder: (_, __) => const SizedBox(width: 8),
-                    itemBuilder: (context, index) {
-                      if (index == _attachments.length) {
-                        return IconButton.filledTonal(
-                          tooltip: 'إضافة صورة',
-                          onPressed: _attachments.length < 4 ? _showImageSourceMenu : null,
-                          icon: const Icon(Icons.add),
-                          style: IconButton.styleFrom(
-                            fixedSize: const Size(64, 64),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+            AnimatedSize(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              child: suggestions.isNotEmpty
+                  ? Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: SizedBox(
+                        height: 40,
+                        child: ListView.separated(
+                          scrollDirection: Axis.horizontal,
+                          itemCount: suggestions.length,
+                          separatorBuilder: (_, __) => const SizedBox(width: 8),
+                          itemBuilder: (context, index) => ActionChip(
+                            label: Text(
+                              suggestions[index],
+                              textDirection:
+                                  RegExp(r'[\u0600-\u06FF]').hasMatch(suggestions[index])
+                                      ? TextDirection.rtl
+                                      : TextDirection.ltr,
+                            ),
+                            onPressed: () {
+                              HapticFeedback.selectionClick();
+                              widget.onSuggestionSelected(suggestions[index]);
+                            },
+                            visualDensity: VisualDensity.compact,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(18),
+                            ),
                           ),
-                        );
-                      }
-                      return GestureDetector(
-                        onTap: () => _recropAttachment(index),
-                        child: Stack(
-                          clipBehavior: Clip.none,
-                          children: [
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(14),
-                              child: Image.memory(
-                                _attachments[index].bytes,
-                                width: 64,
-                                height: 64,
-                                fit: BoxFit.cover,
-                              ),
-                            ),
-                            PositionedDirectional(
-                              top: -5,
-                              end: -5,
-                              child: IconButton.filled(
-                                tooltip: 'إزالة الصورة',
-                                visualDensity: VisualDensity.compact,
-                                constraints: const BoxConstraints.tightFor(width: 24, height: 24),
-                                padding: EdgeInsets.zero,
-                                onPressed: () => setState(() => _attachments.removeAt(index)),
-                                icon: const Icon(Icons.close, size: 14),
-                              ),
-                            ),
-                          ],
                         ),
-                      );
-                    },
-                  ),
-                ),
-              ),
-            Container(
-              padding: const EdgeInsetsDirectional.fromSTEB(8, 5, 7, 5),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
+            AnimatedSize(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              child: _attachments.isNotEmpty
+                  ? Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: SizedBox(
+                        height: 70,
+                        child: ListView.separated(
+                          scrollDirection: Axis.horizontal,
+                          itemCount: _attachments.length + 1,
+                          separatorBuilder: (_, __) => const SizedBox(width: 8),
+                          itemBuilder: (context, index) {
+                            if (index == _attachments.length) {
+                              return IconButton.filledTonal(
+                                tooltip: 'إضافة صورة',
+                                onPressed:
+                                    _attachments.length < 4 ? _showImageSourceMenu : null,
+                                icon: const Icon(Icons.add),
+                                style: IconButton.styleFrom(
+                                  fixedSize: const Size(64, 64),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                ),
+                              );
+                            }
+                            return GestureDetector(
+                              onTap: () => _recropAttachment(index),
+                              child: Stack(
+                                clipBehavior: Clip.none,
+                                children: [
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(14),
+                                    child: Image.memory(
+                                      _attachments[index].bytes,
+                                      width: 64,
+                                      height: 64,
+                                      fit: BoxFit.cover,
+                                    ),
+                                  ),
+                                  PositionedDirectional(
+                                    top: -5,
+                                    end: -5,
+                                    child: IconButton.filled(
+                                      tooltip: 'إزالة الصورة',
+                                      visualDensity: VisualDensity.compact,
+                                      constraints:
+                                          const BoxConstraints.tightFor(width: 24, height: 24),
+                                      padding: EdgeInsets.zero,
+                                      onPressed: () {
+                                        HapticFeedback.selectionClick();
+                                        setState(() => _attachments.removeAt(index));
+                                      },
+                                      icon: const Icon(Icons.close, size: 14),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              padding: const EdgeInsetsDirectional.fromSTEB(6, 5, 6, 5),
               decoration: BoxDecoration(
-                color: colorScheme.surface,
+                color: containerColor,
                 borderRadius: BorderRadius.circular(28),
-                border: Border.all(color: colorScheme.outlineVariant.withValues(alpha: 0.75)),
+                border: Border.all(
+                  color: borderColor,
+                  width: _hasFocus ? 1.4 : 1.0,
+                ),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withValues(alpha: isDark ? 0.14 : 0.06),
-                    blurRadius: 22,
-                    offset: const Offset(0, 5),
+                    color: _hasFocus
+                        ? colorScheme.primary.withValues(alpha: isDark ? 0.14 : 0.08)
+                        : Colors.black.withValues(alpha: isDark ? 0.22 : 0.06),
+                    blurRadius: _hasFocus ? 26 : 18,
+                    offset: const Offset(0, 6),
                   ),
                 ],
               ),
@@ -323,6 +380,7 @@ class ChatInputState extends State<ChatInput> {
                   ),
                   Expanded(
                     child: TextField(
+                      focusNode: _focusNode,
                       controller: widget.controller,
                       minLines: 1,
                       maxLines: 5,
@@ -330,22 +388,32 @@ class ChatInputState extends State<ChatInput> {
                       decoration: const InputDecoration(
                         hintText: 'اكتب سؤالك هنا...',
                         filled: false,
-                        contentPadding: EdgeInsets.symmetric(vertical: 13, horizontal: 4),
+                        contentPadding: EdgeInsets.symmetric(vertical: 12, horizontal: 4),
                         border: InputBorder.none,
                         enabledBorder: InputBorder.none,
                         focusedBorder: InputBorder.none,
                       ),
-                      style: TextStyle(color: colorScheme.onSurface),
+                      style: TextStyle(
+                        color: colorScheme.onSurface,
+                        fontSize: 16,
+                        height: 1.65,
+                      ),
                       onSubmitted: (_) {
                         if (!widget.isLoading) _send();
                       },
                     ),
                   ),
-                  const SizedBox(width: 5),
+                  const SizedBox(width: 4),
                   _ActionButton(
                     isLoading: widget.isLoading,
-                    enabled: widget.controller.text.trim().isNotEmpty || _attachments.isNotEmpty,
-                    onPressed: widget.isLoading ? widget.onStop : _send,
+                    enabled: widget.controller.text.trim().isNotEmpty ||
+                        _attachments.isNotEmpty,
+                    onPressed: widget.isLoading
+                        ? () {
+                            HapticFeedback.lightImpact();
+                            widget.onStop();
+                          }
+                        : _send,
                     colorScheme: colorScheme,
                   ),
                 ],
@@ -377,16 +445,18 @@ class _ActionButton extends StatelessWidget {
     final color = isLoading ? colorScheme.error : colorScheme.primary;
     return Padding(
       padding: const EdgeInsets.only(bottom: 2),
-      child: DecoratedBox(
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
           color: active ? color : colorScheme.surfaceContainerHighest,
           boxShadow: active
               ? [
                   BoxShadow(
-                    color: color.withValues(alpha: 0.38),
+                    color: color.withValues(alpha: 0.34),
                     blurRadius: 14,
-                    spreadRadius: 1,
+                    spreadRadius: 0.5,
                   ),
                 ]
               : null,
@@ -395,7 +465,17 @@ class _ActionButton extends StatelessWidget {
           tooltip: isLoading ? 'إيقاف' : 'إرسال',
           onPressed: active ? onPressed : null,
           color: active ? colorScheme.onPrimary : colorScheme.onSurfaceVariant,
-          icon: Icon(isLoading ? Icons.stop_rounded : Icons.arrow_upward_rounded),
+          icon: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 180),
+            transitionBuilder: (child, animation) => ScaleTransition(
+              scale: animation,
+              child: FadeTransition(opacity: animation, child: child),
+            ),
+            child: Icon(
+              isLoading ? Icons.stop_rounded : Icons.arrow_upward_rounded,
+              key: ValueKey(isLoading),
+            ),
+          ),
         ),
       ),
     );

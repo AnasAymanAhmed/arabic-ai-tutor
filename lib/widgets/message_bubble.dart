@@ -28,163 +28,227 @@ class MessageBubble extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final text = msg['text'] as String? ?? '';
     final imageData = _imageData();
-    final userColor = isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0);
+    final isStreamingThis = isLastAi && isLoading;
 
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0, end: 1),
-      duration: const Duration(milliseconds: 260),
+      duration: const Duration(milliseconds: 280),
       curve: Curves.easeOutCubic,
       builder: (_, value, child) => Opacity(
         opacity: value,
-        child: Transform.translate(offset: Offset(0, 10 * (1 - value)), child: child),
-      ),
-      child: Align(
-        alignment: isUser ? AlignmentDirectional.centerEnd : AlignmentDirectional.centerStart,
-        child: Container(
-          constraints: BoxConstraints(
-            maxWidth: MediaQuery.of(context).size.width * (isUser ? 0.86 : 0.98),
-          ),
-          margin: const EdgeInsets.symmetric(vertical: 8),
-          padding: isUser ? const EdgeInsets.symmetric(horizontal: 15, vertical: 10) : EdgeInsets.zero,
-          decoration: isUser
-              ? BoxDecoration(
-                  color: userColor,
-                  borderRadius: BorderRadius.circular(20),
-                )
-              : null,
-          child: isUser
-              ? Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (imageData.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: imageData
-                              .map(
-                                (image) => ClipRRect(
-                                  borderRadius: BorderRadius.circular(13),
-                                  child: Image.memory(
-                                    base64Decode(image),
-                                    width: 88,
-                                    height: 88,
-                                    fit: BoxFit.cover,
-                                  ),
-                                ),
-                              )
-                              .toList(),
-                        ),
-                      ),
-                    if (text.isNotEmpty)
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Flexible(
-                            child: Text(
-                              text,
-                              textDirection: _directionFor(text),
-                              style: TextStyle(
-                                fontSize: 15.0,
-                                height: 1.55,
-                                color: colorScheme.onSurface,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          _ActionIcon(
-                            tooltip: 'تعديل',
-                            icon: Icons.edit_outlined,
-                            onTap: onEdit,
-                            color: const Color(0xFF64748B),
-                          ),
-                        ],
-                      ),
-                    if (text.isEmpty)
-                      _ActionIcon(
-                        tooltip: 'تعديل',
-                        icon: Icons.edit_outlined,
-                        onTap: onEdit,
-                        color: const Color(0xFF64748B),
-                      ),
-                  ],
-                )
-              : Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Container(
-                      margin: const EdgeInsetsDirectional.only(top: 3, end: 10),
-                      padding: const EdgeInsets.all(7),
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: colorScheme.primary.withValues(alpha: 0.12),
-                        boxShadow: [
-                          BoxShadow(
-                            color: colorScheme.primary.withValues(alpha: 0.18),
-                            blurRadius: 12,
-                          ),
-                        ],
-                      ),
-                      child: Icon(
-                        Icons.auto_awesome_rounded,
-                        size: 17,
-                        color: colorScheme.primary,
-                      ),
-                    ),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          _buildAiResponse(context, text.isEmpty ? '...' : text, colorScheme),
-                          if (text.isNotEmpty)
-                            Wrap(
-                              spacing: 3,
-                              children: [
-                                _ActionIcon(
-                                  tooltip: 'نسخ',
-                                  icon: Icons.copy_all_outlined,
-                                  onTap: () {
-                                    Clipboard.setData(ClipboardData(text: text));
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      const SnackBar(
-                                        content: Text('تم النسخ ✓'),
-                                        duration: Duration(seconds: 1),
-                                      ),
-                                    );
-                                  },
-                                  color: const Color(0xFF64748B),
-                                ),
-                                _ActionIcon(
-                                  tooltip: 'مشاركة',
-                                  icon: Icons.share_outlined,
-                                  onTap: () => Share.share(text),
-                                  color: const Color(0xFF64748B),
-                                ),
-                                if (isLastAi && !isLoading) ...[
-                                  _ActionIcon(
-                                    tooltip: 'إعادة التوليد',
-                                    icon: Icons.refresh_rounded,
-                                    onTap: onRegenerate,
-                                    color: const Color(0xFF64748B),
-                                  ),
-                                  _ActionIcon(
-                                    tooltip: 'تعديل السؤال',
-                                    icon: Icons.edit_outlined,
-                                    onTap: onEdit,
-                                    color: const Color(0xFF64748B),
-                                  ),
-                                ],
-                              ],
-                            ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
+        child: Transform.translate(
+          offset: Offset(0, 12 * (1 - value)),
+          child: child,
         ),
+      ),
+      child: isUser
+          ? _buildUserBubble(context, text, imageData, colorScheme, isDark)
+          : _buildAiResponseContainer(
+              context,
+              text,
+              colorScheme,
+              isDark,
+              isStreamingThis,
+            ),
+    );
+  }
+
+  Widget _buildUserBubble(
+    BuildContext context,
+    String text,
+    List<String> imageData,
+    ColorScheme colorScheme,
+    bool isDark,
+  ) {
+    final bubbleColor =
+        isDark ? const Color(0xFF1E293B) : const Color(0xFFE8EEF5);
+
+    return Align(
+      alignment: AlignmentDirectional.centerEnd,
+      child: Container(
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.of(context).size.width * 0.84,
+        ),
+        margin: const EdgeInsets.symmetric(vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+        decoration: BoxDecoration(
+          color: bubbleColor,
+          borderRadius: const BorderRadiusDirectional.only(
+            topStart: Radius.circular(22),
+            topEnd: Radius.circular(22),
+            bottomStart: Radius.circular(22),
+            bottomEnd: Radius.circular(6),
+          ),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (imageData.isNotEmpty)
+              Padding(
+                padding: EdgeInsets.only(bottom: text.isNotEmpty ? 8 : 4),
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: imageData
+                      .map(
+                        (image) => ClipRRect(
+                          borderRadius: BorderRadius.circular(14),
+                          child: Image.memory(
+                            base64Decode(image),
+                            width: imageData.length == 1 ? 180 : 88,
+                            height: imageData.length == 1 ? 180 : 88,
+                            fit: BoxFit.cover,
+                          ),
+                        ),
+                      )
+                      .toList(),
+                ),
+              ),
+            if (text.isNotEmpty)
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Flexible(
+                    child: SelectableText(
+                      text,
+                      textDirection: _directionFor(text),
+                      style: TextStyle(
+                        fontSize: 16,
+                        height: 1.65,
+                        color: colorScheme.onSurface,
+                        fontWeight: FontWeight.w400,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  _ActionIcon(
+                    tooltip: 'تعديل',
+                    icon: Icons.edit_outlined,
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      onEdit();
+                    },
+                    color: colorScheme.onSurfaceVariant.withValues(alpha: 0.72),
+                    size: 16,
+                  ),
+                ],
+              )
+            else
+              _ActionIcon(
+                tooltip: 'تعديل',
+                icon: Icons.edit_outlined,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  onEdit();
+                },
+                color: colorScheme.onSurfaceVariant.withValues(alpha: 0.72),
+                size: 16,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAiResponseContainer(
+    BuildContext context,
+    String text,
+    ColorScheme colorScheme,
+    bool isDark,
+    bool isStreamingThis,
+  ) {
+    final muted = colorScheme.onSurfaceVariant.withValues(alpha: 0.78);
+
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.symmetric(vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (text.isEmpty && isStreamingThis)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _ThinkingDots(color: colorScheme.primary),
+                  const SizedBox(width: 6),
+                  Text(
+                    'جاري التفكير...',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w500,
+                      color: muted,
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
+            AnimatedSize(
+              duration: const Duration(milliseconds: 140),
+              alignment: AlignmentDirectional.topStart,
+              curve: Curves.easeOut,
+              child: _buildAiResponse(
+                context,
+                text.isEmpty ? '...' : text,
+                colorScheme,
+                isDark,
+              ),
+            ),
+          if (text.isNotEmpty && !isStreamingThis)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Wrap(
+                spacing: 2,
+                runSpacing: 2,
+                children: [
+                  _ActionIcon(
+                    tooltip: 'نسخ',
+                    icon: Icons.copy_rounded,
+                    onTap: () {
+                      HapticFeedback.lightImpact();
+                      Clipboard.setData(ClipboardData(text: text));
+                      ScaffoldMessenger.of(context).clearSnackBars();
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: const Text('تم النسخ ✓'),
+                          behavior: SnackBarBehavior.floating,
+                          duration: const Duration(milliseconds: 1400),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                      );
+                    },
+                    color: muted,
+                  ),
+                  if (isLastAi && !isLoading)
+                    _ActionIcon(
+                      tooltip: 'إعادة التوليد',
+                      icon: Icons.refresh_rounded,
+                      onTap: () {
+                        HapticFeedback.lightImpact();
+                        onRegenerate();
+                      },
+                      color: muted,
+                    ),
+                  _ActionIcon(
+                    tooltip: 'مشاركة',
+                    icon: Icons.share_outlined,
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      Share.share(text);
+                    },
+                    color: muted,
+                  ),
+                ],
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -199,86 +263,254 @@ class MessageBubble extends StatelessWidget {
           .take(4)
           .toList();
     }
-    return msg['imageBase64'] is String ? [msg['imageBase64'] as String] : const [];
+    return msg['imageBase64'] is String
+        ? [msg['imageBase64'] as String]
+        : const [];
   }
 
-  Widget _buildAiResponse(BuildContext context, String text, ColorScheme colorScheme) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+  Widget _buildAiResponse(
+    BuildContext context,
+    String text,
+    ColorScheme colorScheme,
+    bool isDark,
+  ) {
     final accent = isDark ? const Color(0xFF38BDF8) : const Color(0xFF0284C7);
     if (text.contains('**الكلمة / Word:**')) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: text.split('\n\n').map((line) {
-          final match = RegExp(r'^\*\*(.+?):\*\*\s*(.*)$').firstMatch(line.trim());
-          if (match == null) {
-            return Padding(
-              padding: const EdgeInsets.only(top: 5),
-              child: Text(line.replaceAll('*', ''), style: TextStyle(color: colorScheme.onSurfaceVariant)),
-            );
-          }
-          final label = match.group(1)!;
-          final value = match.group(2)!;
-          final isEnglish = RegExp(r'[A-Za-z]').hasMatch(value);
-          return Padding(
-            padding: const EdgeInsets.symmetric(vertical: 3),
-            child: Directionality(
-              textDirection: _directionFor(value),
-              child: Text.rich(
-                TextSpan(
-                  children: [
-                    TextSpan(
-                      text: '$label: ',
-                      style: const TextStyle(color: Color(0xFF94A3B8), fontWeight: FontWeight.w500),
-                    ),
-                    TextSpan(
-                      text: value.replaceAll('**', ''),
-                      style: TextStyle(
-                        color: isEnglish ? accent : colorScheme.onSurface,
-                        fontWeight: label.startsWith('الكلمة') ? FontWeight.w700 : FontWeight.w400,
-                      ),
-                    ),
-                  ],
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: isDark ? const Color(0xFF151F32) : Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: colorScheme.outlineVariant.withValues(alpha: 0.45),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: text.split('\n\n').map((line) {
+            final match =
+                RegExp(r'^\*\*(.+?):\*\*\s*(.*)$').firstMatch(line.trim());
+            if (match == null) {
+              return Padding(
+                padding: const EdgeInsets.only(top: 5),
+                child: Text(
+                  line.replaceAll('*', ''),
+                  style: TextStyle(color: colorScheme.onSurfaceVariant),
                 ),
-                style: const TextStyle(fontSize: 15.0, height: 1.65),
+              );
+            }
+            final label = match.group(1)!;
+            final value = match.group(2)!;
+            final isEnglish = RegExp(r'[A-Za-z]').hasMatch(value);
+            return Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Directionality(
+                textDirection: _directionFor(value),
+                child: Text.rich(
+                  TextSpan(
+                    children: [
+                      TextSpan(
+                        text: '$label: ',
+                        style: TextStyle(
+                          color: colorScheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      TextSpan(
+                        text: value.replaceAll('**', ''),
+                        style: TextStyle(
+                          color: isEnglish ? accent : colorScheme.onSurface,
+                          fontWeight: label.startsWith('الكلمة')
+                              ? FontWeight.w700
+                              : FontWeight.w400,
+                        ),
+                      ),
+                    ],
+                  ),
+                  style: const TextStyle(fontSize: 16, height: 1.65),
+                ),
               ),
-            ),
-          );
-        }).toList(),
+            );
+          }).toList(),
+        ),
       );
     }
+
+    final codeBg = isDark ? const Color(0xFF151F32) : const Color(0xFFF1F5F9);
+    final quoteBg = isDark
+        ? const Color(0xFF151F32).withValues(alpha: 0.9)
+        : const Color(0xFFF1F5F9);
+    final borderColor = colorScheme.outlineVariant.withValues(alpha: isDark ? 0.35 : 0.65);
+
+    final styleSheet = MarkdownStyleSheet(
+      p: TextStyle(
+        fontSize: 16,
+        fontWeight: FontWeight.w400,
+        height: 1.65,
+        color: colorScheme.onSurface.withValues(alpha: isDark ? 0.93 : 0.95),
+      ),
+      strong: TextStyle(
+        fontWeight: FontWeight.w700,
+        color: colorScheme.onSurface,
+      ),
+      em: TextStyle(
+        fontStyle: FontStyle.italic,
+        color: colorScheme.onSurface.withValues(alpha: 0.9),
+      ),
+      h1: TextStyle(
+        fontSize: 21,
+        height: 1.45,
+        fontWeight: FontWeight.w700,
+        color: colorScheme.onSurface,
+      ),
+      h1Padding: const EdgeInsets.only(top: 10, bottom: 4),
+      h2: TextStyle(
+        fontSize: 18.5,
+        height: 1.5,
+        fontWeight: FontWeight.w700,
+        color: colorScheme.onSurface,
+      ),
+      h2Padding: const EdgeInsets.only(top: 8, bottom: 3),
+      h3: TextStyle(
+        fontSize: 16.5,
+        height: 1.55,
+        fontWeight: FontWeight.w600,
+        color: accent,
+      ),
+      h3Padding: const EdgeInsets.only(top: 6, bottom: 2),
+      listBullet: TextStyle(
+        fontSize: 16,
+        height: 1.65,
+        color: accent,
+        fontWeight: FontWeight.w700,
+      ),
+      listIndent: 20,
+      blockSpacing: 10,
+      blockquote: TextStyle(
+        fontSize: 14.8,
+        height: 1.68,
+        color: colorScheme.onSurfaceVariant,
+      ),
+      blockquotePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      blockquoteDecoration: BoxDecoration(
+        color: quoteBg,
+        borderRadius: BorderRadius.circular(12),
+        border: BorderDirectional(
+          start: BorderSide(color: accent, width: 3.5),
+        ),
+      ),
+      code: TextStyle(
+        fontSize: 13.5,
+        fontFamily: 'monospace',
+        color: accent,
+        backgroundColor: codeBg,
+      ),
+      codeblockPadding: const EdgeInsets.all(14),
+      codeblockDecoration: BoxDecoration(
+        color: codeBg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: borderColor),
+      ),
+      horizontalRuleDecoration: BoxDecoration(
+        border: Border(
+          top: BorderSide(color: borderColor, width: 1),
+        ),
+      ),
+      tableBorder: TableBorder.all(color: borderColor, width: 1),
+      tableHead: TextStyle(
+        fontWeight: FontWeight.w700,
+        color: colorScheme.onSurface,
+        fontSize: 14,
+      ),
+      tableBody: TextStyle(
+        color: colorScheme.onSurface,
+        fontSize: 14,
+        height: 1.5,
+      ),
+      tableCellsPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+    );
+
     final paragraphs = text.split(RegExp(r'\n{2,}'));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
-      children: paragraphs.map((paragraph) {
-        final data = paragraph.trim();
-        if (data.isEmpty) return const SizedBox.shrink();
-        return Directionality(
-          textDirection: _directionFor(data),
-          child: MarkdownBody(
-            data: data,
-            styleSheet: MarkdownStyleSheet(
-              p: TextStyle(fontSize: 15.0, fontWeight: FontWeight.w400, height: 1.65, color: colorScheme.onSurface),
-              h1: TextStyle(fontSize: 20, height: 1.6, fontWeight: FontWeight.bold, color: colorScheme.onSurface),
-              h2: TextStyle(fontSize: 18, height: 1.6, fontWeight: FontWeight.bold, color: colorScheme.onSurface),
-              h3: TextStyle(fontSize: 16, height: 1.6, fontWeight: FontWeight.bold, color: colorScheme.onSurface),
-              listBullet: TextStyle(fontSize: 15.0, height: 1.6, color: colorScheme.onSurface),
-              blockquote: TextStyle(color: colorScheme.onSurfaceVariant),
-              blockquoteDecoration: BoxDecoration(
-                color: colorScheme.surfaceContainerHigh,
-                borderRadius: BorderRadius.circular(8),
-                border: Border(right: BorderSide(color: colorScheme.tertiary, width: 3)),
+      children: [
+        for (var i = 0; i < paragraphs.length; i++)
+          if (paragraphs[i].trim().isNotEmpty)
+            Padding(
+              padding: EdgeInsets.only(bottom: i == paragraphs.length - 1 ? 0 : 10),
+              child: Directionality(
+                textDirection: _directionFor(paragraphs[i].trim()),
+                child: MarkdownBody(
+                  data: paragraphs[i].trim(),
+                  selectable: true,
+                  styleSheet: styleSheet,
+                ),
               ),
             ),
-          ),
-        );
-      }).toList(),
+      ],
     );
   }
 
   TextDirection _directionFor(String text) {
+    final trimmed = text.replaceFirst(RegExp(r'^[\s\p{P}\p{S}]+', unicode: true), '');
+    if (RegExp(r'^[\u0600-\u06FF]').hasMatch(trimmed)) return TextDirection.rtl;
     final arabicCount = RegExp(r'[\u0600-\u06FF]').allMatches(text).length;
     final latinCount = RegExp(r'[A-Za-z]').allMatches(text).length;
-    return arabicCount > latinCount ? TextDirection.rtl : TextDirection.ltr;
+    return arabicCount >= latinCount ? TextDirection.rtl : TextDirection.ltr;
+  }
+}
+
+class _ThinkingDots extends StatefulWidget {
+  final Color color;
+
+  const _ThinkingDots({required this.color});
+
+  @override
+  State<_ThinkingDots> createState() => _ThinkingDotsState();
+}
+
+class _ThinkingDotsState extends State<_ThinkingDots>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1100),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (_, __) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: List.generate(3, (index) {
+          final phase = (_controller.value - index * 0.18) % 1.0;
+          final bounce = (phase < 0.5 ? phase * 2 : (1.0 - phase) * 2).clamp(0.0, 1.0);
+          return Container(
+            margin: const EdgeInsetsDirectional.only(end: 5),
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: widget.color.withValues(alpha: 0.35 + bounce * 0.65),
+            ),
+            transform: Matrix4.translationValues(0, -3.5 * bounce, 0),
+          );
+        }),
+      ),
+    );
   }
 }
 
@@ -287,12 +519,14 @@ class _ActionIcon extends StatelessWidget {
   final IconData icon;
   final VoidCallback onTap;
   final Color color;
+  final double size;
 
   const _ActionIcon({
     required this.tooltip,
     required this.icon,
     required this.onTap,
     required this.color,
+    this.size = 18,
   });
 
   @override
@@ -300,8 +534,9 @@ class _ActionIcon extends StatelessWidget {
         tooltip: tooltip,
         visualDensity: VisualDensity.compact,
         constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-        padding: const EdgeInsets.all(5),
+        padding: const EdgeInsets.all(6),
+        splashRadius: 18,
         onPressed: onTap,
-        icon: Icon(icon, size: 18, color: color),
+        icon: Icon(icon, size: size, color: color),
       );
 }

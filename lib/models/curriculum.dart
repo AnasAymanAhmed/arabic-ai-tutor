@@ -347,10 +347,13 @@ class AppCurriculum {
     }
 
     final dictionary = <String, _DictionaryEntry>{};
+    final entriesByKey = <String, List<_DictionaryEntry>>{};
     for (final entry in entries) {
       for (final alias in entry.aliases) {
         final key = normalizeDictionaryText(alias);
-        if (key.isNotEmpty) dictionary.putIfAbsent(key, () => entry);
+        if (key.isEmpty) continue;
+        dictionary.putIfAbsent(key, () => entry);
+        entriesByKey.putIfAbsent(key, () => []).add(entry);
       }
     }
     for (final entry in entries) {
@@ -362,9 +365,64 @@ class AppCurriculum {
         primary.antonyms.addAll(entry.antonyms);
       }
     }
+
+    // Cross-link English entries that share an exact normalized Arabic sub-meaning
+    // (skipping generic stop words and pure relation stubs).
+    final entriesByArabicSense = <String, List<_DictionaryEntry>>{};
+    for (final entry in entries) {
+      if (entry.translation.trim().isEmpty) continue;
+      for (final segment in entry.translation.split(RegExp(r'\s*[-/—]\s*'))) {
+        final senseKey = normalizeDictionaryText(segment);
+        if (senseKey.length < 2 || _arabicStopWords.contains(senseKey)) continue;
+        entriesByArabicSense.putIfAbsent(senseKey, () => []).add(entry);
+      }
+    }
+    for (final group in entriesByArabicSense.values) {
+      if (group.length < 2) continue;
+      final englishTerms = <String>{
+        for (final item in group)
+          if (item.word.trim().isNotEmpty && RegExp(r'[A-Za-z]').hasMatch(item.word))
+            item.word.trim(),
+      };
+      if (englishTerms.length < 2) continue;
+      for (final item in group) {
+        for (final otherWord in englishTerms) {
+          if (normalizeDictionaryText(otherWord) != normalizeDictionaryText(item.word)) {
+            item.synonyms.add(otherWord);
+          }
+        }
+        for (final other in group) {
+          if (identical(item, other)) continue;
+          item.antonyms.addAll(other.antonyms);
+        }
+      }
+    }
+
+    // Also attach related English words from the same normalized key where entries differ.
+    for (final pair in entriesByKey.entries) {
+      final group = pair.value;
+      if (group.length < 2 || !RegExp(r'^[\u0600-\u06FF]').hasMatch(pair.key)) continue;
+      final primary = dictionary[pair.key];
+      if (primary == null) continue;
+      for (final item in group) {
+        if (item.word.trim().isEmpty) continue;
+        if (normalizeDictionaryText(item.word) != normalizeDictionaryText(primary.word)) {
+          primary.synonyms.add(item.word.trim());
+        }
+        primary.antonyms.addAll(item.antonyms);
+        primary.derivatives.addAll(item.derivatives);
+      }
+    }
+
     _dictionary = dictionary;
     _dictionaryKeys = dictionary.keys.toList(growable: false);
   }
+
+  static const Set<String> _arabicStopWords = {
+    'في', 'من', 'علي', 'على', 'الي', 'إلى', 'عن', 'مع', 'ان', 'أن', 'لا', 'ما', 'هذا',
+    'هذه', 'ذلك', 'تلك', 'هو', 'هي', 'هم', 'او', 'أو', 'ثم', 'بين', 'غير', 'قد', 'كل',
+    'بعض', 'عند', 'حتي', 'حتى', 'له', 'لها', 'بها', 'به', 'منها', 'منه', 'كان', 'يكون',
+  };
 
   static void _collectJsonDictionaryEntries(dynamic value, List<_DictionaryEntry> entries) {
     if (value is List) {
@@ -483,10 +541,98 @@ class AppCurriculum {
   static String _cleanDictionaryTerm(String term) =>
       term.replaceAll(RegExp(r'\s*\([^)]*\)'), '').replaceAll(RegExp(r'[*_`]'), '').trim();
 
+  static bool _containsNormalizedArabicToken(String text, String tokenKey) {
+    if (tokenKey.isEmpty) return false;
+    final words = text.split(RegExp(r'[^\p{L}\p{N}]+', unicode: true));
+    for (final word in words) {
+      if (word.isEmpty) continue;
+      if (normalizeDictionaryText(word) == tokenKey) return true;
+    }
+    return false;
+  }
+
+  static String _formatArabicReverseLookup(String query, String key, _DictionaryEntry? seedEntry) {
+    final matchedEntries = <_DictionaryEntry>{};
+    if (seedEntry != null) matchedEntries.add(seedEntry);
+
+    final uniqueEntries = _dictionary.values.toSet();
+    for (final entry in uniqueEntries) {
+      final aliasMatches = entry.aliases.any(
+        (alias) => normalizeDictionaryText(alias) == key,
+      );
+      final translationMatches = entry.translation.isNotEmpty &&
+          _containsNormalizedArabicToken(entry.translation, key);
+      if (aliasMatches || translationMatches) {
+        matchedEntries.add(entry);
+      }
+    }
+
+    if (matchedEntries.isEmpty) return '';
+
+    final displayWord = seedEntry != null
+        ? seedEntry.displayForKey(key)
+        : query.trim();
+    final englishMatches = <String>{};
+    final synonyms = <String>{};
+    final antonyms = <String>{};
+    final derivatives = <String>{};
+
+    for (final entry in matchedEntries) {
+      if (entry.word.trim().isNotEmpty && RegExp(r'[A-Za-z]').hasMatch(entry.word)) {
+        englishMatches.add(entry.word.trim());
+        synonyms.add(entry.word.trim());
+      }
+      synonyms.addAll(entry.synonyms.where((s) => s.trim().isNotEmpty));
+      antonyms.addAll(entry.antonyms.where((a) => a.trim().isNotEmpty));
+      derivatives.addAll(entry.derivatives.where((d) => d.trim().isNotEmpty));
+    }
+
+    // 1-hop expansion through linked English synonyms/words to pull curriculum relations.
+    for (final candidate in {...englishMatches, ...synonyms}) {
+      final related = _dictionary[normalizeDictionaryText(candidate)];
+      if (related == null) continue;
+      synonyms.addAll(related.synonyms.where((s) => s.trim().isNotEmpty));
+      antonyms.addAll(related.antonyms.where((a) => a.trim().isNotEmpty));
+      derivatives.addAll(related.derivatives.where((d) => d.trim().isNotEmpty));
+    }
+
+    // Remove self-reference matching the Arabic query word from synonyms.
+    synonyms.removeWhere((s) => normalizeDictionaryText(s) == key);
+
+    final translationList = englishMatches.isNotEmpty
+        ? englishMatches.join('، ')
+        : (seedEntry?.word ?? '');
+
+    final lines = [
+      '**الكلمة / Word:** **$displayWord**',
+      '**الترجمة / Translation:** $translationList',
+      if (synonyms.isNotEmpty) '**المرادف (Synonyms):** ${synonyms.join('، ')}',
+      if (antonyms.isNotEmpty) '**المضاد (Antonyms):** ${antonyms.join('، ')}',
+      if (derivatives.isNotEmpty) '**المشتقات (Derivatives):** ${derivatives.join('، ')}',
+    ];
+    return lines.join('\n\n');
+  }
+
   static String? dictionaryLookup(String query) {
     final key = normalizeDictionaryText(query);
     if (key.isEmpty) return null;
+    final isArabicQuery = RegExp(r'[\u0600-\u06FF]').hasMatch(query);
     final entry = _dictionary[key];
+
+    if (isArabicQuery) {
+      final reverseResult = _formatArabicReverseLookup(query, key, entry);
+      if (reverseResult.isNotEmpty) return reverseResult;
+      final suggestion = _closestDictionaryKey(key);
+      if (suggestion == null) return null;
+      final suggestedEntry = _dictionary[suggestion]!;
+      final suggestedResult = _formatArabicReverseLookup(
+        suggestedEntry.displayForKey(suggestion),
+        suggestion,
+        suggestedEntry,
+      );
+      return '$suggestedResult\n\n*اقتراح للكلمة: ${suggestedEntry.displayForKey(suggestion)}*';
+    }
+
     if (entry != null) return entry.toMarkdown(query: query);
     final suggestion = _closestDictionaryKey(key);
     if (suggestion == null) return null;
@@ -624,12 +770,20 @@ class AppCurriculum {
     final candidates = <String>[];
     for (final lesson in lessons) {
       final title = lesson['title']!.trim();
-      if (title.isNotEmpty) candidates.add('اشرح لي $title');
+      if (title.isNotEmpty) {
+        final hasLatinTitle = RegExp(r'[A-Za-z]').hasMatch(title);
+        final formattedTitle = hasLatinTitle ? '\u2066$title\u2069' : title;
+        candidates.add('اشرح لي $formattedTitle');
+      }
       final content = lesson['content']!;
       final wordPattern = RegExp(r'[\p{L}][\p{L}\p{M}-]{2,}', unicode: true);
       for (final match in wordPattern.allMatches(content)) {
         final word = match.group(0)!;
-        if (word.length < 20) candidates.add('ما معنى $word؟');
+        if (word.length < 20) {
+          final isLatin = RegExp(r'[A-Za-z]').hasMatch(word);
+          final formattedWord = isLatin ? '\u2066$word\u2069' : word;
+          candidates.add('ما معنى كلمة $formattedWord\u200F؟');
+        }
       }
     }
 
@@ -671,8 +825,8 @@ class _DictionaryEntry {
     final lines = [
       '**الكلمة / Word:** **$displayWord**',
       '**الترجمة / Translation:** $displayTranslation',
-      '**المرادف (Synonyms):** ${synonyms.isEmpty ? '—' : synonyms.join('، ')}',
-      '**المضاد (Antonyms):** ${antonyms.isEmpty ? '—' : antonyms.join('، ')}',
+      if (synonyms.isNotEmpty) '**المرادف (Synonyms):** ${synonyms.join('، ')}',
+      if (antonyms.isNotEmpty) '**المضاد (Antonyms):** ${antonyms.join('، ')}',
       if (derivatives.isNotEmpty) '**المشتقات (Derivatives):** ${derivatives.join('، ')}',
     ];
     return lines.join('\n\n');

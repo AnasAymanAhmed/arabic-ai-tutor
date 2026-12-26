@@ -1,61 +1,107 @@
 import 'dart:io';
 
-import 'package:http/http.dart' as http;
-import 'package:llamadart/llamadart.dart';
-import 'package:permission_handler/permission_handler.dart';
+import 'package:flutter_edge_ai/flutter_edge_ai.dart';
+import 'package:flutter_edge_ai_mediapipe/flutter_edge_ai_mediapipe.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class OfflineAiService {
-  static const String modelFilename = 'qwen2.5-1.5b-instruct-q4_k_m.gguf';
-  static const String modelUrl =
-      'https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf';
+  static const String modelFilename = 'Qwen2.5-1.5B-Instruct_seq128_q8_ekv1280.task';
+  static const String _modelKeyPrefix = 'qwen2.5-1.5b-instruct';
   static const String _modelPathKey = 'offline_model_path';
+  static const int _contextLength = 1280;
 
-  static final http.Client _client = http.Client();
-  static LlamaEngine? _engine;
+  static bool _isInitialized = false;
+  static InferenceModel? _model;
   static String? _loadedModelPath;
+  static String? _installedModelId;
   static bool _isGenerating = false;
 
-  static Future<File> _modelFile({bool requestPublicAccess = false}) async {
-    if (Platform.isAndroid && await _hasPublicStorageAccess(request: requestPublicAccess)) {
-      const publicDirectory = '/storage/emulated/0/Download/ArabicAITutor';
-      return File('$publicDirectory/$modelFilename');
-    }
-    final directory = await getApplicationDocumentsDirectory();
-    return File('${directory.path}/$modelFilename');
+  static Future<void> _ensureInitialized() async {
+    if (_isInitialized) return;
+    await FlutterEdgeAi.initialize(
+      inferenceEngines: [MediaPipeEngine()],
+    );
+    _isInitialized = true;
   }
 
-  static Future<bool> _hasPublicStorageAccess({bool request = false}) async {
-    if (!Platform.isAndroid) return false;
-    var status = await Permission.manageExternalStorage.status;
-    if (!status.isGranted && request) {
-      status = await Permission.manageExternalStorage.request();
+  static Future<List<Directory>> _candidateDirectories() async {
+    final directories = <Directory>[];
+    final seenPaths = <String>{};
+
+    void addDir(Directory? dir) {
+      if (dir == null) return;
+      if (seenPaths.add(dir.path)) directories.add(dir);
     }
-    if (status.isGranted) return true;
-    status = await Permission.storage.status;
-    if (!status.isGranted && request) status = await Permission.storage.request();
-    return status.isGranted;
+
+    if (Platform.isAndroid) {
+      addDir(Directory('/storage/emulated/0/Download'));
+      addDir(Directory('/storage/emulated/0/Download/ArabicAITutor'));
+      addDir(Directory('/storage/emulated/0/Downloads'));
+      try {
+        final externalDownloads = await getExternalStorageDirectories(
+          type: StorageDirectory.downloads,
+        );
+        if (externalDownloads != null) {
+          for (final dir in externalDownloads) {
+            addDir(dir);
+          }
+        }
+      } catch (_) {}
+    }
+
+    try {
+      addDir(await getDownloadsDirectory());
+    } catch (_) {}
+    try {
+      addDir(await getApplicationDocumentsDirectory());
+    } catch (_) {}
+    try {
+      addDir(await getApplicationSupportDirectory());
+    } catch (_) {}
+
+    return directories;
+  }
+
+  static Future<String?> _findModelInDirectory(Directory directory) async {
+    final exact = File('${directory.path}/$modelFilename');
+    if (await _isValidModel(exact)) return exact.path;
+
+    try {
+      if (!await directory.exists()) return null;
+      await for (final entity in directory.list(followLinks: false)) {
+        if (entity is! File) continue;
+        final name = entity.path.split(Platform.pathSeparator).last.toLowerCase();
+        if (!name.endsWith('.task')) continue;
+        final matchesQwen = name.contains(_modelKeyPrefix) ||
+            (name.contains('qwen2.5') && name.contains('1.5b'));
+        if (matchesQwen && await _isValidModel(entity)) {
+          return entity.path;
+        }
+      }
+    } on FileSystemException {
+      // Scoped storage may block directory listing; exact file check above still runs.
+    }
+    return null;
   }
 
   static Future<String?> downloadedModelPath() async {
     final prefs = await SharedPreferences.getInstance();
     final linkedPath = prefs.getString(_modelPathKey);
-    if (linkedPath != null && await _isValidModel(File(linkedPath))) return linkedPath;
-    final candidates = <File>[];
-    if (Platform.isAndroid) {
-      candidates.add(File('/storage/emulated/0/Download/ArabicAITutor/$modelFilename'));
-      candidates.add(File('/storage/emulated/0/Download/$modelFilename'));
+    if (linkedPath != null) {
+      if (await _isValidModel(File(linkedPath))) {
+        return linkedPath;
+      }
+      // Clear stale or legacy non-.task paths automatically.
+      await prefs.remove(_modelPathKey);
     }
-    final documents = await getApplicationDocumentsDirectory();
-    candidates.add(File('${documents.path}/$modelFilename'));
-    // Support models downloaded by earlier app versions.
-    final support = await getApplicationSupportDirectory();
-    candidates.add(File('${support.path}/$modelFilename'));
-    for (final file in candidates) {
-      if (await _isValidModel(file)) {
-        await prefs.setString(_modelPathKey, file.path);
-        return file.path;
+
+    final directories = await _candidateDirectories();
+    for (final directory in directories) {
+      final found = await _findModelInDirectory(directory);
+      if (found != null) {
+        await prefs.setString(_modelPathKey, found);
+        return found;
       }
     }
     return null;
@@ -68,7 +114,10 @@ class OfflineAiService {
   static Future<void> linkModelFile(String path) async {
     final file = File(path);
     if (!await _isValidModel(file)) {
-      throw FileSystemException('الملف المحدد ليس نموذج GGUF صالحًا.', path);
+      throw FileSystemException('الملف المحدد ليس نموذج .task صالحًا.', path);
+    }
+    if (_loadedModelPath != file.path) {
+      await _releaseLoadedModel();
     }
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_modelPathKey, file.path);
@@ -80,87 +129,54 @@ class OfflineAiService {
   }
 
   static Future<bool> _isValidModel(File file) async {
-    if (!await file.exists() || await file.length() < 4) return false;
-    final header = await file.openRead(0, 4).fold<List<int>>(
-      <int>[],
-      (bytes, chunk) => bytes..addAll(chunk),
-    );
-    return String.fromCharCodes(header) == 'GGUF';
+    if (!file.path.toLowerCase().endsWith('.task')) return false;
+    try {
+      return await file.exists() && await file.length() > 0;
+    } on FileSystemException {
+      return false;
+    }
   }
 
-  static Future<void> downloadModel(
-    void Function(double progress, int receivedBytes, int? totalBytes) onProgress, {
-    String? directoryPath,
-  }) async {
-    final file = directoryPath == null
-        ? await _modelFile(requestPublicAccess: true)
-        : File('$directoryPath/$modelFilename');
-    await file.parent.create(recursive: true);
-    final partialFile = File('${file.path}.part');
-    if (await partialFile.exists()) await partialFile.delete();
-
-    final uri = Uri.parse(modelUrl);
-    final response = await _client.send(http.Request('GET', uri));
-    if (response.statusCode != HttpStatus.ok) {
-      await response.stream.drain<void>();
-      throw HttpException('تنزيل النموذج فشل برمز HTTP ${response.statusCode}.', uri: uri);
+  static Future<void> _releaseLoadedModel() async {
+    final model = _model;
+    _model = null;
+    _loadedModelPath = null;
+    if (model != null && !model.isClosed) {
+      try {
+        await model.close();
+      } catch (_) {}
     }
+  }
 
-    final sink = partialFile.openWrite();
-    var receivedBytes = 0;
+  static Future<bool> _isInsideAppPrivateDir(String path) async {
+    final normalized = File(path).absolute.path;
     try {
-      await for (final chunk in response.stream) {
-        sink.add(chunk);
-        receivedBytes += chunk.length;
-        final totalBytes = response.contentLength;
-        if (totalBytes != null && totalBytes > 0) {
-          onProgress((receivedBytes / totalBytes).clamp(0.0, 0.99).toDouble(), receivedBytes, totalBytes);
-        } else {
-          onProgress(0, receivedBytes, null);
-        }
-      }
-      await sink.flush();
-    } catch (_) {
-      await sink.close();
-      if (await partialFile.exists()) await partialFile.delete();
-      rethrow;
-    }
-    await sink.close();
-
+      final docs = await getApplicationDocumentsDirectory();
+      if (normalized.startsWith(docs.absolute.path)) return true;
+    } catch (_) {}
     try {
-      if (receivedBytes == 0 ||
-          (response.contentLength != null && receivedBytes != response.contentLength)) {
-        throw FileSystemException('تنزيل النموذج غير مكتمل.');
-      }
-      final modelHeader = await partialFile.openRead(0, 4).fold<List<int>>(
-        <int>[],
-        (bytes, chunk) => bytes..addAll(chunk),
-      );
-      if (String.fromCharCodes(modelHeader) != 'GGUF') {
-        throw FileSystemException('الملف الذي تم تنزيله ليس نموذج GGUF صالحًا.');
-      }
-      if (await file.exists()) await file.delete();
-      await partialFile.rename(file.path);
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_modelPathKey, file.path);
-      onProgress(1, receivedBytes, response.contentLength);
-    } catch (_) {
-      if (await partialFile.exists()) await partialFile.delete();
-      rethrow;
-    }
+      final support = await getApplicationSupportDirectory();
+      if (normalized.startsWith(support.absolute.path)) return true;
+    } catch (_) {}
+    return false;
   }
 
   static Future<void> deleteModel() async {
-    if (_isGenerating) throw StateError('لا يمكن حذف النموذج أثناء تشغيله.');
-    await _engine?.dispose();
-    _engine = null;
-    _loadedModelPath = null;
+    if (_isGenerating) throw StateError('لا يمكن إلغاء ربط النموذج أثناء تشغيله.');
+    await _releaseLoadedModel();
+    final installedId = _installedModelId;
+    _installedModelId = null;
+    if (installedId != null && _isInitialized) {
+      try {
+        await FlutterEdgeAi.uninstallModel(installedId);
+      } catch (_) {}
+    }
     final prefs = await SharedPreferences.getInstance();
     final activePath = prefs.getString(_modelPathKey);
-    final modelFile = activePath == null ? await _modelFile() : File(activePath);
-    if (await modelFile.exists()) await modelFile.delete();
-    final partialFile = File('${modelFile.path}.part');
-    if (await partialFile.exists()) await partialFile.delete();
+    if (activePath != null && await _isInsideAppPrivateDir(activePath)) {
+      final file = File(activePath);
+      if (await file.exists()) await file.delete();
+    }
     await prefs.remove(_modelPathKey);
   }
 
@@ -172,35 +188,64 @@ class OfflineAiService {
   }) async* {
     if (_isGenerating) throw StateError('النموذج يعمل بالفعل.');
     _isGenerating = true;
+    InferenceModelSession? session;
     try {
-      if (_engine == null || _loadedModelPath != modelPath) {
-        await _engine?.dispose();
-        _engine = await LlamaEngine.load(LlamaModel(ModelSource.path(modelPath)));
+      await _ensureInitialized();
+      if (_model == null || _loadedModelPath != modelPath || _model!.isClosed) {
+        await _releaseLoadedModel();
+        final installation = await FlutterEdgeAi.installModel(
+          modelType: ModelType.qwen,
+          fileType: ModelFileType.task,
+        ).fromFile(modelPath).install();
+        _installedModelId = installation.installationId;
+        _model = await FlutterEdgeAi.getActiveModel(
+          maxTokens: _contextLength,
+        );
         _loadedModelPath = modelPath;
       }
 
-      final messages = <LlamaChatMessage>[
-        LlamaChatMessage.fromText(role: LlamaChatRole.system, text: systemPrompt),
-        for (final message in history.take(history.isEmpty ? 0 : history.length - 1))
-          LlamaChatMessage.fromText(
-            role: message['role'] == 'user' ? LlamaChatRole.user : LlamaChatRole.assistant,
-            text: message['text'] as String,
+      session = await _model!.openSession(
+        systemInstruction: systemPrompt,
+        temperature: 0.7,
+      );
+
+      final priorMessages = history.isEmpty
+          ? const <dynamic>[]
+          : history.sublist(0, history.length - 1);
+      final recentMessages = priorMessages.length > 4
+          ? priorMessages.sublist(priorMessages.length - 4)
+          : priorMessages;
+
+      for (final message in recentMessages) {
+        if (message is! Map) continue;
+        final text = (message['text'] as String? ?? '').trim();
+        if (text.isEmpty) continue;
+        await session.addQueryChunk(
+          Message.text(
+            text: text,
+            isUser: message['role'] == 'user',
           ),
-        LlamaChatMessage.fromText(role: LlamaChatRole.user, text: userText),
-      ];
+        );
+      }
+
+      await session.addQueryChunk(Message.text(text: userText, isUser: true));
 
       var fullResponse = '';
-      await for (final chunk in _engine!.create(
-        messages,
-        params: const GenerationParams(maxTokens: 512, temp: 0.7),
-        enableThinking: false,
-      )) {
-        if (chunk.text.isNotEmpty) {
-          fullResponse += chunk.text;
+      await for (final chunk in session.getResponseAsync()) {
+        if (chunk.isNotEmpty) {
+          fullResponse += chunk;
           yield fullResponse;
         }
       }
     } finally {
+      if (session != null && !session.isClosed) {
+        try {
+          await session.stopGeneration();
+        } catch (_) {}
+        try {
+          await session.close();
+        } catch (_) {}
+      }
       _isGenerating = false;
     }
   }

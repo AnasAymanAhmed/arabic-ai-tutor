@@ -5,7 +5,6 @@
 -keep class io.flutter.embedding.** { *; }
 -keep class io.flutter.plugin.** { *; }
 -keep class com.yalantis.ucrop.** { *; }
--keep class com.litongjava.llamadart.** { *; }
 -dontwarn org.tensorflow.**
 # Flutter embedding references Play Core deferred components optionally; unused in this app.
 -dontwarn com.google.android.play.core.splitcompat.SplitCompatApplication

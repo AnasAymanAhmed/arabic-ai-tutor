@@ -32,10 +32,6 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
   late bool isDark;
   final List<bool> _showGeminiKeys = [false, false, false];
   bool _isModelDownloaded = false;
-  bool _isDownloadingModel = false;
-  double _downloadProgress = 0;
-  int _downloadedBytes = 0;
-  int? _totalBytes;
   String? _modelPath;
   int? _modelSize;
   String? _modelError;
@@ -170,52 +166,6 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
     }
   }
 
-  Future<void> _chooseDownloadDirectory() async {
-    try {
-      final directory = await FilePicker.platform.getDirectoryPath();
-      if (directory != null) await _downloadModel(directory);
-    } catch (error) {
-      if (mounted) setState(() => _modelError = 'تعذر اختيار مجلد التنزيل: $error');
-    }
-  }
-
-  Future<void> _downloadModel(String? directoryPath) async {
-    setState(() {
-      _isDownloadingModel = true;
-      _downloadProgress = 0;
-      _downloadedBytes = 0;
-      _totalBytes = null;
-      _modelError = null;
-    });
-    try {
-      await OfflineAiService.downloadModel(
-        (progress, downloaded, total) {
-          if (mounted) {
-            setState(() {
-              _downloadProgress = progress;
-              _downloadedBytes = downloaded;
-              _totalBytes = total;
-            });
-          }
-        },
-        directoryPath: directoryPath,
-      );
-      final path = await OfflineAiService.downloadedModelPath();
-      final size = path == null ? null : await OfflineAiService.modelFileSize(path);
-      if (mounted) {
-        setState(() {
-          _modelPath = path;
-          _modelSize = size;
-          _isModelDownloaded = path != null;
-        });
-      }
-    } catch (error) {
-      if (mounted) setState(() => _modelError = 'فشل تنزيل النموذج: $error');
-    } finally {
-      if (mounted) setState(() => _isDownloadingModel = false);
-    }
-  }
-
   Future<void> _relinkModel() async {
     try {
       final result = await FilePicker.platform.pickFiles(type: FileType.any, allowMultiple: false);
@@ -224,8 +174,8 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
         throw FileSystemException('تعذر الوصول إلى الملف المحدد.');
       }
       final path = result.files.first.path!;
-      if (!path.toLowerCase().endsWith('.gguf')) {
-        throw const FormatException('اختر ملفًا بامتداد .gguf.');
+      if (!path.toLowerCase().endsWith('.task')) {
+        throw const FormatException('اختر ملفًا بامتداد .task.');
       }
       await OfflineAiService.linkModelFile(path);
       final size = await OfflineAiService.modelFileSize(path);
@@ -250,12 +200,11 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
           _isModelDownloaded = false;
           _modelPath = null;
           _modelSize = null;
-          _downloadProgress = 0;
           _modelError = null;
         });
       }
     } catch (error) {
-      if (mounted) setState(() => _modelError = 'تعذر حذف النموذج: $error');
+      if (mounted) setState(() => _modelError = 'تعذر إلغاء ربط النموذج: $error');
     }
   }
 
@@ -391,7 +340,7 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
                         const SizedBox(width: 10),
                         Expanded(
                           child: Text(
-                            'نموذج ذكاء اصطناعي بدون إنترنت (~1 GB)',
+                            'نموذج ذكاء اصطناعي بدون إنترنت (.task)',
                             style: Theme.of(context).textTheme.titleMedium,
                           ),
                         ),
@@ -399,13 +348,9 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      _isDownloadingModel
-                          ? 'جارٍ التنزيل: ${(100 * _downloadProgress).round()}% '
-                              '(${_formatBytes(_downloadedBytes)}'
-                              '${_totalBytes == null ? '' : ' / ${_formatBytes(_totalBytes!)}'})'
-                          : _isModelDownloaded
-                              ? '🟢 النموذج متصل وجاهز للعمل بدون نت'
-                              : 'اختر مجلدًا لحفظ النموذج، أو أعد ربط ملف موجود على الهاتف.',
+                      _isModelDownloaded
+                          ? '🟢 النموذج متصل وجاهز للعمل بدون نت'
+                          : 'ضع ملف Qwen2.5-1.5B-Instruct (.task) في مجلد التنزيلات وسيُكتشف تلقائيًا، أو حدده يدويًا.',
                       style: TextStyle(color: colorScheme.onSurfaceVariant),
                     ),
                     if (_modelPath != null) ...[
@@ -422,38 +367,23 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
                             ),
                           ),
                           IconButton(
-                            tooltip: 'حذف النموذج',
+                            tooltip: 'إلغاء ربط النموذج',
                             visualDensity: VisualDensity.compact,
-                            onPressed: _isDownloadingModel ? null : _deleteModel,
+                            onPressed: _deleteModel,
                             icon: const Icon(Icons.delete_outline, size: 19),
                           ),
                         ],
                       ),
-                    ],
-                    if (_isDownloadingModel) ...[
-                      const SizedBox(height: 12),
-                      LinearProgressIndicator(value: _totalBytes == null ? null : _downloadProgress),
                     ],
                     if (_modelError != null) ...[
                       const SizedBox(height: 8),
                       Text(_modelError!, style: TextStyle(color: colorScheme.error)),
                     ],
                     const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        FilledButton.icon(
-                          onPressed: _isDownloadingModel ? null : _chooseDownloadDirectory,
-                          icon: const Icon(Icons.folder_open),
-                          label: const Text('اختيار مجلد التحميل وتنزيل النموذج'),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: _isDownloadingModel ? null : _relinkModel,
-                          icon: const Icon(Icons.attach_file),
-                          label: const Text('تحديد ملف النموذج الموجود على الهاتف'),
-                        ),
-                      ],
+                    OutlinedButton.icon(
+                      onPressed: _relinkModel,
+                      icon: const Icon(Icons.attach_file),
+                      label: const Text('تحديد ملف النموذج الموجود على الهاتف'),
                     ),
                   ],
                 ),

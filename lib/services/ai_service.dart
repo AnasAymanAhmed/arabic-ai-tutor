@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'package:google_generative_ai/google_generative_ai.dart';
-import 'package:http/http.dart' as http;
 import '../models/chat_attachment.dart';
 import '../models/curriculum.dart';
 import '../storage/app_storage.dart';
@@ -12,23 +11,24 @@ class AiService {
     required String geminiGeneralKey,
     required String geminiCurriculumKey1,
     required String geminiCurriculumKey2,
-    required String groqKey,
     required String customInstruction,
     required List<dynamic> history,
     required String userText,
     List<ChatAttachment> attachments = const [],
   }) async* {
-    final curriculumKey = geminiCurriculumKey1.trim().isNotEmpty
-        ? geminiCurriculumKey1
-        : geminiCurriculumKey2.trim().isNotEmpty
-            ? geminiCurriculumKey2
-            : geminiGeneralKey;
-    final effectiveGeneralKey = AppStorage.resolveGeminiKey(geminiGeneralKey);
-    final effectiveCurriculumKey = AppStorage.resolveGeminiKey(curriculumKey);
-    final effectiveGroqKey = AppStorage.resolveGroqKey(groqKey);
     final extra = customInstruction.isNotEmpty ? '\nتعليمات إضافية: $customInstruction' : '';
     final curriculumPrompt = '${AppCurriculum.basePrompt}$extra\nالمنهج:\n${AppCurriculum.arabicData}';
     final generalPrompt = 'أنت مدرس خبير لجميع مواد الصف الأول الثانوي. ادخل في الإجابة مباشرة بدون مقدمات أو خواتيم.$extra';
+    final curriculumKeys = _orderedUniqueKeys([
+      geminiCurriculumKey1,
+      geminiCurriculumKey2,
+      geminiGeneralKey,
+    ]);
+    final generalKeys = _orderedUniqueKeys([
+      geminiGeneralKey,
+      geminiCurriculumKey1,
+      geminiCurriculumKey2,
+    ]);
 
     if (modelType == 'debate-mode') {
       final dictionaryResult = AppCurriculum.dictionaryLookup(userText);
@@ -39,7 +39,7 @@ class AiService {
       }
       final modelPath = await OfflineAiService.downloadedModelPath();
       if (modelPath != null) {
-        final context = AppCurriculum.relevantContent(userText);
+        final context = AppCurriculum.relevantContent(userText, maxCharacters: 1600);
         final offlinePrompt = '${AppCurriculum.debatePrompt}$extra\n'
             'استخدم هذا المحتوى المحفوظ فقط:\n$context';
         yield* OfflineAiService.generate(
@@ -58,8 +58,9 @@ class AiService {
     if (modelType == 'offline-model') {
       final modelPath = await OfflineAiService.downloadedModelPath();
       if (modelPath != null) {
+        final context = AppCurriculum.relevantContent(userText, maxCharacters: 1800);
         final offlinePrompt =
-            '${AppCurriculum.basePrompt}$extra\nالمنهج:\n${AppCurriculum.arabicData}';
+            '${AppCurriculum.basePrompt}$extra\nالمنهج ذو الصلة:\n$context';
         yield* OfflineAiService.generate(
           modelPath: modelPath,
           systemPrompt: offlinePrompt,
@@ -80,25 +81,14 @@ class AiService {
           .toSet()
           .join('\n');
       yield matches.isNotEmpty
-          ? '📴 **نتيجة البحث المحلي:**\n$matches\n\nلإجابات ذكية دون إنترنت، نزّل نموذج 1 GB من الإعدادات.'
-          : '📴 لم أجد كلمة مطابقة في المنهج المحفوظ. نزّل نموذج 1 GB من الإعدادات لإجابات ذكية دون إنترنت.';
+          ? '📴 **نتيجة البحث المحلي:**\n$matches\n\nلإجابات ذكية دون إنترنت، اربط نموذج Qwen2.5-1.5B-Instruct (.task) من الإعدادات.'
+          : '📴 لم أجد كلمة مطابقة في المنهج المحفوظ. اربط نموذج Qwen2.5-1.5B-Instruct (.task) من الإعدادات لإجابات ذكية دون إنترنت.';
       return;
     }
 
-    if (modelType == 'gemini-curriculum') {
-      yield* _streamGemini(
-        effectiveCurriculumKey,
-        curriculumPrompt,
-        history,
-        userText,
-        attachments: attachments,
-      );
-      return;
-    }
-
-    if (modelType == 'curriculum-mode') {
-      yield* _streamGemini(
-        effectiveCurriculumKey,
+    if (modelType == 'gemini-curriculum' || modelType == 'curriculum-mode') {
+      yield* _streamGeminiWithFailover(
+        curriculumKeys,
         curriculumPrompt,
         history,
         userText,
@@ -108,8 +98,8 @@ class AiService {
     }
 
     if (modelType == 'general-mode') {
-      yield* _streamGemini(
-        effectiveGeneralKey,
+      yield* _streamGeminiWithFailover(
+        generalKeys,
         generalPrompt,
         history,
         userText,
@@ -117,24 +107,54 @@ class AiService {
       );
       return;
     }
+  }
 
-    if (modelType == 'groq-curriculum') {
-      yield* _streamGroq(effectiveGroqKey, curriculumPrompt, history, userText);
-      return;
+  static List<String> _orderedUniqueKeys(List<String> rawKeys) {
+    final seen = <String>{};
+    final result = <String>[];
+    for (final raw in rawKeys) {
+      final resolved = AppStorage.resolveGeminiKey(raw).trim();
+      if (resolved.isNotEmpty && seen.add(resolved)) {
+        result.add(resolved);
+      }
     }
+    return result;
+  }
 
-    if (modelType == 'general-dual') {
-      String groqAnswer = '';
-      await for (final chunk in _streamGroq(effectiveGroqKey, generalPrompt, history, userText)) {
-        groqAnswer = chunk;
-        yield '🚀 **إجابة Groq:**\n$groqAnswer';
+  static Stream<String> _streamGeminiWithFailover(
+    List<String> keys,
+    String sys,
+    List<dynamic> history,
+    String text, {
+    List<ChatAttachment> attachments = const [],
+  }) async* {
+    if (keys.isEmpty) {
+      throw StateError('لا يوجد مفتاح Gemini API صالح. أضف مفتاحًا في الإعدادات.');
+    }
+    Object? lastError;
+    StackTrace? lastStack;
+    for (final key in keys) {
+      var yieldedAny = false;
+      try {
+        await for (final partial in _streamGemini(
+          key,
+          sys,
+          history,
+          text,
+          attachments: attachments,
+        )) {
+          yieldedAny = true;
+          yield partial;
+        }
+        return;
+      } catch (error, stackTrace) {
+        lastError = error;
+        lastStack = stackTrace;
+        if (yieldedAny) rethrow;
       }
-      yield '🚀 **إجابة Groq:**\n$groqAnswer\n\n---\n⏳ *جاري المراجعة بواسطة Gemini...*';
-
-      final reviewPrompt = 'راجع إجابة المساعد التالي على سؤال الطالب. إذا كانت صحيحة وكاملة اكتب فقط: "✅ مراجعة Gemini: الإجابة دقيقة وكاملة." أما إذا كان بها خطأ أو نقص فاكتب التصحيح أو الإضافة باختصار مباشر.\n\nسؤال الطالب: $userText\n\nإجابة المساعد:\n$groqAnswer';
-      await for (final revChunk in _streamGemini(effectiveGeneralKey, generalPrompt, [], reviewPrompt)) {
-        yield '🚀 **إجابة Groq:**\n$groqAnswer\n\n---\n✨ **مراجعة Gemini:**\n$revChunk';
-      }
+    }
+    if (lastError != null && lastStack != null) {
+      Error.throwWithStackTrace(lastError, lastStack);
     }
   }
 
@@ -199,51 +219,5 @@ class AiService {
       );
     }
     return parts;
-  }
-
-  static Stream<String> _streamGroq(String key, String sys, List<dynamic> history, String text) async* {
-    final msgs = <Map<String, String>>[
-      {'role': 'system', 'content': sys},
-      for (final m in history) {'role': m['role'] == 'user' ? 'user' : 'assistant', 'content': m['text']},
-      {'role': 'user', 'content': text},
-    ];
-    final uri = Uri.https(['api', 'groq', 'com'].join('.'), '/openai/v1/chat/completions');
-    final req = http.Request('POST', uri)
-      ..headers.addAll({'Authorization': 'Bearer $key', 'Content-Type': 'application/json'})
-      ..body = jsonEncode({'model': 'openai/gpt-oss-120b', 'messages': msgs, 'stream': true});
-
-    final res = await req.send();
-    if (res.statusCode != 200) {
-      final body = await res.stream.bytesToString();
-      var errorMessage = '';
-      try {
-        final decoded = jsonDecode(body);
-        if (decoded is Map<String, dynamic>) {
-          final error = decoded['error'];
-          if (error is Map<String, dynamic>) {
-            final message = error['message'];
-            if (message is String) errorMessage = message.trim();
-          }
-        }
-      } on FormatException {
-        // Keep the response body available when Groq does not return JSON.
-      }
-      if (errorMessage.isEmpty) {
-        errorMessage = body.trim().isNotEmpty ? body.trim() : 'لم تُرفق تفاصيل';
-      }
-      throw FormatException('خطأ من Groq (${res.statusCode}): $errorMessage');
-    }
-    String full = '';
-    await for (final line in res.stream.transform(utf8.decoder).transform(const LineSplitter())) {
-      if (line.startsWith('data: ') && line != 'data: [DONE]') {
-        try {
-          final delta = jsonDecode(line.substring(6))['choices'][0]['delta']['content'];
-          if (delta != null) {
-            full += delta;
-            yield full;
-          }
-        } catch (_) {}
-      }
-    }
   }
 }

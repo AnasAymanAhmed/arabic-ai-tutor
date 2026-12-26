@@ -188,4 +188,69 @@ void main() {
     expect(AppCurriculum.dictionaryLookup('legacy'), contains('تراث'));
     expect(AppCurriculum.dictionarySuggestions('he'), contains('heritage'));
   });
+
+  test('collects matching English words, synonyms, and antonyms on Arabic reverse lookup', () {
+    final content = CurriculumContent.fromJson(
+      jsonEncode({
+        'schema_version': 1,
+        'grade': 'الصف الأول الثانوي',
+        'system_instructions': {'tutor': 'تعليمات المدرس', 'debate': 'تعليمات الحوار'},
+        'lessons': [
+          {'subject': 'اللغة العربية', 'title': 'درس', 'content': 'محتوى.'},
+        ],
+        'books': {
+          'english': '''
+# Vocabulary
+| English | Arabic |
+| --- | --- |
+| stay with ... forever | يبقى مع ... إلى الأبد |
+| eternal (adj) | أبدي - إلى الأبد |
+| heritage (n) | تُراث |
+| legacy (n) | إرث - تراث |
+## Synonyms
+| Word | Synonym |
+| eternal | lasting |
+## Antonyms
+| Word | Antonym |
+| eternal | temporary |
+''',
+        },
+      }),
+    );
+
+    AppCurriculum.activate(content);
+
+    final foreverResult = AppCurriculum.dictionaryLookup('الأبد')!;
+    expect(foreverResult, contains('stay with ... forever'));
+    expect(foreverResult, contains('eternal'));
+    expect(foreverResult, contains('lasting'));
+    expect(foreverResult, contains('temporary'));
+    expect(foreverResult, contains('**المرادف (Synonyms):**'));
+    expect(foreverResult, contains('**المضاد (Antonyms):**'));
+    expect(foreverResult, isNot(contains('—')));
+
+    final heritageResult = AppCurriculum.dictionaryLookup('تراث')!;
+    expect(heritageResult, contains('heritage'));
+    expect(heritageResult, contains('legacy'));
+    expect(heritageResult, contains('**المرادف (Synonyms):**'));
+  });
+
+  test('formats Latin words in Arabic starter questions with BiDi isolation and RTL question mark', () {
+    final content = CurriculumContent.fromJson(
+      jsonEncode({
+        'schema_version': 1,
+        'grade': 'الصف الأول الثانوي',
+        'system_instructions': {'tutor': 'تعليمات المدرس', 'debate': 'تعليمات الحوار'},
+        'lessons': [
+          {'subject': 'اللغة الإنجليزية', 'title': 'Unit 1', 'content': 'higher'},
+        ],
+      }),
+    );
+
+    AppCurriculum.activate(content);
+    final questions = AppCurriculum.randomStarterQuestions();
+
+    expect(questions, contains('اشرح لي \u2066Unit 1\u2069'));
+    expect(questions, contains('ما معنى كلمة \u2066higher\u2069\u200F؟'));
+  });
 }

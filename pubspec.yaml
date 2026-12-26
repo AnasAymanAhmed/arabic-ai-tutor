@@ -14,7 +14,8 @@ dependencies:
   shared_preferences: ^2.5.3
   http: ^1.4.0
   path_provider: ^2.1.7
-  llamadart: ^0.37.0
+  flutter_edge_ai: ^2.9.4
+  flutter_edge_ai_mediapipe: ^1.4.0
   flutter_markdown: ^0.7.7
   share_plus: ^10.1.4
   path: ^1.9.1
@@ -43,3 +44,14 @@ flutter:
     - books/English.md
     - books/science.md
     - assets/fonts/
+  fonts:
+    - family: Cairo
+      fonts:
+        - asset: assets/fonts/Cairo-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Cairo-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Cairo-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/Cairo-Bold.ttf
+          weight: 700

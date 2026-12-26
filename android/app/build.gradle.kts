@@ -8,8 +8,6 @@ android {
     namespace = "com.anas.tutor.arabic_ai_tutor"
     compileSdk = 37
     ndkVersion = flutter.ndkVersion
-    // llama.cpp finds its backend modules by scanning the extracted native library directory.
-    packaging.jniLibs.useLegacyPackaging = true
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21

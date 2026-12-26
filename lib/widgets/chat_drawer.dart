@@ -8,7 +8,6 @@ class ChatDrawer extends StatelessWidget {
   final Function(int) onPin;
   final Function(int) onRename;
   final Function(int) onDelete;
-  final VoidCallback onOpenSettings;
 
   const ChatDrawer({
     super.key,
@@ -19,7 +18,6 @@ class ChatDrawer extends StatelessWidget {
     required this.onPin,
     required this.onRename,
     required this.onDelete,
-    required this.onOpenSettings,
   });
 
   @override
@@ -74,15 +72,6 @@ class ChatDrawer extends StatelessWidget {
                   );
                 },
               ),
-            ),
-            const Divider(height: 1),
-            ListTile(
-              leading: Icon(Icons.settings, color: colorScheme.primary),
-              title: const Text('الإعدادات والخصوصية'),
-              onTap: () {
-                Navigator.pop(context);
-                onOpenSettings();
-              },
             ),
           ],
         ),

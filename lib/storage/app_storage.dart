@@ -10,7 +10,6 @@ import '../models/curriculum.dart';
 
 class AppStorage {
   static const String geminiKeyDefault = String.fromEnvironment('GEMINI_API_KEY');
-  static const String groqKeyDefault = String.fromEnvironment('GROQ_API_KEY');
   static const String _curriculumCacheKey = 'curriculum_json';
   static const String _curriculumUpdatedKey = 'curriculum_updated_at';
   static const String _curriculumFilesKey = 'curriculum_synced_files';
@@ -163,7 +162,6 @@ class AppStorage {
   }
 
   static String resolveGeminiKey(Object? storedKey) => _resolveApiKey(storedKey, geminiKeyDefault);
-  static String resolveGroqKey(Object? storedKey) => _resolveApiKey(storedKey, groqKeyDefault);
 
   static Future<DateTime?> loadCachedCurriculum() async {
     await _ensureLegacyMigration();
@@ -173,16 +171,22 @@ class AppStorage {
       if (content == null) {
         await _loadBundledCurriculum(db);
       } else {
-        final dictionaryRows = await db.query(
-          'dictionary_index',
-          columns: ['normalized_key', 'payload'],
-        );
+        final indexVersion = await _getMetadata(db, 'dictionary_index_version');
+        final dictionaryRows = indexVersion == '2'
+            ? await db.query(
+                'dictionary_index',
+                columns: ['normalized_key', 'payload'],
+              )
+            : <Map<String, Object?>>[];
         AppCurriculum.activate(content, dictionaryIndex: [
           for (final row in dictionaryRows)
             {'key': row['normalized_key'], 'payload': row['payload']},
         ]);
         if (dictionaryRows.isEmpty) {
-          await db.transaction((transaction) => _storeDictionaryIndex(transaction));
+          await db.transaction((transaction) async {
+            await _storeDictionaryIndex(transaction);
+            await _setMetadata(transaction, 'dictionary_index_version', '2');
+          });
         }
       }
     } on FormatException catch (error) {
@@ -216,7 +220,10 @@ class AppStorage {
       await _storeCurriculum(transaction, decoded);
     });
     AppCurriculum.activate(content);
-    await db.transaction((transaction) => _storeDictionaryIndex(transaction));
+    await db.transaction((transaction) async {
+      await _storeDictionaryIndex(transaction);
+      await _setMetadata(transaction, 'dictionary_index_version', '2');
+    });
   }
 
   static Future<DateTime?> curriculumLastUpdated() async {
@@ -259,7 +266,10 @@ class AppStorage {
         await _setMetadata(transaction, _curriculumUpdatedKey, updatedAt.toIso8601String());
       });
       AppCurriculum.activate(content);
-      await db.transaction((transaction) => _storeDictionaryIndex(transaction));
+      await db.transaction((transaction) async {
+        await _storeDictionaryIndex(transaction);
+        await _setMetadata(transaction, 'dictionary_index_version', '2');
+      });
       return CurriculumSyncResult(updatedAt: updatedAt, files: files);
     } on _CurriculumSyncException catch (error) {
       return CurriculumSyncResult(error: error.message);
@@ -568,7 +578,6 @@ class AppStorage {
       ),
       'geminiCurriculumKey1': prefs.getString('geminiCurriculumKey1') ?? '',
       'geminiCurriculumKey2': prefs.getString('geminiCurriculumKey2') ?? '',
-      'groqKey': resolveGroqKey(prefs.getString('groqKey')),
       'customInstruction': prefs.getString('customInstruction') ?? '',
       'isDark': prefs.getBool('isDark') ?? true,
       'usageCount': count,
@@ -582,7 +591,6 @@ class AppStorage {
     await prefs.setString('geminiGeneralKey', settings['geminiGeneralKey'] ?? '');
     await prefs.setString('geminiCurriculumKey1', settings['geminiCurriculumKey1'] ?? '');
     await prefs.setString('geminiCurriculumKey2', settings['geminiCurriculumKey2'] ?? '');
-    await prefs.setString('groqKey', settings['groqKey'] ?? '');
     await prefs.setString('customInstruction', settings['customInstruction'] ?? '');
     await prefs.setBool('isDark', settings['isDark'] ?? true);
     await prefs.setInt('usageCount', settings['usageCount'] ?? 0);

@@ -63,52 +63,60 @@ class _ArabicTutorAppState extends State<ArabicTutorApp> {
   @override
   Widget build(BuildContext context) {
     final brightness = isDark ? Brightness.dark : Brightness.light;
+    final bgColor = isDark ? const Color(0xFF0B0F19) : const Color(0xFFF8FAFC);
+    final surfaceColor = isDark ? const Color(0xFF151F32) : Colors.white;
     final colorScheme = ColorScheme.fromSeed(
       seedColor: const Color(0xFF38BDF8),
       brightness: brightness,
-      surface: isDark ? const Color(0xFF1E293B) : Colors.white,
+      surface: surfaceColor,
     );
-    final textTheme = GoogleFonts.cairoTextTheme(
-      ThemeData(brightness: brightness, colorScheme: colorScheme).textTheme,
-    );
+    final baseTextTheme =
+        ThemeData(brightness: brightness, colorScheme: colorScheme).textTheme.apply(
+              fontFamily: 'Cairo',
+            );
+    final textTheme = GoogleFonts.cairoTextTheme(baseTextTheme);
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         brightness: brightness,
         useMaterial3: true,
+        fontFamily: 'Cairo',
         colorScheme: colorScheme,
         textTheme: textTheme,
         primaryTextTheme: GoogleFonts.cairoTextTheme(
-          ThemeData(brightness: brightness, colorScheme: colorScheme).primaryTextTheme,
+          ThemeData(brightness: brightness, colorScheme: colorScheme)
+              .primaryTextTheme
+              .apply(fontFamily: 'Cairo'),
         ),
-        scaffoldBackgroundColor: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
+        scaffoldBackgroundColor: bgColor,
         appBarTheme: AppBarTheme(
-          backgroundColor: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
+          backgroundColor: bgColor,
           foregroundColor: colorScheme.onSurface,
           surfaceTintColor: Colors.transparent,
+          elevation: 0,
         ),
         drawerTheme: DrawerThemeData(
-          backgroundColor: isDark ? const Color(0xFF1E293B) : Colors.white,
+          backgroundColor: surfaceColor,
         ),
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
-          fillColor: isDark ? colorScheme.surfaceContainerHighest : Colors.white,
+          fillColor: isDark ? const Color(0xFF172033) : Colors.white,
           labelStyle: TextStyle(color: colorScheme.onSurfaceVariant),
           hintStyle: TextStyle(color: colorScheme.onSurfaceVariant),
           border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide(color: colorScheme.outlineVariant),
+            borderRadius: BorderRadius.circular(14),
+            borderSide: BorderSide(color: colorScheme.outlineVariant.withValues(alpha: 0.45)),
           ),
           enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide(color: colorScheme.outlineVariant),
+            borderRadius: BorderRadius.circular(14),
+            borderSide: BorderSide(color: colorScheme.outlineVariant.withValues(alpha: 0.45)),
           ),
           focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide(color: colorScheme.primary, width: 2),
+            borderRadius: BorderRadius.circular(14),
+            borderSide: BorderSide(color: colorScheme.primary, width: 1.8),
           ),
         ),
-        dividerColor: colorScheme.outlineVariant.withValues(alpha: 0.55),
+        dividerColor: colorScheme.outlineVariant.withValues(alpha: isDark ? 0.25 : 0.45),
       ),
       home: Directionality(textDirection: TextDirection.rtl, child: ChatScreen(onThemeChanged: updateTheme)),
     );
@@ -425,7 +433,6 @@ class _ChatScreenState extends State<ChatScreen> {
       geminiGeneralKey: _settings['geminiGeneralKey'] ?? '',
       geminiCurriculumKey1: _settings['geminiCurriculumKey1'] ?? '',
       geminiCurriculumKey2: _settings['geminiCurriculumKey2'] ?? '',
-      groqKey: _settings['groqKey'] ?? '',
       customInstruction: _settings['customInstruction'] ?? '',
       history: msgs.sublist(0, aiIdx),
       userText: text,
@@ -503,26 +510,38 @@ class _ChatScreenState extends State<ChatScreen> {
       appBar: AppBar(
         centerTitle: true,
         title: DropdownButtonHideUnderline(
-          child: Container(
-            padding: const EdgeInsetsDirectional.only(start: 14, end: 8),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 220),
+            padding: const EdgeInsetsDirectional.only(start: 14, end: 8, top: 4, bottom: 4),
             decoration: BoxDecoration(
               color: Theme.of(context).colorScheme.surface,
               borderRadius: BorderRadius.circular(24),
-              border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
+              border: Border.all(
+                color: Theme.of(context).colorScheme.outlineVariant.withValues(alpha: 0.4),
+              ),
             ),
             child: DropdownButton<String>(
               value: selectedModel,
               isDense: true,
+              borderRadius: BorderRadius.circular(18),
               icon: const Icon(Icons.keyboard_arrow_down_rounded),
               dropdownColor: Theme.of(context).colorScheme.surface,
-              style: TextStyle(color: Theme.of(context).colorScheme.onSurface),
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.onSurface,
+                fontFamily: 'Cairo',
+                fontWeight: FontWeight.w600,
+                fontSize: 14,
+              ),
               items: const [
                 DropdownMenuItem(value: 'curriculum-mode', child: Text('📚 المنهج')),
                 DropdownMenuItem(value: 'general-mode', child: Text('🌍 العام')),
                 DropdownMenuItem(value: 'debate-mode', child: Text('⚔️ وضع المناظرة')),
               ],
               onChanged: (val) {
-                if (val != null) setState(() => selectedModel = val);
+                if (val != null && val != selectedModel) {
+                  HapticFeedback.selectionClick();
+                  setState(() => selectedModel = val);
+                }
               },
             ),
           ),
@@ -556,51 +575,59 @@ class _ChatScreenState extends State<ChatScreen> {
           });
           AppStorage.saveSessions(_sessions);
         },
-        onOpenSettings: _openSettings,
       ),
       floatingActionButton: _showScrollBtn
           ? Padding(
               padding: const EdgeInsets.only(bottom: 72),
-              child: FloatingActionButton.small(onPressed: _scrollToBottom, child: const Icon(Icons.arrow_downward)),
+              child: FloatingActionButton.small(
+                onPressed: _scrollToBottom,
+                child: const Icon(Icons.arrow_downward_rounded),
+              ),
             )
           : null,
       body: Column(
         children: [
           Expanded(
-            child: messages.isEmpty
-                ? WelcomeView(
-                    key: ValueKey(_activeChat!['id']),
-                    onQuestionSelected: (question) => _sendMessage(customText: question),
-                  )
-                : ListView.builder(
-                    controller: _scrollController,
-                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
-                    itemCount: messages.length,
-                    itemBuilder: (context, idx) => MessageBubble(
-                      msg: messages[idx],
-                      isLastAi: messages[idx]['role'] == 'ai' && idx == messages.length - 1,
-                      isLoading: _isLoading,
-                      onEdit: () {
-                        final userIndex = messages[idx]['role'] == 'ai' ? idx - 1 : idx;
-                        if (userIndex < 0 || messages[userIndex]['role'] != 'user') return;
-                        _showEditDialog(
-                          'تعديل السؤال',
-                          messages[userIndex]['text'] as String? ?? '',
-                          (val) => _sendMessage(customText: val, editIndex: userIndex),
-                        );
-                      },
-                      onRegenerate: () {
-                        if (messages.length >= 2) {
-                          final userMessage = messages[messages.length - 2];
-                          _sendMessage(
-                            customText: userMessage['text'],
-                            editIndex: messages.length - 2,
-                            attachments: _attachmentsFromMessage(userMessage),
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 280),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              child: messages.isEmpty
+                  ? WelcomeView(
+                      key: ValueKey('welcome-${_activeChat!['id']}-$selectedModel'),
+                      onQuestionSelected: (question) => _sendMessage(customText: question),
+                    )
+                  : ListView.builder(
+                      key: ValueKey('chat-${_activeChat!['id']}'),
+                      controller: _scrollController,
+                      padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
+                      itemCount: messages.length,
+                      itemBuilder: (context, idx) => MessageBubble(
+                        msg: messages[idx],
+                        isLastAi: messages[idx]['role'] == 'ai' && idx == messages.length - 1,
+                        isLoading: _isLoading,
+                        onEdit: () {
+                          final userIndex = messages[idx]['role'] == 'ai' ? idx - 1 : idx;
+                          if (userIndex < 0 || messages[userIndex]['role'] != 'user') return;
+                          _showEditDialog(
+                            'تعديل السؤال',
+                            messages[userIndex]['text'] as String? ?? '',
+                            (val) => _sendMessage(customText: val, editIndex: userIndex),
                           );
-                        }
-                      },
+                        },
+                        onRegenerate: () {
+                          if (messages.length >= 2) {
+                            final userMessage = messages[messages.length - 2];
+                            _sendMessage(
+                              customText: userMessage['text'],
+                              editIndex: messages.length - 2,
+                              attachments: _attachmentsFromMessage(userMessage),
+                            );
+                          }
+                        },
+                      ),
                     ),
-                  ),
+            ),
           ),
           ChatInput(
             key: _chatInputKey,
