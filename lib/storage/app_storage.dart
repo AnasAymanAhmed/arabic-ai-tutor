@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as path;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite/sqflite.dart';
 import '../models/curriculum.dart';
 
 class AppStorage {
@@ -12,49 +14,194 @@ class AppStorage {
   static const String _curriculumCacheKey = 'curriculum_json';
   static const String _curriculumUpdatedKey = 'curriculum_updated_at';
   static const String _curriculumFilesKey = 'curriculum_synced_files';
+  static const String _migrationKey = 'storage_migration_v1';
   static const String _repositoryRawBase =
       'https://raw.githubusercontent.com/AnasAymanAhmed/arabic-ai-tutor/main/';
   static final Uri _curriculumUrl = Uri.parse('${_repositoryRawBase}curriculum.json');
+  static Future<Database>? _databaseFuture;
+  static Future<void>? _migrationFuture;
+
+  static Future<Database> get _database async {
+    return _databaseFuture ??= _openDatabase();
+  }
+
+  static Future<Database> _openDatabase() async {
+    final databasePath = path.join(await getDatabasesPath(), 'arabic_ai_tutor.db');
+    return openDatabase(
+      databasePath,
+      version: 1,
+      onCreate: (db, version) async {
+        await db.execute('''
+          CREATE TABLE app_metadata (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE curriculum (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            grade TEXT NOT NULL,
+            tutor_prompt TEXT NOT NULL,
+            debate_prompt TEXT NOT NULL
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE curriculum_lessons (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            subject TEXT NOT NULL,
+            title TEXT NOT NULL,
+            content TEXT NOT NULL
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE curriculum_books (
+            path TEXT PRIMARY KEY,
+            content TEXT NOT NULL
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE dictionary_index (
+            normalized_key TEXT PRIMARY KEY,
+            payload TEXT NOT NULL
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE chat_sessions (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            pinned INTEGER NOT NULL
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE chat_messages (
+            session_id TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            content TEXT NOT NULL,
+            PRIMARY KEY (session_id, position)
+          )
+        ''');
+        await db.execute('CREATE INDEX chat_sessions_pinned ON chat_sessions(pinned DESC)');
+      },
+    );
+  }
+
+  static Future<void> _ensureLegacyMigration() async {
+    return _migrationFuture ??= _migrateLegacyData();
+  }
+
+  static Future<void> _migrateLegacyData() async {
+    final prefs = await SharedPreferences.getInstance();
+    final db = await _database;
+    final alreadyMigrated = await db.query(
+      'app_metadata',
+      columns: ['value'],
+      where: 'key = ?',
+      whereArgs: [_migrationKey],
+      limit: 1,
+    );
+    if (alreadyMigrated.isNotEmpty) {
+      await _removeLegacyData(prefs);
+      return;
+    }
+
+    final cachedJson = prefs.getString(_curriculumCacheKey);
+    final legacySessions = prefs.getString('chat_sessions');
+    final updatedAt = prefs.getString(_curriculumUpdatedKey);
+    final syncedFiles = prefs.getStringList(_curriculumFilesKey);
+
+    await db.transaction((transaction) async {
+      if (cachedJson != null) {
+        try {
+          final decoded = jsonDecode(cachedJson);
+          if (decoded is Map<String, dynamic>) {
+            if (syncedFiles == null) {
+              final content = CurriculumContent.fromJson(cachedJson);
+              final books = Map<String, dynamic>.from(content.books);
+              if (content.englishContent.isEmpty) {
+                books['English.md'] = await rootBundle.loadString('books/English.md');
+              }
+              if (content.scienceContent.isEmpty) {
+                books['science.md'] = await rootBundle.loadString('books/science.md');
+              }
+              decoded['books'] = books;
+            }
+            await _storeCurriculum(transaction, decoded);
+          }
+        } on FormatException catch (error) {
+          debugPrint('تعذر ترحيل نسخة المنهج القديمة: $error');
+        }
+      }
+
+      if (legacySessions != null) {
+        try {
+          final decoded = jsonDecode(legacySessions);
+          if (decoded is List) {
+            for (final session in decoded.whereType<Map<String, dynamic>>()) {
+              await _insertSession(transaction, session);
+            }
+          }
+        } on FormatException catch (error) {
+          debugPrint('تعذر ترحيل المحادثات القديمة: $error');
+        }
+      }
+
+      if (updatedAt != null) await _setMetadata(transaction, _curriculumUpdatedKey, updatedAt);
+      if (syncedFiles != null) {
+        await _setMetadata(transaction, _curriculumFilesKey, jsonEncode(syncedFiles));
+      }
+      await _setMetadata(transaction, _migrationKey, '1');
+    });
+
+    await _removeLegacyData(prefs);
+  }
+
+  static Future<void> _removeLegacyData(SharedPreferences prefs) async {
+    await prefs.remove(_curriculumCacheKey);
+    await prefs.remove(_curriculumUpdatedKey);
+    await prefs.remove(_curriculumFilesKey);
+    await prefs.remove('chat_sessions');
+  }
 
   static String resolveGeminiKey(Object? storedKey) => _resolveApiKey(storedKey, geminiKeyDefault);
   static String resolveGroqKey(Object? storedKey) => _resolveApiKey(storedKey, groqKeyDefault);
 
   static Future<DateTime?> loadCachedCurriculum() async {
-    final prefs = await SharedPreferences.getInstance();
-    final cachedJson = prefs.getString(_curriculumCacheKey);
-    if (cachedJson != null) {
-      try {
-        var content = CurriculumContent.fromJson(cachedJson);
-        var decoded = jsonDecode(cachedJson) as Map<String, dynamic>;
-        final previouslySyncedFiles = prefs.getStringList(_curriculumFilesKey);
-        if (previouslySyncedFiles == null) {
-          final books = Map<String, dynamic>.from(content.books);
-          if (content.englishContent.isEmpty) {
-            books['English.md'] = await rootBundle.loadString('books/English.md');
-          }
-          if (content.scienceContent.isEmpty) {
-            books['science.md'] = await rootBundle.loadString('books/science.md');
-          }
-          decoded['books'] = books;
-          final migratedJson = jsonEncode(decoded);
-          content = CurriculumContent.fromJson(migratedJson);
-          await prefs.setString(_curriculumCacheKey, migratedJson);
+    await _ensureLegacyMigration();
+    final db = await _database;
+    try {
+      final content = await _readCurriculum(db);
+      if (content == null) {
+        await _loadBundledCurriculum(db);
+      } else {
+        final dictionaryRows = await db.query(
+          'dictionary_index',
+          columns: ['normalized_key', 'payload'],
+        );
+        AppCurriculum.activate(content, dictionaryIndex: [
+          for (final row in dictionaryRows)
+            {'key': row['normalized_key'], 'payload': row['payload']},
+        ]);
+        if (dictionaryRows.isEmpty) {
+          await db.transaction((transaction) => _storeDictionaryIndex(transaction));
         }
-        AppCurriculum.activate(content);
-      } on FormatException catch (error) {
-        debugPrint('تعذر تحميل نسخة المنهج المحفوظة: $error');
-        await prefs.remove(_curriculumCacheKey);
-        await prefs.remove(_curriculumUpdatedKey);
-        await prefs.remove(_curriculumFilesKey);
-        await _loadBundledCurriculum();
       }
-    } else {
-      await _loadBundledCurriculum();
+    } on FormatException catch (error) {
+      debugPrint('تعذر تحميل نسخة المنهج المحفوظة: $error');
+      await db.transaction((transaction) async {
+        await transaction.delete('curriculum');
+        await transaction.delete('curriculum_lessons');
+        await transaction.delete('curriculum_books');
+        await transaction.delete('dictionary_index');
+        await transaction.delete('app_metadata', where: 'key = ?', whereArgs: [_curriculumUpdatedKey]);
+        await transaction.delete('app_metadata', where: 'key = ?', whereArgs: [_curriculumFilesKey]);
+      });
+      await _loadBundledCurriculum(db);
     }
-    return DateTime.tryParse(prefs.getString(_curriculumUpdatedKey) ?? '');
+    final updatedAt = await _getMetadata(db, _curriculumUpdatedKey);
+    return DateTime.tryParse(updatedAt ?? '');
   }
 
-  static Future<void> _loadBundledCurriculum() async {
+  static Future<void> _loadBundledCurriculum(Database db) async {
     final source = await rootBundle.loadString('curriculum.json');
     final decoded = jsonDecode(source);
     if (decoded is! Map<String, dynamic>) {
@@ -64,21 +211,30 @@ class AppStorage {
       'English.md': await rootBundle.loadString('books/English.md'),
       'science.md': await rootBundle.loadString('books/science.md'),
     };
-    AppCurriculum.activate(CurriculumContent.fromJson(jsonEncode(decoded)));
+    final content = CurriculumContent.fromJson(jsonEncode(decoded));
+    await db.transaction((transaction) async {
+      await _storeCurriculum(transaction, decoded);
+    });
+    AppCurriculum.activate(content);
+    await db.transaction((transaction) => _storeDictionaryIndex(transaction));
   }
 
   static Future<DateTime?> curriculumLastUpdated() async {
-    final prefs = await SharedPreferences.getInstance();
-    return DateTime.tryParse(prefs.getString(_curriculumUpdatedKey) ?? '');
+    await _ensureLegacyMigration();
+    return DateTime.tryParse(await _getMetadata(await _database, _curriculumUpdatedKey) ?? '');
   }
 
   static Future<List<String>> curriculumSyncedFiles() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getStringList(_curriculumFilesKey) ?? AppCurriculum.bookNames;
+    await _ensureLegacyMigration();
+    final encoded = await _getMetadata(await _database, _curriculumFilesKey);
+    if (encoded == null) return AppCurriculum.bookNames;
+    final decoded = jsonDecode(encoded);
+    return decoded is List ? decoded.whereType<String>().toList(growable: false) : AppCurriculum.bookNames;
   }
 
   static Future<CurriculumSyncResult> syncCurriculum() async {
-    final prefs = await SharedPreferences.getInstance();
+    await _ensureLegacyMigration();
+    final db = await _database;
     try {
       final curriculumJson = await _getText(_curriculumUrl, 'ملف المنهج');
       final remoteFiles = await _listCurriculumFiles('books');
@@ -96,11 +252,14 @@ class AppStorage {
       final cachedJson = jsonEncode(decoded);
       final content = CurriculumContent.fromJson(cachedJson);
       final updatedAt = DateTime.now().toUtc();
-      await prefs.setString(_curriculumCacheKey, cachedJson);
       final files = remoteFiles.map((file) => file.relativePath).toList(growable: false);
-      await prefs.setStringList(_curriculumFilesKey, files);
-      await prefs.setString(_curriculumUpdatedKey, updatedAt.toIso8601String());
+      await db.transaction((transaction) async {
+        await _storeCurriculum(transaction, decoded);
+        await _setMetadata(transaction, _curriculumFilesKey, jsonEncode(files));
+        await _setMetadata(transaction, _curriculumUpdatedKey, updatedAt.toIso8601String());
+      });
       AppCurriculum.activate(content);
+      await db.transaction((transaction) => _storeDictionaryIndex(transaction));
       return CurriculumSyncResult(updatedAt: updatedAt, files: files);
     } on _CurriculumSyncException catch (error) {
       return CurriculumSyncResult(error: error.message);
@@ -185,13 +344,153 @@ class AppStorage {
     return key.isEmpty ? fallback : key;
   }
 
+  static Future<void> _storeCurriculum(
+    DatabaseExecutor executor,
+    Map<String, dynamic> source,
+  ) async {
+    final content = CurriculumContent.fromJson(jsonEncode(source));
+    final instructions = source['system_instructions'] as Map<String, dynamic>;
+    final rawBooks = source['books'];
+    await executor.delete('curriculum_lessons');
+    await executor.delete('curriculum_books');
+    await executor.delete('dictionary_index');
+    await executor.insert(
+      'curriculum',
+      {
+        'id': 1,
+        'grade': source['grade'] as String,
+        'tutor_prompt': instructions['tutor'] as String,
+        'debate_prompt': instructions['debate'] as String,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    for (final lesson in content.lessons) {
+      await executor.insert('curriculum_lessons', {
+        'subject': lesson['subject'] as String,
+        'title': lesson['title'] as String,
+        'content': lesson['content'] as String,
+      });
+    }
+    if (rawBooks is Map) {
+      for (final entry in rawBooks.entries) {
+        if (entry.key is String && entry.value is String) {
+          await executor.insert('curriculum_books', {
+            'path': entry.key as String,
+            'content': entry.value as String,
+          });
+        }
+      }
+    }
+    if (content.lessons.isEmpty) throw const FormatException('لا يحتوي المنهج على دروس.');
+  }
+
+  static Future<CurriculumContent?> _readCurriculum(DatabaseExecutor executor) async {
+    final curriculum = await executor.query('curriculum', where: 'id = ?', whereArgs: [1], limit: 1);
+    if (curriculum.isEmpty) return null;
+    final lessons = await executor.query('curriculum_lessons', orderBy: 'id');
+    final books = await executor.query('curriculum_books', orderBy: 'path');
+    final row = curriculum.first;
+    return CurriculumContent(
+      basePrompt: row['tutor_prompt'] as String,
+      debatePrompt: row['debate_prompt'] as String,
+      lessons: [
+        for (final lesson in lessons)
+          {
+            'subject': lesson['subject'] as String,
+            'title': lesson['title'] as String,
+            'content': lesson['content'] as String,
+          },
+      ],
+      books: {
+        for (final book in books) book['path'] as String: book['content'] as String,
+      },
+    );
+  }
+
+  static Future<void> _storeDictionaryIndex(DatabaseExecutor executor) async {
+    final entries = AppCurriculum.exportDictionaryIndex();
+    await executor.delete('dictionary_index');
+    for (final entry in entries) {
+      await executor.insert('dictionary_index', {
+        'normalized_key': entry['key'],
+        'payload': entry['payload'],
+      });
+    }
+  }
+
+  static Future<void> _setMetadata(DatabaseExecutor executor, String key, String value) =>
+      executor.insert(
+        'app_metadata',
+        {'key': key, 'value': value},
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+
+  static Future<String?> _getMetadata(DatabaseExecutor executor, String key) async {
+    final rows = await executor.query(
+      'app_metadata',
+      columns: ['value'],
+      where: 'key = ?',
+      whereArgs: [key],
+      limit: 1,
+    );
+    return rows.isEmpty ? null : rows.first['value'] as String?;
+  }
+
+  static Future<void> _insertSession(DatabaseExecutor executor, Map<String, dynamic> session) async {
+    final id = session['id'];
+    final title = session['title'];
+    final messages = session['messages'];
+    if (id == null || title is! String || messages is! List) return;
+    final sessionId = id.toString();
+    await executor.insert(
+      'chat_sessions',
+      {
+        'id': sessionId,
+        'title': title,
+        'pinned': session['pinned'] == true ? 1 : 0,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    await executor.delete('chat_messages', where: 'session_id = ?', whereArgs: [sessionId]);
+    for (var index = 0; index < messages.length; index++) {
+      await executor.insert('chat_messages', {
+        'session_id': sessionId,
+        'position': index,
+        'content': jsonEncode(messages[index]),
+      });
+    }
+  }
+
   static Future<List<Map<String, dynamic>>> loadSessions() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString('chat_sessions');
-    if (raw == null) return [];
-    final list = List<Map<String, dynamic>>.from(jsonDecode(raw));
+    await _ensureLegacyMigration();
+    final rows = await (await _database).query('chat_sessions', orderBy: 'pinned DESC, rowid ASC');
+    final list = <Map<String, dynamic>>[
+      for (final row in rows)
+        {
+          'id': row['id'],
+          'title': row['title'],
+          'pinned': (row['pinned'] as int) == 1,
+          'messages': <Map<String, dynamic>>[],
+          'messagesLoaded': false,
+        },
+    ];
     sortSessions(list);
     return list;
+  }
+
+  static Future<List<Map<String, dynamic>>> loadSessionMessages(String sessionId) async {
+    await _ensureLegacyMigration();
+    final rows = await (await _database).query(
+      'chat_messages',
+      columns: ['content'],
+      where: 'session_id = ?',
+      whereArgs: [sessionId],
+      orderBy: 'position',
+    );
+    return [
+      for (final row in rows)
+        Map<String, dynamic>.from(jsonDecode(row['content'] as String) as Map),
+    ];
   }
 
   static void sortSessions(List<Map<String, dynamic>> list) {
@@ -204,11 +503,59 @@ class AppStorage {
 
   static Future<void> saveSessions(List<Map<String, dynamic>> list) async {
     sortSessions(list);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('chat_sessions', jsonEncode(list));
+    await _ensureLegacyMigration();
+    final db = await _database;
+    await db.transaction((transaction) async {
+      final existing = await transaction.query('chat_sessions', columns: ['id']);
+      final retainedIds = list.map((session) => session['id']?.toString()).whereType<String>().toSet();
+      for (final row in existing) {
+        final id = row['id'] as String;
+        if (!retainedIds.contains(id)) {
+          await transaction.delete('chat_messages', where: 'session_id = ?', whereArgs: [id]);
+          await transaction.delete('chat_sessions', where: 'id = ?', whereArgs: [id]);
+        }
+      }
+      for (final session in list) {
+        final id = session['id'];
+        final title = session['title'];
+        if (id == null || title is! String) continue;
+        final sessionId = id.toString();
+        await transaction.insert(
+          'chat_sessions',
+          {
+            'id': sessionId,
+            'title': title,
+            'pinned': session['pinned'] == true ? 1 : 0,
+          },
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+        final messages = session['messages'];
+        if (session['messagesLoaded'] == true && messages is List) {
+          await transaction.delete('chat_messages', where: 'session_id = ?', whereArgs: [sessionId]);
+          for (var index = 0; index < messages.length; index++) {
+            await transaction.insert('chat_messages', {
+              'session_id': sessionId,
+              'position': index,
+              'content': jsonEncode(messages[index]),
+            });
+          }
+        }
+      }
+    });
+  }
+
+  static Future<String> loadDraft() async {
+    await _ensureLegacyMigration();
+    return await _getMetadata(await _database, 'input_draft') ?? '';
+  }
+
+  static Future<void> saveDraft(String draft) async {
+    await _ensureLegacyMigration();
+    await _setMetadata(await _database, 'input_draft', draft);
   }
 
   static Future<Map<String, dynamic>> loadSettings() async {
+    await _ensureLegacyMigration();
     final prefs = await SharedPreferences.getInstance();
     final today = DateTime.now().toString().substring(0, 10);
     final savedDate = prefs.getString('usage_date') ?? today;
@@ -226,7 +573,7 @@ class AppStorage {
       'isDark': prefs.getBool('isDark') ?? true,
       'usageCount': count,
       'usageDate': today,
-      'curriculumLastUpdated': prefs.getString(_curriculumUpdatedKey),
+      'curriculumLastUpdated': await _getMetadata(await _database, _curriculumUpdatedKey),
     };
   }
 

@@ -17,6 +17,15 @@ import 'widgets/chat_input.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 
 void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  FlutterError.onError = (details) {
+    FlutterError.presentError(details);
+    debugPrint('واجهة التطبيق واجهت خطأ غير متوقع: ${details.exception}');
+  };
+  PlatformDispatcher.instance.onError = (error, stack) {
+    debugPrint('التطبيق واجه خطأ غير متوقع: $error\n$stack');
+    return true;
+  };
   // Cairo assets are bundled so font loading never needs a network connection.
   GoogleFonts.config.allowRuntimeFetching = false;
   LicenseRegistry.addLicense(() async* {
@@ -38,7 +47,15 @@ class _ArabicTutorAppState extends State<ArabicTutorApp> {
   @override
   void initState() {
     super.initState();
-    AppStorage.loadSettings().then((cfg) => setState(() => isDark = cfg['isDark'] ?? true));
+    unawaited(
+      AppStorage.loadSettings()
+          .then((cfg) {
+            if (mounted) setState(() => isDark = cfg['isDark'] ?? true);
+          })
+          .catchError((Object error) {
+            debugPrint('تعذر تحميل إعدادات المظهر: $error');
+          }),
+    );
   }
 
   void updateTheme(bool dark) => setState(() => isDark = dark);
@@ -120,10 +137,13 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _initialShareHandled = false;
   final List<List<SharedMediaFile>> _queuedShareEvents = [];
   final List<SharedMediaFile> _pendingSharedImages = [];
+  Timer? _draftTimer;
+  int _sessionSelectionGeneration = 0;
 
   @override
   void initState() {
     super.initState();
+    _controller.addListener(_scheduleDraftSave);
     _initData();
     _scrollController.addListener(() {
       if (!_scrollController.hasClients) return;
@@ -151,6 +171,12 @@ class _ChatScreenState extends State<ChatScreen> {
     }));
     final s = await AppStorage.loadSessions();
     final cfg = await AppStorage.loadSettings();
+    final draft = await AppStorage.loadDraft();
+    if (!mounted) return;
+    _controller.value = TextEditingValue(
+      text: draft,
+      selection: TextSelection.collapsed(offset: draft.length),
+    );
     setState(() {
       _sessions = s;
       _settings = cfg;
@@ -163,11 +189,27 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    _draftTimer?.cancel();
+    _saveDraft(_controller.text);
     _sharingSubscription?.cancel();
     _streamSub?.cancel();
+    _controller.removeListener(_scheduleDraftSave);
     _controller.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  void _scheduleDraftSave() {
+    _draftTimer?.cancel();
+    _draftTimer = Timer(const Duration(milliseconds: 300), () => _saveDraft(_controller.text));
+  }
+
+  void _saveDraft(String draft) {
+    unawaited(
+      AppStorage.saveDraft(draft).catchError((Object error) {
+        debugPrint('تعذر حفظ مسودة السؤال: $error');
+      }),
+    );
   }
 
   Future<void> _loadInitialSharedMedia() async {
@@ -249,12 +291,46 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  Map<String, dynamic> _newEmptyChat() =>
-      {'id': DateTime.now().millisecondsSinceEpoch.toString(), 'title': 'محادثة جديدة', 'pinned': false, 'messages': []};
+  Map<String, dynamic> _newEmptyChat() => {
+        'id': DateTime.now().millisecondsSinceEpoch.toString(),
+        'title': 'محادثة جديدة',
+        'pinned': false,
+        'messages': <Map<String, dynamic>>[],
+        'messagesLoaded': true,
+      };
+
+  Future<void> _selectSession(Map<String, dynamic> session) async {
+    if (_activeChat?['id'] == session['id']) return;
+    final generation = ++_sessionSelectionGeneration;
+    final previousChat = _activeChat;
+    if (previousChat != null) await _unloadSession(previousChat);
+    if (!mounted || generation != _sessionSelectionGeneration) return;
+    if (session['messagesLoaded'] != true) {
+      final messages = await AppStorage.loadSessionMessages(session['id'].toString());
+      if (!mounted || generation != _sessionSelectionGeneration) return;
+      session['messages'] = messages;
+      session['messagesLoaded'] = true;
+    }
+    if (mounted) setState(() => _activeChat = session);
+  }
 
   void _startNewChat() {
-    if (_isLoading) _stopGeneration();
+    _sessionSelectionGeneration++;
+    final previousChat = _activeChat;
+    if (previousChat != null) unawaited(_unloadSession(previousChat));
     setState(() => _activeChat = _newEmptyChat());
+  }
+
+  Future<void> _unloadSession(Map<String, dynamic> session) async {
+    if (session['messagesLoaded'] != true || !_sessions.contains(session)) return;
+    if (_isLoading) {
+      await _streamSub?.cancel();
+      _isLoading = false;
+      if (mounted) setState(() {});
+    }
+    await AppStorage.saveSessions(_sessions);
+    session['messages'] = <Map<String, dynamic>>[];
+    session['messagesLoaded'] = false;
   }
 
   void _stopGeneration() {
@@ -337,6 +413,8 @@ class _ChatScreenState extends State<ChatScreen> {
       _controller.clear();
       _settings['usageCount'] = (_settings['usageCount'] ?? 0) + 1;
     });
+    _draftTimer?.cancel();
+    _saveDraft('');
     AppStorage.saveSettings(_settings);
     AppStorage.saveSessions(_sessions);
     _scrollToBottom();
@@ -461,7 +539,7 @@ class _ChatScreenState extends State<ChatScreen> {
         sessions: _sessions,
         activeId: _activeChat!['id'],
         onNewChat: _startNewChat,
-        onSelect: (s) => setState(() => _activeChat = s),
+        onSelect: _selectSession,
         onPin: (idx) {
           setState(() => _sessions[idx]['pinned'] = !(_sessions[idx]['pinned'] ?? false));
           AppStorage.saveSessions(_sessions);
