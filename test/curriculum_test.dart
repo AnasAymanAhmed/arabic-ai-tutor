@@ -88,4 +88,79 @@ void main() {
     expect(AppCurriculum.searchSavedContent('SOLVENT'), contains('Matter is a universal solvent.'));
     expect(AppCurriculum.searchSavedContent('not-in-the-curriculum'), isEmpty);
   });
+
+  test('indexes dynamically named Markdown and JSON books', () {
+    final content = CurriculumContent.fromJson(
+      jsonEncode({
+        'schema_version': 1,
+        'grade': 'الصف الأول الثانوي',
+        'system_instructions': {'tutor': 'تعليمات المدرس', 'debate': 'تعليمات الحوار'},
+        'lessons': [
+          {'subject': 'اللغة العربية', 'title': 'درس', 'content': 'محتوى عربي.'},
+        ],
+        'books': {
+          'biology/new-topics.md': '# Cell Biology\nCells contain genetic material.',
+          'vocabulary.json': jsonEncode([
+            {
+              'word': 'adaptation',
+              'translation': 'تكيف',
+              'synonyms': ['adjustment'],
+              'antonyms': ['rigidity'],
+            },
+          ]),
+        },
+      }),
+    );
+    AppCurriculum.activate(content);
+
+    expect(AppCurriculum.searchSavedContent('genetic material'), contains('Cells contain genetic material.'));
+    expect(AppCurriculum.dictionaryLookup('adjustment'), contains('**الكلمة / Word:** **adaptation**'));
+    expect(AppCurriculum.dictionaryLookup('adaptation'), contains('rigidity'));
+    expect(AppCurriculum.bookNames, ['biology/new-topics.md', 'vocabulary.json']);
+  });
+
+  test('normalizes bilingual dictionary terms and corrects close spelling', () {
+    final content = CurriculumContent.fromJson(
+      jsonEncode({
+        'schema_version': 1,
+        'grade': 'الصف الأول الثانوي',
+        'system_instructions': {'tutor': 'تعليمات المدرس', 'debate': 'تعليمات الحوار'},
+        'lessons': [
+          {'subject': 'اللغة العربية', 'title': 'كلمات', 'content': 'محتوى.'},
+        ],
+        'books': {
+          'english': '''
+# Vocabulary
+| English | Arabic |
+| --- | --- |
+| motivate (v) | مُحَفِّز |
+## Derivatives
+| motivated | motivate (v) | مُحَفِّز |
+| | motivation (n) | دافع |
+| | motivational (adj) | تحفيزي |
+| | motivated (adj) | مُحَفِّز |
+## Synonyms
+| Word | Synonym |
+| motivate | inspire |
+## Antonyms
+| Word | Antonym |
+| motivate | discourage |
+''',
+          'science': '',
+        },
+      }),
+    );
+    AppCurriculum.activate(content);
+
+    expect(AppCurriculum.dictionaryLookup('MOTIVATE!'), contains('**الكلمة / Word:** **motivate**'));
+    expect(AppCurriculum.dictionaryLookup('المحفذ'), contains('**الكلمة / Word:** **مُحَفِّز**'));
+    expect(AppCurriculum.dictionaryLookup('motivat'), contains('اقتراح للكلمة: motivate'));
+    expect(AppCurriculum.dictionaryLookup('motivate'), contains('motivation'));
+    expect(AppCurriculum.dictionaryLookup('motivate'), contains('inspire'));
+    expect(AppCurriculum.dictionaryLookup('motivate'), contains('discourage'));
+    expect(AppCurriculum.dictionaryLookup('motivated'), contains('motivation'));
+    expect(AppCurriculum.dictionarySuggestions('mo'), contains('motivate'));
+    expect(AppCurriculum.dictionarySuggestions('مح'), contains('مُحَفِّز'));
+    expect(AppCurriculum.dictionarySuggestions('محفذ'), contains('مُحَفِّز'));
+  });
 }

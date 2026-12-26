@@ -1,10 +1,10 @@
 import 'dart:convert';
-import 'dart:typed_data';
 import 'package:google_generative_ai/google_generative_ai.dart';
 import 'package:http/http.dart' as http;
 import 'curriculum.dart';
 import 'offline_ai_service.dart';
 import 'storage.dart';
+import 'chat_attachment.dart';
 
 class AiService {
   static Stream<String> streamResponse({
@@ -16,8 +16,7 @@ class AiService {
     required String customInstruction,
     required List<dynamic> history,
     required String userText,
-    Uint8List? imageBytes,
-    String? imageMimeType,
+    List<ChatAttachment> attachments = const [],
   }) async* {
     final curriculumKey = geminiCurriculumKey1.trim().isNotEmpty
         ? geminiCurriculumKey1
@@ -32,6 +31,12 @@ class AiService {
     final generalPrompt = 'أنت مدرس خبير لجميع مواد الصف الأول الثانوي. ادخل في الإجابة مباشرة بدون مقدمات أو خواتيم.$extra';
 
     if (modelType == 'debate-mode') {
+      final dictionaryResult = AppCurriculum.dictionaryLookup(userText);
+      final isSingleWord = userText.trim().split(RegExp(r'\s+')).length == 1;
+      if (isSingleWord) {
+        yield dictionaryResult ?? 'غير موجودة في قاموس المنهج.';
+        return;
+      }
       final modelPath = await OfflineAiService.downloadedModelPath();
       if (modelPath != null) {
         final context = AppCurriculum.relevantContent(userText);
@@ -46,10 +51,7 @@ class AiService {
         return;
       }
 
-      final matches = AppCurriculum.searchSavedContent(userText);
-      yield matches.isNotEmpty
-          ? '📴 **نتيجة البحث في المنهج المحفوظ:**\n$matches'
-          : '📴 لم أجد تطابقًا في المنهج المحفوظ (الدروس العربية وملفا English.md وscience.md).';
+      yield dictionaryResult ?? 'غير موجودة في قاموس المنهج.';
       return;
     }
 
@@ -89,8 +91,7 @@ class AiService {
         curriculumPrompt,
         history,
         userText,
-        imageBytes: imageBytes,
-        imageMimeType: imageMimeType,
+        attachments: attachments,
       );
       return;
     }
@@ -101,8 +102,7 @@ class AiService {
         curriculumPrompt,
         history,
         userText,
-        imageBytes: imageBytes,
-        imageMimeType: imageMimeType,
+        attachments: attachments,
       );
       return;
     }
@@ -113,8 +113,7 @@ class AiService {
         generalPrompt,
         history,
         userText,
-        imageBytes: imageBytes,
-        imageMimeType: imageMimeType,
+        attachments: attachments,
       );
       return;
     }
@@ -144,34 +143,28 @@ class AiService {
     String sys,
     List<dynamic> history,
     String text, {
-    Uint8List? imageBytes,
-    String? imageMimeType,
+    List<ChatAttachment> attachments = const [],
   }) async* {
     final model = GenerativeModel(model: 'gemini-3.5-flash-lite', apiKey: key, systemInstruction: Content.system(sys));
     final chatHistory = <Content>[];
     for (int i = 0; i < history.length - 1; i++) {
       final m = history[i];
-      if (m['role'] == 'user' && m['imageBase64'] is String) {
-        chatHistory.add(Content.multi([
-          if ((m['text'] as String? ?? '').isNotEmpty) TextPart(m['text'] as String),
-          DataPart(
-            m['imageMimeType'] as String? ?? 'image/jpeg',
-            base64Decode(m['imageBase64'] as String),
-          ),
-        ]));
+      if (m['role'] == 'user') {
+        final parts = _storedUserParts(m);
+        final historyText = m['text'] as String? ?? '';
+        chatHistory.add(parts.isEmpty || (parts.length == 1 && parts.first is TextPart)
+            ? Content.text(historyText)
+            : Content.multi(parts));
       } else {
-        chatHistory.add(m['role'] == 'user'
-            ? Content.text(m['text'] as String? ?? '')
-            : Content.model([TextPart(m['text'] as String? ?? '')]));
+        chatHistory.add(Content.model([TextPart(m['text'] as String? ?? '')]));
       }
     }
     final chat = model.startChat(history: chatHistory);
-    final message = imageBytes == null
-        ? Content.text(text)
-        : Content.multi([
-            if (text.isNotEmpty) TextPart(text),
-            DataPart(imageMimeType ?? 'image/jpeg', imageBytes),
-          ]);
+    final messageParts = <Part>[
+      if (text.isNotEmpty) TextPart(text),
+      for (final attachment in attachments) DataPart(attachment.mimeType, attachment.bytes),
+    ];
+    final message = attachments.isEmpty ? Content.text(text) : Content.multi(messageParts);
     String full = '';
     await for (final chunk in chat.sendMessageStream(message)) {
       if (chunk.text != null) {
@@ -179,6 +172,33 @@ class AiService {
         yield full;
       }
     }
+  }
+
+  static List<Part> _storedUserParts(Map<String, dynamic> message) {
+    final parts = <Part>[];
+    final text = message['text'] as String? ?? '';
+    if (text.isNotEmpty) parts.add(TextPart(text));
+    final images = message['images'];
+    if (images is List) {
+      for (final image in images) {
+        if (image is Map && image['imageBase64'] is String) {
+          parts.add(
+            DataPart(
+              image['imageMimeType'] as String? ?? 'image/jpeg',
+              base64Decode(image['imageBase64'] as String),
+            ),
+          );
+        }
+      }
+    } else if (message['imageBase64'] is String) {
+      parts.add(
+        DataPart(
+          message['imageMimeType'] as String? ?? 'image/jpeg',
+          base64Decode(message['imageBase64'] as String),
+        ),
+      );
+    }
+    return parts;
   }
 
   static Stream<String> _streamGroq(String key, String sys, List<dynamic> history, String text) async* {

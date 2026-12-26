@@ -1,13 +1,19 @@
-import 'dart:typed_data';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:image_cropper/image_cropper.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
+import 'chat_attachment.dart';
+import 'curriculum.dart';
 
 class ChatInput extends StatefulWidget {
   final TextEditingController controller;
   final bool isLoading;
-  final void Function(Uint8List? imageBytes, String? imageMimeType) onSend;
+  final ValueChanged<List<ChatAttachment>> onSend;
   final VoidCallback onStop;
+  final bool isDebateMode;
+  final ValueChanged<String> onSuggestionSelected;
 
   const ChatInput({
     super.key,
@@ -15,16 +21,18 @@ class ChatInput extends StatefulWidget {
     required this.isLoading,
     required this.onSend,
     required this.onStop,
+    required this.isDebateMode,
+    required this.onSuggestionSelected,
   });
 
   @override
-  State<ChatInput> createState() => _ChatInputState();
+  ChatInputState createState() => ChatInputState();
 }
 
-class _ChatInputState extends State<ChatInput> {
+class ChatInputState extends State<ChatInput> {
   final ImagePicker _picker = ImagePicker();
-  Uint8List? _imageBytes;
-  String? _imageMimeType;
+  final ImageCropper _cropper = ImageCropper();
+  final List<ChatAttachment> _attachments = [];
 
   @override
   void initState() {
@@ -51,21 +59,36 @@ class _ChatInputState extends State<ChatInput> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _pickImage(ImageSource source) async {
+  Future<void> addSharedImagePath(String path) => _cropAndAddImage(path);
+
+  Future<void> _pickImages(ImageSource source) async {
     try {
-      final file = await _picker.pickImage(
-        source: source,
-        imageQuality: 75,
-        maxWidth: 1280,
-        maxHeight: 1280,
-      );
-      if (file == null) return;
-      final bytes = await file.readAsBytes();
-      if (!mounted) return;
-      setState(() {
-        _imageBytes = bytes;
-        _imageMimeType = file.mimeType ?? _mimeTypeFromPath(file.path);
-      });
+      final remaining = 4 - _attachments.length;
+      if (remaining <= 0) {
+        _showAttachmentLimit();
+        return;
+      }
+      if (source == ImageSource.gallery) {
+        final files = await _picker.pickMultiImage(
+          imageQuality: 85,
+          maxWidth: 2048,
+          maxHeight: 2048,
+        );
+        for (final file in files.take(remaining)) {
+          await _cropAndAddImage(file.path);
+        }
+        if (files.length > remaining) _showAttachmentLimit();
+      } else {
+        final file = await _picker.pickImage(
+          source: source,
+          imageQuality: 85,
+          maxWidth: 2048,
+          maxHeight: 2048,
+        );
+        if (file != null) {
+          await _cropAndAddImage(file.path);
+        }
+      }
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -74,14 +97,76 @@ class _ChatInputState extends State<ChatInput> {
     }
   }
 
-  String _mimeTypeFromPath(String path) {
-    final extension = path.split('.').last.toLowerCase();
-    return switch (extension) {
-      'png' => 'image/png',
-      'webp' => 'image/webp',
-      'heic' => 'image/heic',
-      _ => 'image/jpeg',
-    };
+  Future<void> _cropAndAddImage(
+    String sourcePath, {
+    int? replaceIndex,
+  }) async {
+    if (replaceIndex == null && _attachments.length >= 4) {
+      _showAttachmentLimit();
+      return;
+    }
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final background = isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC);
+    final foreground = isDark ? Colors.white : const Color(0xFF0F172A);
+    final cropped = await _cropper.cropImage(
+      sourcePath: sourcePath,
+      compressFormat: ImageCompressFormat.jpg,
+      compressQuality: 88,
+      uiSettings: [
+        AndroidUiSettings(
+          toolbarTitle: 'قص الصورة',
+          toolbarColor: background,
+          toolbarWidgetColor: foreground,
+          backgroundColor: background,
+          activeControlsWidgetColor: Theme.of(context).colorScheme.primary,
+          dimmedLayerColor: Colors.black.withValues(alpha: 0.65),
+          cropFrameColor: Theme.of(context).colorScheme.primary,
+          cropGridColor: Colors.white70,
+          freeStyleCropEnabled: true,
+          lockAspectRatio: false,
+        ),
+        IOSUiSettings(title: 'قص الصورة'),
+      ],
+    );
+    if (cropped == null || !mounted) return;
+    final attachment = ChatAttachment(
+      bytes: await cropped.readAsBytes(),
+      mimeType: 'image/jpeg',
+      sourcePath: cropped.path,
+    );
+    if (!mounted) return;
+    setState(() {
+      if (replaceIndex == null) {
+        _attachments.add(attachment);
+      } else if (replaceIndex < _attachments.length) {
+        _attachments[replaceIndex] = attachment;
+      }
+    });
+  }
+
+  Future<void> _recropAttachment(int index) async {
+    try {
+      var sourcePath = _attachments[index].sourcePath;
+      if (sourcePath == null || !await File(sourcePath).exists()) {
+        final directory = await getTemporaryDirectory();
+        sourcePath = '${directory.path}/chat-crop-${DateTime.now().microsecondsSinceEpoch}.jpg';
+        await File(sourcePath).writeAsBytes(_attachments[index].bytes, flush: true);
+      }
+      await _cropAndAddImage(sourcePath, replaceIndex: index);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر قص الصورة من جديد: $error')),
+        );
+      }
+    }
+  }
+
+  void _showAttachmentLimit() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('يمكن إرفاق 4 صور كحد أقصى.')),
+    );
   }
 
   Future<void> _showImageSourceMenu() async {
@@ -105,14 +190,13 @@ class _ChatInputState extends State<ChatInput> {
         ),
       ),
     );
-    if (source != null) await _pickImage(source);
+    if (source != null) await _pickImages(source);
   }
 
   void _send() {
-    widget.onSend(_imageBytes, _imageMimeType);
+    widget.onSend(List.unmodifiable(_attachments));
     setState(() {
-      _imageBytes = null;
-      _imageMimeType = null;
+      _attachments.clear();
     });
   }
 
@@ -120,6 +204,9 @@ class _ChatInputState extends State<ChatInput> {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final suggestions = widget.isDebateMode
+        ? AppCurriculum.dictionarySuggestions(widget.controller.text)
+        : const <String>[];
     return SafeArea(
       top: false,
       child: Padding(
@@ -127,36 +214,76 @@ class _ChatInputState extends State<ChatInput> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (_imageBytes != null)
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(15),
-                        child: Image.memory(
-                          _imageBytes!,
-                          width: 88,
-                          height: 88,
-                          fit: BoxFit.cover,
+            if (suggestions.isNotEmpty)
+              SizedBox(
+                height: 42,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: suggestions.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 8),
+                  itemBuilder: (context, index) => ActionChip(
+                    label: Text(
+                      suggestions[index],
+                      textDirection: RegExp(r'[\u0600-\u06FF]').hasMatch(suggestions[index])
+                          ? TextDirection.rtl
+                          : TextDirection.ltr,
+                    ),
+                    onPressed: () => widget.onSuggestionSelected(suggestions[index]),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ),
+              ),
+            if (_attachments.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: SizedBox(
+                  height: 70,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: _attachments.length + 1,
+                    separatorBuilder: (_, __) => const SizedBox(width: 8),
+                    itemBuilder: (context, index) {
+                      if (index == _attachments.length) {
+                        return IconButton.filledTonal(
+                          tooltip: 'إضافة صورة',
+                          onPressed: _attachments.length < 4 ? _showImageSourceMenu : null,
+                          icon: const Icon(Icons.add),
+                          style: IconButton.styleFrom(
+                            fixedSize: const Size(64, 64),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                          ),
+                        );
+                      }
+                      return GestureDetector(
+                        onTap: () => _recropAttachment(index),
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(14),
+                              child: Image.memory(
+                                _attachments[index].bytes,
+                                width: 64,
+                                height: 64,
+                                fit: BoxFit.cover,
+                              ),
+                            ),
+                            PositionedDirectional(
+                              top: -5,
+                              end: -5,
+                              child: IconButton.filled(
+                                tooltip: 'إزالة الصورة',
+                                visualDensity: VisualDensity.compact,
+                                constraints: const BoxConstraints.tightFor(width: 24, height: 24),
+                                padding: EdgeInsets.zero,
+                                onPressed: () => setState(() => _attachments.removeAt(index)),
+                                icon: const Icon(Icons.close, size: 14),
+                              ),
+                            ),
+                          ],
                         ),
-                      ),
-                      PositionedDirectional(
-                        top: -8,
-                        end: -8,
-                        child: IconButton.filledTonal(
-                          visualDensity: VisualDensity.compact,
-                          onPressed: () => setState(() {
-                            _imageBytes = null;
-                            _imageMimeType = null;
-                          }),
-                          icon: const Icon(Icons.close, size: 16),
-                        ),
-                      ),
-                    ],
+                      );
+                    },
                   ),
                 ),
               ),
@@ -206,7 +333,7 @@ class _ChatInputState extends State<ChatInput> {
                   const SizedBox(width: 5),
                   _ActionButton(
                     isLoading: widget.isLoading,
-                    enabled: widget.controller.text.trim().isNotEmpty || _imageBytes != null,
+                    enabled: widget.controller.text.trim().isNotEmpty || _attachments.isNotEmpty,
                     onPressed: widget.isLoading ? widget.onStop : _send,
                     colorScheme: colorScheme,
                   ),

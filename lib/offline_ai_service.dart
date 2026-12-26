@@ -4,11 +4,13 @@ import 'package:http/http.dart' as http;
 import 'package:llamadart/llamadart.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class OfflineAiService {
   static const String modelFilename = 'qwen2.5-1.5b-instruct-q4_k_m.gguf';
   static const String modelUrl =
       'https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf';
+  static const String _modelPathKey = 'offline_model_path';
 
   static final http.Client _client = http.Client();
   static LlamaEngine? _engine;
@@ -37,9 +39,13 @@ class OfflineAiService {
   }
 
   static Future<String?> downloadedModelPath() async {
+    final prefs = await SharedPreferences.getInstance();
+    final linkedPath = prefs.getString(_modelPathKey);
+    if (linkedPath != null && await _isValidModel(File(linkedPath))) return linkedPath;
     final candidates = <File>[];
-    if (Platform.isAndroid && await _hasPublicStorageAccess()) {
+    if (Platform.isAndroid) {
       candidates.add(File('/storage/emulated/0/Download/ArabicAITutor/$modelFilename'));
+      candidates.add(File('/storage/emulated/0/Download/$modelFilename'));
     }
     final documents = await getApplicationDocumentsDirectory();
     candidates.add(File('${documents.path}/$modelFilename'));
@@ -47,17 +53,59 @@ class OfflineAiService {
     final support = await getApplicationSupportDirectory();
     candidates.add(File('${support.path}/$modelFilename'));
     for (final file in candidates) {
-      if (await file.exists() && await file.length() > 0) return file.path;
+      if (await _isValidModel(file)) {
+        await prefs.setString(_modelPathKey, file.path);
+        return file.path;
+      }
     }
     return null;
+  }
+
+  static Future<void> discoverModelOnStartup() async {
+    await downloadedModelPath();
+  }
+
+  static Future<void> linkModelFile(String path) async {
+    final file = File(path);
+    if (!await _isValidModel(file)) {
+      throw FileSystemException('الملف المحدد ليس نموذج GGUF صالحًا.', path);
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_modelPathKey, file.path);
+  }
+
+  static Future<String?> linkedModelPath() async {
+    final prefs = await SharedPreferences.getInstance();
+    final path = prefs.getString(_modelPathKey);
+    if (path == null || !await _isValidModel(File(path))) return null;
+    return path;
+  }
+
+  static Future<int?> modelFileSize(String path) async {
+    final file = File(path);
+    return await file.exists() ? file.length() : null;
+  }
+
+  static Future<bool> _isValidModel(File file) async {
+    if (!await file.exists() || await file.length() < 4) return false;
+    final header = await file.openRead(0, 4).fold<List<int>>(
+      <int>[],
+      (bytes, chunk) => bytes..addAll(chunk),
+    );
+    return String.fromCharCodes(header) == 'GGUF';
   }
 
   static Future<bool> isModelDownloaded() async => downloadedModelPath() != null;
   static Future<bool> isUsingPersistentPublicStorage() async =>
       Platform.isAndroid && await _hasPublicStorageAccess();
 
-  static Future<void> downloadModel(void Function(double progress) onProgress) async {
-    final file = await _modelFile(requestPublicAccess: true);
+  static Future<void> downloadModel(
+    void Function(double progress, int receivedBytes, int? totalBytes) onProgress, {
+    String? directoryPath,
+  }) async {
+    final file = directoryPath == null
+        ? await _modelFile(requestPublicAccess: true)
+        : File('$directoryPath/$modelFilename');
     await file.parent.create(recursive: true);
     final partialFile = File('${file.path}.part');
     if (await partialFile.exists()) await partialFile.delete();
@@ -77,7 +125,9 @@ class OfflineAiService {
         receivedBytes += chunk.length;
         final totalBytes = response.contentLength;
         if (totalBytes != null && totalBytes > 0) {
-          onProgress((receivedBytes / totalBytes).clamp(0.0, 0.99).toDouble());
+          onProgress((receivedBytes / totalBytes).clamp(0.0, 0.99).toDouble(), receivedBytes, totalBytes);
+        } else {
+          onProgress(0, receivedBytes, null);
         }
       }
       await sink.flush();
@@ -102,7 +152,9 @@ class OfflineAiService {
       }
       if (await file.exists()) await file.delete();
       await partialFile.rename(file.path);
-      onProgress(1);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_modelPathKey, file.path);
+      onProgress(1, receivedBytes, response.contentLength);
     } catch (_) {
       if (await partialFile.exists()) await partialFile.delete();
       rethrow;
@@ -114,20 +166,13 @@ class OfflineAiService {
     await _engine?.dispose();
     _engine = null;
     _loadedModelPath = null;
-    final file = await _modelFile();
-    final candidates = <File>[file];
-    final documents = await getApplicationDocumentsDirectory();
-    candidates.add(File('${documents.path}/$modelFilename'));
-    final support = await getApplicationSupportDirectory();
-    candidates.add(File('${support.path}/$modelFilename'));
-    if (Platform.isAndroid && await _hasPublicStorageAccess()) {
-      candidates.add(File('/storage/emulated/0/Download/ArabicAITutor/$modelFilename'));
-    }
-    for (final candidate in candidates.toSet()) {
-      if (await candidate.exists()) await candidate.delete();
-      final partialFile = File('${candidate.path}.part');
-      if (await partialFile.exists()) await partialFile.delete();
-    }
+    final prefs = await SharedPreferences.getInstance();
+    final activePath = prefs.getString(_modelPathKey);
+    final modelFile = activePath == null ? await _modelFile() : File(activePath);
+    if (await modelFile.exists()) await modelFile.delete();
+    final partialFile = File('${modelFile.path}.part');
+    if (await partialFile.exists()) await partialFile.delete();
+    await prefs.remove(_modelPathKey);
   }
 
   static Stream<String> generate({

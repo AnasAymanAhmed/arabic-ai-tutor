@@ -1,5 +1,10 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:http/http.dart' as http;
 import 'offline_ai_service.dart';
 import 'storage.dart';
 
@@ -19,7 +24,7 @@ class SettingsPage extends StatefulWidget {
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
-class _SettingsPageState extends State<SettingsPage> {
+class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderStateMixin {
   late TextEditingController generalGeminiCtrl;
   late TextEditingController curriculumGeminiCtrl1;
   late TextEditingController curriculumGeminiCtrl2;
@@ -27,11 +32,18 @@ class _SettingsPageState extends State<SettingsPage> {
   late bool isDark;
   final List<bool> _showGeminiKeys = [false, false, false];
   bool _isModelDownloaded = false;
-  bool _isModelPersistent = false;
   bool _isDownloadingModel = false;
   double _downloadProgress = 0;
+  int _downloadedBytes = 0;
+  int? _totalBytes;
+  String? _modelPath;
+  int? _modelSize;
   String? _modelError;
+  final List<_KeyHealth> _keyHealth = List<_KeyHealth>.filled(3, const _KeyHealth.checking());
+  int? _selectedErrorKey;
+  late final AnimationController _pulseController;
   DateTime? _curriculumLastUpdated;
+  List<String> _curriculumFiles = const [];
   bool _isSyncingCurriculum = false;
   String? _curriculumSyncError;
 
@@ -43,6 +55,9 @@ class _SettingsPageState extends State<SettingsPage> {
     curriculumGeminiCtrl2 = TextEditingController(text: widget.settings['geminiCurriculumKey2'] ?? '');
     instCtrl = TextEditingController(text: widget.settings['customInstruction']);
     isDark = widget.settings['isDark'] ?? true;
+    _pulseController = AnimationController(vsync: this, duration: const Duration(milliseconds: 900))
+      ..repeat(reverse: true);
+    _checkApiKeys();
     _refreshModelStatus();
     _loadCurriculumStatus();
   }
@@ -53,17 +68,19 @@ class _SettingsPageState extends State<SettingsPage> {
     curriculumGeminiCtrl1.dispose();
     curriculumGeminiCtrl2.dispose();
     instCtrl.dispose();
+    _pulseController.dispose();
     super.dispose();
   }
 
   Future<void> _refreshModelStatus() async {
     try {
-      final downloaded = await OfflineAiService.isModelDownloaded();
-      final persistent = await OfflineAiService.isUsingPersistentPublicStorage();
+      final path = await OfflineAiService.downloadedModelPath();
+      final size = path == null ? null : await OfflineAiService.modelFileSize(path);
       if (mounted) {
         setState(() {
-          _isModelDownloaded = downloaded;
-          _isModelPersistent = persistent;
+          _modelPath = path;
+          _modelSize = size;
+          _isModelDownloaded = path != null;
         });
       }
     } catch (error) {
@@ -71,9 +88,57 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  List<String> get _apiKeys => [
+        generalGeminiCtrl.text.trim(),
+        curriculumGeminiCtrl1.text.trim(),
+        curriculumGeminiCtrl2.text.trim(),
+      ];
+
+  Future<void> _checkApiKeys() async {
+    setState(() {
+      _keyHealth.setAll(0, List<_KeyHealth>.filled(3, const _KeyHealth.checking()));
+      _selectedErrorKey = null;
+    });
+    final keys = _apiKeys;
+    final results = await Future.wait(keys.map(_checkApiKey));
+    if (mounted) setState(() => _keyHealth.setAll(0, results));
+  }
+
+  Future<_KeyHealth> _checkApiKey(String key) async {
+    final effectiveKey = AppStorage.resolveGeminiKey(key);
+    final uri = Uri.https(
+      'generativelanguage.googleapis.com',
+      '/v1beta/models/gemini-3.5-flash-lite',
+      {'key': effectiveKey},
+    );
+    try {
+      final response = await http.get(uri).timeout(const Duration(seconds: 5));
+      if (response.statusCode == 200) return const _KeyHealth.online();
+      if (response.statusCode == 429) return const _KeyHealth.error('انتهت الحصة المؤقتة');
+      if (response.statusCode == 400 || response.statusCode == 403) {
+        return const _KeyHealth.error('مفتاح غير صالح');
+      }
+      return _KeyHealth.error('تعذر التحقق (HTTP ${response.statusCode})');
+    } on TimeoutException {
+      return const _KeyHealth.error('انتهت مهلة الاتصال');
+    } on SocketException {
+      return const _KeyHealth.error('لا يوجد اتصال بالإنترنت');
+    } on IOException {
+      return const _KeyHealth.error('لا يوجد اتصال بالإنترنت');
+    } on http.ClientException {
+      return const _KeyHealth.error('لا يوجد اتصال بالإنترنت');
+    }
+  }
+
   Future<void> _loadCurriculumStatus() async {
     final updatedAt = await AppStorage.curriculumLastUpdated();
-    if (mounted) setState(() => _curriculumLastUpdated = updatedAt);
+    final files = await AppStorage.curriculumSyncedFiles();
+    if (mounted) {
+      setState(() {
+        _curriculumLastUpdated = updatedAt;
+        _curriculumFiles = files;
+      });
+    }
   }
 
   Future<void> _syncCurriculum() async {
@@ -86,8 +151,9 @@ class _SettingsPageState extends State<SettingsPage> {
       final result = await AppStorage.syncCurriculum();
       if (result.succeeded) {
         _curriculumLastUpdated = result.updatedAt;
+        _curriculumFiles = result.files;
         widget.settings['curriculumLastUpdated'] = result.updatedAt!.toIso8601String();
-        message = 'تم تحديث المنهج بنجاح.';
+        message = 'تم تحديث المنهج وحفظ ${result.files.length} ملفًا.';
       } else {
         _curriculumSyncError = result.error ?? 'تعذر تحديث المنهج.';
         message = _curriculumSyncError!;
@@ -104,21 +170,43 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
-  Future<void> _downloadModel() async {
+  Future<void> _chooseDownloadDirectory() async {
+    try {
+      final directory = await FilePicker.platform.getDirectoryPath();
+      if (directory != null) await _downloadModel(directory);
+    } catch (error) {
+      if (mounted) setState(() => _modelError = 'تعذر اختيار مجلد التنزيل: $error');
+    }
+  }
+
+  Future<void> _downloadModel(String? directoryPath) async {
     setState(() {
       _isDownloadingModel = true;
       _downloadProgress = 0;
+      _downloadedBytes = 0;
+      _totalBytes = null;
       _modelError = null;
     });
     try {
-      await OfflineAiService.downloadModel((progress) {
-        if (mounted) setState(() => _downloadProgress = progress);
-      });
-      final persistent = await OfflineAiService.isUsingPersistentPublicStorage();
+      await OfflineAiService.downloadModel(
+        (progress, downloaded, total) {
+          if (mounted) {
+            setState(() {
+              _downloadProgress = progress;
+              _downloadedBytes = downloaded;
+              _totalBytes = total;
+            });
+          }
+        },
+        directoryPath: directoryPath,
+      );
+      final path = await OfflineAiService.downloadedModelPath();
+      final size = path == null ? null : await OfflineAiService.modelFileSize(path);
       if (mounted) {
         setState(() {
-          _isModelDownloaded = true;
-          _isModelPersistent = persistent;
+          _modelPath = path;
+          _modelSize = size;
+          _isModelDownloaded = path != null;
         });
       }
     } catch (error) {
@@ -128,12 +216,40 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  Future<void> _relinkModel() async {
+    try {
+      final result = await FilePicker.platform.pickFiles(type: FileType.any, allowMultiple: false);
+      if (result == null) return;
+      if (result.files.isEmpty || result.files.first.path == null) {
+        throw FileSystemException('تعذر الوصول إلى الملف المحدد.');
+      }
+      final path = result.files.first.path!;
+      if (!path.toLowerCase().endsWith('.gguf')) {
+        throw const FormatException('اختر ملفًا بامتداد .gguf.');
+      }
+      await OfflineAiService.linkModelFile(path);
+      final size = await OfflineAiService.modelFileSize(path);
+      if (mounted) {
+        setState(() {
+          _modelPath = path;
+          _modelSize = size;
+          _isModelDownloaded = true;
+          _modelError = null;
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => _modelError = 'تعذر ربط النموذج: $error');
+    }
+  }
+
   Future<void> _deleteModel() async {
     try {
       await OfflineAiService.deleteModel();
       if (mounted) {
         setState(() {
           _isModelDownloaded = false;
+          _modelPath = null;
+          _modelSize = null;
           _downloadProgress = 0;
           _modelError = null;
         });
@@ -177,11 +293,8 @@ class _SettingsPageState extends State<SettingsPage> {
               },
             ),
             const Divider(),
-            ListTile(
-              leading: Icon(Icons.bar_chart, color: colorScheme.primary),
-              title: const Text('عدّاد الاستهلاك اليومي'),
-              subtitle: Text('الأسئلة المرسلة اليوم: ${widget.settings['usageCount'] ?? 0} سؤال'),
-            ),
+            _apiStatusCard(colorScheme),
+            const SizedBox(height: 12),
             Card(
               color: colorScheme.surfaceContainerLow,
               child: Padding(
@@ -201,10 +314,18 @@ class _SettingsPageState extends State<SettingsPage> {
                     const SizedBox(height: 8),
                     Text(
                       _curriculumLastUpdated == null
-                          ? 'لم تتم مزامنة المنهج بعد.'
-                          : 'آخر تحديث: ${_curriculumLastUpdated!.toLocal().toString().substring(0, 16).replaceFirst('T', ' ')}',
+                          ? 'لم تتم مزامنة المنهج عبر GitHub بعد.'
+                          : 'آخر تحديث: ${_formatCurriculumTimestamp(_curriculumLastUpdated!)}',
                       style: TextStyle(color: colorScheme.onSurfaceVariant),
                     ),
+                    if (_curriculumLastUpdated != null || _curriculumFiles.isNotEmpty) ...[
+                      const SizedBox(height: 5),
+                      Text(
+                        '${_curriculumFiles.length} ملفات محفوظة: '
+                        '${_curriculumFiles.map((file) => file.split('/').last).join(', ')}',
+                        style: TextStyle(color: colorScheme.onSurfaceVariant),
+                      ),
+                    ],
                     if (_curriculumSyncError != null) ...[
                       const SizedBox(height: 8),
                       Text(_curriculumSyncError!, style: TextStyle(color: colorScheme.error)),
@@ -279,36 +400,60 @@ class _SettingsPageState extends State<SettingsPage> {
                     const SizedBox(height: 8),
                     Text(
                       _isDownloadingModel
-                          ? 'جارٍ التنزيل: ${(100 * _downloadProgress).round()}%'
+                          ? 'جارٍ التنزيل: ${(100 * _downloadProgress).round()}% '
+                              '(${_formatBytes(_downloadedBytes)}'
+                              '${_totalBytes == null ? '' : ' / ${_formatBytes(_totalBytes!)}'})'
                           : _isModelDownloaded
-                              ? _isModelPersistent
-                                  ? 'النموذج محفوظ في مجلد Downloads العام ولن يُحذف عند إعادة تثبيت التطبيق.'
-                                  : 'النموذج محفوظ داخل التطبيق؛ امنح إذن التخزين العام لحفظه عبر إعادة التثبيت.'
-                              : 'نزّل النموذج لاستخدام الذكاء الاصطناعي دون اتصال.',
+                              ? '🟢 النموذج متصل وجاهز للعمل بدون نت'
+                              : 'اختر مجلدًا لحفظ النموذج، أو أعد ربط ملف موجود على الهاتف.',
                       style: TextStyle(color: colorScheme.onSurfaceVariant),
                     ),
+                    if (_modelPath != null) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '$_modelPath${_modelSize == null ? '' : '  •  ${_formatBytes(_modelSize!)}'}',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              textDirection: TextDirection.ltr,
+                              style: TextStyle(color: colorScheme.onSurfaceVariant, fontSize: 12),
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'حذف النموذج',
+                            visualDensity: VisualDensity.compact,
+                            onPressed: _isDownloadingModel ? null : _deleteModel,
+                            icon: const Icon(Icons.delete_outline, size: 19),
+                          ),
+                        ],
+                      ),
+                    ],
                     if (_isDownloadingModel) ...[
                       const SizedBox(height: 12),
-                      LinearProgressIndicator(value: _downloadProgress),
+                      LinearProgressIndicator(value: _totalBytes == null ? null : _downloadProgress),
                     ],
                     if (_modelError != null) ...[
                       const SizedBox(height: 8),
                       Text(_modelError!, style: TextStyle(color: colorScheme.error)),
                     ],
                     const SizedBox(height: 12),
-                    Align(
-                      alignment: AlignmentDirectional.centerEnd,
-                      child: _isModelDownloaded
-                          ? OutlinedButton.icon(
-                              onPressed: _isDownloadingModel ? null : _deleteModel,
-                              icon: const Icon(Icons.delete_outline),
-                              label: const Text('حذف النموذج'),
-                            )
-                          : FilledButton.icon(
-                              onPressed: _isDownloadingModel ? null : _downloadModel,
-                              icon: const Icon(Icons.download),
-                              label: const Text('تنزيل النموذج'),
-                            ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        FilledButton.icon(
+                          onPressed: _isDownloadingModel ? null : _chooseDownloadDirectory,
+                          icon: const Icon(Icons.folder_open),
+                          label: const Text('اختيار مجلد التحميل وتنزيل النموذج'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: _isDownloadingModel ? null : _relinkModel,
+                          icon: const Icon(Icons.attach_file),
+                          label: const Text('تحديد ملف النموذج الموجود على الهاتف'),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -367,6 +512,118 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  String _formatCurriculumTimestamp(DateTime timestamp) {
+    final local = timestamp.toLocal();
+    final now = DateTime.now();
+    final date = DateUtils.isSameDay(local, now)
+        ? 'اليوم'
+        : '${local.year}/${local.month.toString().padLeft(2, '0')}/${local.day.toString().padLeft(2, '0')}';
+    final hour = local.hour % 12 == 0 ? 12 : local.hour % 12;
+    final time =
+        '${hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')} ${local.hour < 12 ? 'ص' : 'م'}';
+    return '$date $time';
+  }
+
+  Widget _apiStatusCard(ColorScheme colorScheme) {
+    const labels = ['مفتاح 1\n(الوضع العام)', 'مفتاح 2\n(المنهج الأساسي)', 'مفتاح 3\n(احتياطي المنهج)'];
+    return Card(
+      color: colorScheme.surfaceContainerLow,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                Icon(Icons.cloud_done_outlined, color: colorScheme.primary),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'حالة المفاتيح وسيرفر جوجل',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'إعادة التحقق',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _checkApiKeys,
+                  icon: const Icon(Icons.refresh),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: List.generate(3, (index) {
+                final health = _keyHealth[index];
+                final color = switch (health.status) {
+                  _KeyStatus.checking => const Color(0xFFFBBF24),
+                  _KeyStatus.online => const Color(0xFF22C55E),
+                  _KeyStatus.error => const Color(0xFFEF4444),
+                };
+                return Expanded(
+                  child: GestureDetector(
+                    onTap: health.status == _KeyStatus.error
+                        ? () => setState(() => _selectedErrorKey = index)
+                        : null,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Column(
+                        children: [
+                          AnimatedBuilder(
+                            animation: _pulseController,
+                            builder: (context, _) {
+                              final pulse = health.status == _KeyStatus.checking
+                                  ? 0.35 + (_pulseController.value * 0.55)
+                                  : 1.0;
+                              return Container(
+                                width: 22,
+                                height: 22,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: color.withValues(alpha: pulse),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: color.withValues(alpha: health.status == _KeyStatus.checking ? pulse * .55 : .45),
+                                      blurRadius: health.status == _KeyStatus.checking ? 15 : 12,
+                                      spreadRadius: 1,
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+                          const SizedBox(height: 10),
+                          Text(labels[index], textAlign: TextAlign.center, style: const TextStyle(fontSize: 12)),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              }),
+            ),
+            if (_selectedErrorKey != null && _keyHealth[_selectedErrorKey!].error != null) ...[
+              const SizedBox(height: 8),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Text(
+                  _keyHealth[_selectedErrorKey!].error!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: colorScheme.error, fontSize: 13),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _formatBytes(int bytes) {
+    final megabytes = bytes / (1024 * 1024);
+    if (megabytes >= 1024) return '${(megabytes / 1024).toStringAsFixed(2)} GB';
+    return '${megabytes.toStringAsFixed(1)} MB';
+  }
+
   Widget _apiKeyField({
     required TextEditingController controller,
     required int index,
@@ -396,4 +653,19 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
     );
   }
+}
+
+enum _KeyStatus { checking, online, error }
+
+class _KeyHealth {
+  final _KeyStatus status;
+  final String? error;
+
+  const _KeyHealth.checking()
+      : status = _KeyStatus.checking,
+        error = null;
+  const _KeyHealth.online()
+      : status = _KeyStatus.online,
+        error = null;
+  const _KeyHealth.error(this.error) : status = _KeyStatus.error;
 }
