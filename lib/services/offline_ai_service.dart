@@ -74,13 +74,6 @@ class OfflineAiService {
     await prefs.setString(_modelPathKey, file.path);
   }
 
-  static Future<String?> linkedModelPath() async {
-    final prefs = await SharedPreferences.getInstance();
-    final path = prefs.getString(_modelPathKey);
-    if (path == null || !await _isValidModel(File(path))) return null;
-    return path;
-  }
-
   static Future<int?> modelFileSize(String path) async {
     final file = File(path);
     return await file.exists() ? file.length() : null;
@@ -94,10 +87,6 @@ class OfflineAiService {
     );
     return String.fromCharCodes(header) == 'GGUF';
   }
-
-  static Future<bool> isModelDownloaded() async => downloadedModelPath() != null;
-  static Future<bool> isUsingPersistentPublicStorage() async =>
-      Platform.isAndroid && await _hasPublicStorageAccess();
 
   static Future<void> downloadModel(
     void Function(double progress, int receivedBytes, int? totalBytes) onProgress, {

@@ -4,8 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:image_cropper/image_cropper.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
-import 'chat_attachment.dart';
-import 'curriculum.dart';
+import '../models/chat_attachment.dart';
+import '../models/curriculum.dart';
 
 class ChatInput extends StatefulWidget {
   final TextEditingController controller;

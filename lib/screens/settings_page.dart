@@ -5,8 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:http/http.dart' as http;
-import 'offline_ai_service.dart';
-import 'storage.dart';
+import '../services/offline_ai_service.dart';
+import '../storage/app_storage.dart';
 
 class SettingsPage extends StatefulWidget {
   final Map<String, dynamic> settings;
