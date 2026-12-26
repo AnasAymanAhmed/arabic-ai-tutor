@@ -23,25 +23,6 @@ jobs:
           sed -i '/<application/i\    <uses-permission android:name="android.permission.INTERNET"/>' android/app/src/main/AndroidManifest.xml
           sed -i 's/android:label="[^"]*"/android:label="ذاكرلي"/' android/app/src/main/AndroidManifest.xml
           sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/' android/app/build.gradle.kts || sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 24/' android/app/build.gradle
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-
-          pattern = re.compile(
-              r'^([ \t]*compileSdk(?:Version)?[ \t]*(?:=[ \t]*|[ \t]+))'
-              r'(?:flutter\.compileSdkVersion|36|37)(?=[ \t]*(?://.*)?$)',
-              re.MULTILINE,
-          )
-          updated = False
-          for path in (Path("android/app/build.gradle.kts"), Path("android/app/build.gradle")):
-              if path.exists():
-                  content, count = pattern.subn(r"\g<1>37", path.read_text())
-                  if count:
-                      path.write_text(content)
-                      updated = True
-          if not updated:
-              raise SystemExit("Could not find a supported Android compileSdk setting to update")
-          PY
           python3 tooling/configure_android_manifest.py
       - name: Generate launcher icon
         run: dart run flutter_launcher_icons
@@ -49,7 +30,17 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-        run: flutter build apk --release --target-platform android-arm64 --dart-define=GEMINI_API_KEY="$GEMINI_API_KEY" --dart-define=GROQ_API_KEY="$GROQ_API_KEY"
+        run: |
+          sdkmanager "platforms;android-37" "build-tools;37.0.0"
+          if [ -f android/app/build.gradle.kts ]; then
+            printf '\nandroid {\n    compileSdk = 37\n}\n' >> android/app/build.gradle.kts
+            cat android/app/build.gradle.kts
+          fi
+          if [ -f android/app/build.gradle ]; then
+            printf '\nandroid {\n    compileSdkVersion 37\n}\n' >> android/app/build.gradle
+            cat android/app/build.gradle
+          fi
+          flutter build apk --release --target-platform android-arm64 --dart-define=GEMINI_API_KEY="$GEMINI_API_KEY" --dart-define=GROQ_API_KEY="$GROQ_API_KEY"
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
