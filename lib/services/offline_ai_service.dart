@@ -9,7 +9,7 @@ class OfflineAiService {
   static const String modelFilename = 'Qwen2.5-1.5B-Instruct_seq128_q8_ekv1280.task';
   static const String _modelKeyPrefix = 'qwen2.5-1.5b-instruct';
   static const String _modelPathKey = 'offline_model_path';
-  static const int _contextLength = 256;
+  static const int _contextLength = 1024;
 
   static bool _isInitialized = false;
   static InferenceModel? _model;

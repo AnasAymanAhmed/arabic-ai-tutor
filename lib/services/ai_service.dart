@@ -71,7 +71,8 @@ class AiService {
               ? extractedText
               : '$combinedPrompt\n\nالنص المستخرج من الصورة:\n$extractedText';
         } else if (combinedPrompt.isEmpty) {
-          yield 'تعذر قراءة نص واضح من الصورة محليًا. جرّب صورة أوضح أو اكتب السؤال مباشرة.';
+          yield '⚠️ قارئ الصور الأوفلاين يدعم الصور الإنجليزية (English / Math / Science) فقط. '
+              'لحل الصور العربية، يرجى استخدام وضع المنهج أو العام.';
           return;
         }
       }
@@ -79,6 +80,11 @@ class AiService {
       if (combinedPrompt.isEmpty) {
         yield 'اكتب سؤالك أو أرفق صورة واضحة للبدء.';
         return;
+      }
+
+      // Safely cap prompt + OCR text so input_size never exceeds maxTokens.
+      if (combinedPrompt.length > 600) {
+        combinedPrompt = combinedPrompt.substring(0, 600).trim();
       }
 
       final snippet = await AppStorage.searchCurriculumSnippet(
@@ -114,6 +120,11 @@ class AiService {
         'أسلوب الإجابة: ابدأ دائمًا بجملة أولى موجزة تحتوي على **الإجابة الأساسية المباشرة بخط عريض (**...**)**، '
         'ثم اتبعها بنقاط منظمة بعناوين فرعية عريضة.';
 
+    const bilingualRule =
+        'قاعدة الإجابة ثنائية اللغة (مهم جدًا): إذا كان السؤال يتعلق بمواد المنهج الإنجليزي (English / Math / Science)، '
+        'حتى لو سأل الطالب بالعربية، افهم سؤاله بالعربية وطابقه مع المنهج الإنجليزي، ثم اكتب كل جزء من الإجابة '
+        'بـ**الإنجليزية أولًا**، متبوعًا مباشرة في **السطر التالي أسفله** بـ**ترجمته وشرحه بالعربية** (تنسيق ثنائي اللغة سطرًا بسطر).';
+
     // 5. Skill-governed chat session
     if (activeSkill != null) {
       final skillPrompt =
@@ -134,6 +145,9 @@ class AiService {
     // 2. Curriculum mode with strict 7-subject isolation & smart key failover
     if (modelType == 'gemini-curriculum' || modelType == 'curriculum-mode') {
       final subject = CurriculumSubject.byId(subjectId);
+      final isEnglishCurriculum =
+          subject.id == 'english' || subject.id == 'math' || subject.id == 'science';
+      final subjectBilingualRule = isEnglishCurriculum ? '$bilingualRule\n' : '';
       final sqliteBookContent = await AppStorage.getBookContentForSubject(subject.id);
       final isolatedContent = AppCurriculum.contentForSubject(
         subject.id,
@@ -144,12 +158,14 @@ class AiService {
       final curriculumPrompt = isolatedContent.isNotEmpty
           ? 'أنت مدرس خبير لمادة ${subject.arabicName} (${subject.label}) للصف الأول الثانوي في المنهج المصري. '
               'ادخل في الإجابة مباشرة بدون مقدمات ترحيبية أو خواتيم إنشائية.\n'
+              '$subjectBilingualRule'
               '$onlineAnswerStyleRules\n'
               '$_mathScienceSolvingRules$extra\n'
               'المحتوى المرجعي الخاص بهذه المادة فقط:\n$isolatedContent'
           : 'أنت مدرس خبير لمادة ${subject.arabicName} (${subject.label}) للصف الأول الثانوي (Grade 10) في المنهج المصري. '
               'ادخل في الإجابة مباشرة بدون مقدمات ترحيبية أو خواتيم إنشائية، '
               'وأجب بسلاسة اعتمادًا على المنهج المصري للصف الأول الثانوي لهذه المادة.\n'
+              '$subjectBilingualRule'
               '$onlineAnswerStyleRules\n'
               '$_mathScienceSolvingRules$extra';
 
@@ -170,6 +186,7 @@ class AiService {
       final generalPrompt =
           'أنت مدرس خبير لجميع مواد الصف الأول الثانوي في المنهج المصري. '
           'ادخل في الإجابة مباشرة بدون مقدمات أو خواتيم.\n'
+          '$bilingualRule\n'
           '$onlineAnswerStyleRules\n'
           '$_mathScienceSolvingRules$extra';
       yield* _streamGeneralWithFallback(
