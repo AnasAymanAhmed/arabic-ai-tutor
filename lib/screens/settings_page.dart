@@ -468,7 +468,7 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
                 widget.settings['customInstruction'] = instCtrl.text.trim();
                 widget.settings['isDark'] = isDark;
                 await AppStorage.saveSettings(widget.settings);
-                if (mounted) Navigator.pop(context, true);
+                if (context.mounted) Navigator.pop(context, true);
               },
               icon: const Icon(Icons.save),
               label: const Text('حفظ الإعدادات'),
