@@ -28,20 +28,19 @@ class SettingsPage extends StatefulWidget {
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
-class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderStateMixin {
+class _SettingsPageState extends State<SettingsPage> {
   late TextEditingController generalGeminiCtrl;
   late TextEditingController curriculumGeminiCtrl1;
   late TextEditingController curriculumGeminiCtrl2;
   late TextEditingController instCtrl;
   late bool isDark;
+  late double chatFontSize;
   final List<bool> _showGeminiKeys = [false, false, false];
   bool _isModelDownloaded = false;
   String? _modelPath;
   int? _modelSize;
   String? _modelError;
   final List<_KeyHealth> _keyHealth = List<_KeyHealth>.filled(3, const _KeyHealth.checking());
-  int? _selectedErrorKey;
-  late final AnimationController _pulseController;
   DateTime? _curriculumLastUpdated;
   List<String> _curriculumFiles = const [];
   bool _isSyncingCurriculum = false;
@@ -55,8 +54,7 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
     curriculumGeminiCtrl2 = TextEditingController(text: widget.settings['geminiCurriculumKey2'] ?? '');
     instCtrl = TextEditingController(text: widget.settings['customInstruction']);
     isDark = widget.settings['isDark'] ?? true;
-    _pulseController = AnimationController(vsync: this, duration: const Duration(milliseconds: 900))
-      ..repeat(reverse: true);
+    chatFontSize = ((widget.settings['chatFontSize'] as num?)?.toDouble() ?? 16.0).clamp(13.0, 22.0);
     _checkApiKeys();
     _refreshModelStatus();
     _loadCurriculumStatus();
@@ -68,7 +66,6 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
     curriculumGeminiCtrl1.dispose();
     curriculumGeminiCtrl2.dispose();
     instCtrl.dispose();
-    _pulseController.dispose();
     super.dispose();
   }
 
@@ -97,7 +94,6 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
   Future<void> _checkApiKeys() async {
     setState(() {
       _keyHealth.setAll(0, List<_KeyHealth>.filled(3, const _KeyHealth.checking()));
-      _selectedErrorKey = null;
     });
     final keys = _apiKeys;
     final results = await Future.wait(keys.map(_checkApiKey));
@@ -223,6 +219,52 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
     }
   }
 
+  Future<void> _pasteAndDistributeKeys() async {
+    final clipboard = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = clipboard?.text ?? '';
+    final matches = RegExp(r'AIza[0-9A-Za-z_-]{30,}')
+        .allMatches(text)
+        .map((m) => m.group(0)!)
+        .toList();
+    if (matches.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('لم يتم العثور على مفاتيح Gemini صالحة في الحافظة.'),
+          ),
+        );
+      }
+      return;
+    }
+    final controllers = [
+      generalGeminiCtrl,
+      curriculumGeminiCtrl1,
+      curriculumGeminiCtrl2,
+    ];
+    for (var i = 0; i < matches.length && i < controllers.length; i++) {
+      controllers[i].text = matches[i];
+    }
+    final count = matches.length > 3 ? 3 : matches.length;
+    if (mounted) {
+      setState(() {});
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('تم توزيع $count من أصل 3 مفاتيح، جارٍ الفحص...')),
+      );
+    }
+    await _checkApiKeys();
+  }
+
+  String _apiKeysSummary() {
+    final checking = _keyHealth.where((k) => k.status == _KeyStatus.checking).length;
+    if (checking == 3) return 'جارٍ فحص المفاتيح...';
+    final online = _keyHealth.where((k) => k.status == _KeyStatus.online).length;
+    final errors = _keyHealth.where((k) => k.status == _KeyStatus.error).length;
+    if (online == 3) return '3 من 3 مفاتيح شغالة';
+    if (checking > 0) return '$online شغالين • $checking جارٍ الفحص';
+    if (online == 0) return 'لا توجد مفاتيح شغالة • $errors متوقف';
+    return '$online شغالين • $errors متوقف';
+  }
+
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
@@ -245,9 +287,71 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
                 widget.onThemeChanged(val);
               },
             ),
-            const Divider(),
-            _apiStatusCard(colorScheme),
-            const SizedBox(height: 12),
+            const SizedBox(height: 8),
+            Card(
+              color: colorScheme.surfaceContainerLow,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.format_size_rounded, color: colorScheme.primary),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'حجم خط المحادثة',
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                        ),
+                        Text(
+                          chatFontSize.toStringAsFixed(1),
+                          style: TextStyle(
+                            fontFamily: 'Cairo',
+                            fontWeight: FontWeight.w700,
+                            color: colorScheme.primary,
+                          ),
+                        ),
+                      ],
+                    ),
+                    Slider(
+                      value: chatFontSize,
+                      min: 13.0,
+                      max: 22.0,
+                      divisions: 18,
+                      label: chatFontSize.toStringAsFixed(1),
+                      onChanged: (val) {
+                        setState(() => chatFontSize = val);
+                        widget.settings['chatFontSize'] = val;
+                      },
+                      onChangeEnd: (val) async {
+                        widget.settings['chatFontSize'] = val;
+                        await AppStorage.saveSettings(widget.settings);
+                      },
+                    ),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: colorScheme.surfaceContainerHigh,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        'معاينة: مرحبًا بك في ذاكرلي! هذا شكل الخط في المحادثة.',
+                        style: TextStyle(
+                          fontFamily: 'Cairo',
+                          fontSize: chatFontSize,
+                          height: 1.7,
+                          color: colorScheme.onSurface,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const Divider(height: 24),
             Card(
               color: colorScheme.surfaceContainerLow,
               child: Padding(
@@ -303,22 +407,66 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
               ),
             ),
             const SizedBox(height: 12),
-            _apiKeyField(
-              controller: generalGeminiCtrl,
-              index: 0,
-              label: 'Gemini API — مفتاح 1 (الوضع العام)',
-            ),
-            const SizedBox(height: 12),
-            _apiKeyField(
-              controller: curriculumGeminiCtrl1,
-              index: 1,
-              label: 'Gemini API — مفتاح 2 (المنهج الأساسي)',
-            ),
-            const SizedBox(height: 12),
-            _apiKeyField(
-              controller: curriculumGeminiCtrl2,
-              index: 2,
-              label: 'Gemini API — مفتاح 3 (احتياطي المنهج)',
+            Card(
+              color: colorScheme.surfaceContainerLow,
+              clipBehavior: Clip.antiAlias,
+              child: ExpansionTile(
+                initiallyExpanded: false,
+                leading: Icon(Icons.key_rounded, color: colorScheme.primary),
+                title: Text(
+                  'مفاتيح الذكاء الاصطناعي (Gemini API)',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                subtitle: Text(
+                  _apiKeysSummary(),
+                  style: TextStyle(
+                    fontFamily: 'Cairo',
+                    fontSize: 12.5,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                childrenPadding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.tonalIcon(
+                          onPressed: _pasteAndDistributeKeys,
+                          icon: const Icon(Icons.auto_fix_high_rounded, size: 18),
+                          label: const Text(
+                            'لصق وتوزيع الـ 3 مفاتيح تلقائيًا',
+                            style: TextStyle(fontFamily: 'Cairo'),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton(
+                        tooltip: 'إعادة التحقق',
+                        onPressed: _checkApiKeys,
+                        icon: const Icon(Icons.refresh),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  _apiKeyField(
+                    controller: generalGeminiCtrl,
+                    index: 0,
+                    label: 'Gemini API — مفتاح 1 (الوضع العام)',
+                  ),
+                  const SizedBox(height: 12),
+                  _apiKeyField(
+                    controller: curriculumGeminiCtrl1,
+                    index: 1,
+                    label: 'Gemini API — مفتاح 2 (المنهج الأساسي)',
+                  ),
+                  const SizedBox(height: 12),
+                  _apiKeyField(
+                    controller: curriculumGeminiCtrl2,
+                    index: 2,
+                    label: 'Gemini API — مفتاح 3 (احتياطي المنهج)',
+                  ),
+                ],
+              ),
             ),
             const SizedBox(height: 14),
             Card(
@@ -476,6 +624,7 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
                 widget.settings['geminiCurriculumKey2'] = curriculumGeminiCtrl2.text.trim();
                 widget.settings['customInstruction'] = instCtrl.text.trim();
                 widget.settings['isDark'] = isDark;
+                widget.settings['chatFontSize'] = chatFontSize;
                 await AppStorage.saveSettings(widget.settings);
                 if (context.mounted) Navigator.pop(context, true);
               },
@@ -533,100 +682,6 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
     return '$date $time';
   }
 
-  Widget _apiStatusCard(ColorScheme colorScheme) {
-    const labels = ['مفتاح 1\n(الوضع العام)', 'مفتاح 2\n(المنهج الأساسي)', 'مفتاح 3\n(احتياطي المنهج)'];
-    return Card(
-      color: colorScheme.surfaceContainerLow,
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          children: [
-            Row(
-              children: [
-                Icon(Icons.cloud_done_outlined, color: colorScheme.primary),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    'حالة المفاتيح وسيرفر جوجل',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'إعادة التحقق',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: _checkApiKeys,
-                  icon: const Icon(Icons.refresh),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: List.generate(3, (index) {
-                final health = _keyHealth[index];
-                final color = switch (health.status) {
-                  _KeyStatus.checking => const Color(0xFFFBBF24),
-                  _KeyStatus.online => const Color(0xFF22C55E),
-                  _KeyStatus.error => const Color(0xFFEF4444),
-                };
-                return Expanded(
-                  child: GestureDetector(
-                    onTap: health.status == _KeyStatus.error
-                        ? () => setState(() => _selectedErrorKey = index)
-                        : null,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                      child: Column(
-                        children: [
-                          AnimatedBuilder(
-                            animation: _pulseController,
-                            builder: (context, _) {
-                              final pulse = health.status == _KeyStatus.checking
-                                  ? 0.35 + (_pulseController.value * 0.55)
-                                  : 1.0;
-                              return Container(
-                                width: 22,
-                                height: 22,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: color.withValues(alpha: pulse),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: color.withValues(alpha: health.status == _KeyStatus.checking ? pulse * .55 : .45),
-                                      blurRadius: health.status == _KeyStatus.checking ? 15 : 12,
-                                      spreadRadius: 1,
-                                    ),
-                                  ],
-                                ),
-                              );
-                            },
-                          ),
-                          const SizedBox(height: 10),
-                          Text(labels[index], textAlign: TextAlign.center, style: const TextStyle(fontSize: 12)),
-                        ],
-                      ),
-                    ),
-                  ),
-                );
-              }),
-            ),
-            if (_selectedErrorKey != null && _keyHealth[_selectedErrorKey!].error != null) ...[
-              const SizedBox(height: 8),
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: Text(
-                  _keyHealth[_selectedErrorKey!].error!,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: colorScheme.error, fontSize: 13),
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
   String _formatBytes(int bytes) {
     final megabytes = bytes / (1024 * 1024);
     if (megabytes >= 1024) return '${(megabytes / 1024).toStringAsFixed(2)} GB';
@@ -639,27 +694,52 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
     required String label,
   }) {
     final visible = _showGeminiKeys[index];
-    return TextField(
-      controller: controller,
-      obscureText: !visible,
-      decoration: InputDecoration(
-        labelText: label,
-        suffixIcon: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            IconButton(
-              tooltip: visible ? 'إخفاء المفتاح' : 'إظهار المفتاح',
-              onPressed: () => setState(() => _showGeminiKeys[index] = !visible),
-              icon: Icon(visible ? Icons.visibility_off : Icons.visibility),
+    final health = _keyHealth[index];
+    final dotColor = switch (health.status) {
+      _KeyStatus.checking => const Color(0xFFFBBF24),
+      _KeyStatus.online => const Color(0xFF22C55E),
+      _KeyStatus.error => const Color(0xFFEF4444),
+    };
+    return Row(
+      children: [
+        Tooltip(
+          message: health.error ??
+              (health.status == _KeyStatus.online ? 'شغال' : 'جارٍ الفحص...'),
+          child: Container(
+            width: 10,
+            height: 10,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: dotColor,
             ),
-            IconButton(
-              tooltip: 'لصق المفتاح',
-              onPressed: () => _pasteKey(controller),
-              icon: const Icon(Icons.content_paste),
-            ),
-          ],
+          ),
         ),
-      ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: TextField(
+            controller: controller,
+            obscureText: !visible,
+            decoration: InputDecoration(
+              labelText: label,
+              suffixIcon: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: visible ? 'إخفاء المفتاح' : 'إظهار المفتاح',
+                    onPressed: () => setState(() => _showGeminiKeys[index] = !visible),
+                    icon: Icon(visible ? Icons.visibility_off : Icons.visibility),
+                  ),
+                  IconButton(
+                    tooltip: 'لصق المفتاح',
+                    onPressed: () => _pasteKey(controller),
+                    icon: const Icon(Icons.content_paste),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

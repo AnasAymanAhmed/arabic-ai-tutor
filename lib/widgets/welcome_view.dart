@@ -82,9 +82,9 @@ class _WelcomeViewState extends State<WelcomeView> {
                     color: isDark ? const Color(0xFF172033) : Colors.white,
                     boxShadow: [
                       BoxShadow(
-                        color: const Color(0xFF60A5FA).withValues(alpha: isDark ? 0.24 : 0.16),
-                        blurRadius: 34,
-                        spreadRadius: 2,
+                        color: const Color(0xFF60A5FA).withValues(alpha: isDark ? 0.14 : 0.08),
+                        blurRadius: 18,
+                        spreadRadius: 0,
                       ),
                     ],
                   ),
@@ -101,6 +101,7 @@ class _WelcomeViewState extends State<WelcomeView> {
                     textAlign: TextAlign.center,
                     textDirection: TextDirection.rtl,
                     style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                          fontFamily: 'Cairo',
                           color: Colors.white,
                           fontWeight: FontWeight.w700,
                           height: 1.35,
@@ -113,6 +114,7 @@ class _WelcomeViewState extends State<WelcomeView> {
                   textAlign: TextAlign.center,
                   textDirection: TextDirection.rtl,
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        fontFamily: 'Cairo',
                         color: colorScheme.onSurfaceVariant,
                         height: 1.7,
                       ),
@@ -163,6 +165,7 @@ class _WelcomeViewState extends State<WelcomeView> {
                                   textAlign: TextAlign.start,
                                   locale: const Locale('ar'),
                                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                        fontFamily: 'Cairo',
                                         color: colorScheme.onSurface,
                                         fontWeight: FontWeight.w500,
                                         height: 1.55,

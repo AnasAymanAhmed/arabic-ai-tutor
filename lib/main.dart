@@ -146,6 +146,7 @@ class _ChatScreenState extends State<ChatScreen> {
   Map<String, dynamic>? _activeChat;
   bool _isLoading = false;
   bool _showScrollBtn = false;
+  bool _isScrolled = false;
   StreamSubscription<String>? _streamSub;
   StreamSubscription<List<SharedMediaFile>>? _sharingSubscription;
   bool _initialShareHandled = false;
@@ -165,7 +166,13 @@ class _ChatScreenState extends State<ChatScreen> {
       final position = _scrollController.position;
       final scrollOffset = position.maxScrollExtent - position.pixels;
       final shouldShow = messages.isNotEmpty && scrollOffset > 100;
-      if (_showScrollBtn != shouldShow) setState(() => _showScrollBtn = shouldShow);
+      final scrolled = messages.isNotEmpty && position.pixels > 4;
+      if (_showScrollBtn != shouldShow || _isScrolled != scrolled) {
+        setState(() {
+          _showScrollBtn = shouldShow;
+          _isScrolled = scrolled;
+        });
+      }
     });
     _sharingSubscription = ReceiveSharingIntent.instance.getMediaStream().listen(
       (media) {
@@ -762,6 +769,16 @@ class _ChatScreenState extends State<ChatScreen> {
     return Scaffold(
       appBar: AppBar(
         centerTitle: true,
+        bottom: _isScrolled
+            ? PreferredSize(
+                preferredSize: const Size.fromHeight(1),
+                child: Divider(
+                  height: 1,
+                  thickness: 1,
+                  color: colorScheme.outlineVariant.withValues(alpha: 0.35),
+                ),
+              )
+            : null,
         title: InkWell(
           key: _modePillKey,
           borderRadius: BorderRadius.circular(24),
@@ -770,7 +787,7 @@ class _ChatScreenState extends State<ChatScreen> {
             duration: const Duration(milliseconds: 220),
             padding: const EdgeInsetsDirectional.only(start: 14, end: 10, top: 6, bottom: 6),
             decoration: BoxDecoration(
-              color: colorScheme.surface,
+              color: colorScheme.surfaceContainerHigh,
               borderRadius: BorderRadius.circular(24),
               border: Border.all(
                 color: _activeSkill != null
@@ -838,6 +855,7 @@ class _ChatScreenState extends State<ChatScreen> {
           ? Padding(
               padding: const EdgeInsets.only(bottom: 72),
               child: FloatingActionButton.small(
+                shape: const CircleBorder(),
                 onPressed: _scrollToBottom,
                 child: const Icon(Icons.arrow_downward_rounded),
               ),
@@ -865,6 +883,7 @@ class _ChatScreenState extends State<ChatScreen> {
                         msg: messages[idx],
                         isLastAi: messages[idx]['role'] == 'ai' && idx == messages.length - 1,
                         isLoading: _isLoading,
+                        fontSize: ((_settings['chatFontSize'] as num?)?.toDouble() ?? 16.0).clamp(13.0, 22.0),
                         onEdit: () {
                           final userIndex = messages[idx]['role'] == 'ai' ? idx - 1 : idx;
                           if (userIndex < 0 || messages[userIndex]['role'] != 'user') return;

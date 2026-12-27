@@ -387,6 +387,7 @@ class ChatInputState extends State<ChatInput> {
                       textInputAction: TextInputAction.send,
                       decoration: const InputDecoration(
                         hintText: 'اكتب سؤالك هنا...',
+                        hintStyle: TextStyle(fontFamily: 'Cairo'),
                         filled: false,
                         contentPadding: EdgeInsets.symmetric(vertical: 12, horizontal: 4),
                         border: InputBorder.none,
@@ -394,6 +395,7 @@ class ChatInputState extends State<ChatInput> {
                         focusedBorder: InputBorder.none,
                       ),
                       style: TextStyle(
+                        fontFamily: 'Cairo',
                         color: colorScheme.onSurface,
                         fontSize: 16,
                         height: 1.65,
