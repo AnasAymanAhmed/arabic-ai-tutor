@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -105,12 +106,14 @@ class MessageBubble extends StatelessWidget {
                               key: ValueKey('user-img-$i-${imageData[i].hashCode}'),
                               child: ClipRRect(
                                 borderRadius: BorderRadius.circular(16),
-                                child: Image.memory(
-                                  base64Decode(imageData[i]),
-                                  width: imageData.length == 1 ? 200 : 92,
-                                  height: imageData.length == 1 ? 200 : 92,
-                                  fit: BoxFit.cover,
-                                  gaplessPlayback: true,
+                                child: GestureDetector(
+                                  onTap: () => _showImageViewer(context, imageData[i]),
+                                  child: _imageWidget(
+                                    imageData[i],
+                                    width: imageData.length == 1 ? 200 : 92,
+                                    height: imageData.length == 1 ? 200 : 92,
+                                    fit: BoxFit.cover,
+                                  ),
                                 ),
                               ),
                             ),
@@ -310,7 +313,7 @@ class MessageBubble extends StatelessWidget {
                   ),
                 );
               }(),
-            if (!isStreamingThis && text.isNotEmpty) ...[
+            if (isLastAi && !isLoading && text.isNotEmpty) ...[
               const SizedBox(height: 6),
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,
@@ -348,16 +351,54 @@ class MessageBubble extends StatelessWidget {
   List<String> _imageData() {
     final images = msg['images'];
     if (images is List) {
-      return images
-          .whereType<Map>()
-          .map((image) => image['imageBase64'])
-          .whereType<String>()
-          .take(4)
-          .toList();
+      return images.whereType<Map>().take(4).map((image) {
+        if (image['imagePath'] is String) return 'file:${image['imagePath']}';
+        return image['imageBase64'] as String? ?? '';
+      }).where((value) => value.isNotEmpty).toList();
     }
+    if (msg['imagePath'] is String) return ['file:${msg['imagePath']}'];
     return msg['imageBase64'] is String
         ? [msg['imageBase64'] as String]
         : const [];
+  }
+
+  Widget _imageWidget(
+    String value, {
+    double? width,
+    double? height,
+    BoxFit fit = BoxFit.contain,
+  }) {
+    if (value.startsWith('file:')) {
+      return Image.file(
+        File(value.substring(5)),
+        width: width,
+        height: height,
+        fit: fit,
+        errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_outlined),
+      );
+    }
+    return Image.memory(
+      base64Decode(value),
+      width: width,
+      height: height,
+      fit: fit,
+      gaplessPlayback: true,
+    );
+  }
+
+  void _showImageViewer(BuildContext context, String image) {
+    showDialog<void>(
+      context: context,
+      builder: (context) => Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.all(12),
+        child: InteractiveViewer(
+          minScale: 0.8,
+          maxScale: 5,
+          child: _imageWidget(image),
+        ),
+      ),
+    );
   }
 
   Widget _buildAiResponse(
@@ -528,8 +569,7 @@ class MessageBubble extends StatelessWidget {
       ),
       code: TextStyle(
         fontSize: fontSize - 1,
-        fontFamily: 'Cairo',
-        fontFamilyFallback: const ['Roboto'],
+        fontFamily: 'monospace',
         color: accent,
         backgroundColor: codeBg,
       ),
@@ -588,7 +628,7 @@ class MessageBubble extends StatelessWidget {
                 textDirection: _directionFor(paragraphs[i].trim()),
                 child: MarkdownBody(
                   data: paragraphs[i].trim(),
-                  selectable: false,
+                  selectable: true,
                   styleSheet: styleSheet,
                   extensionSet: extensionSet,
                   builders: builders,

@@ -89,6 +89,34 @@ void main() {
     expect(AppCurriculum.searchSavedContent('not-in-the-curriculum'), isEmpty);
   });
 
+  test('normalizes Arabic lesson searches and ignores stopwords', () {
+    final content = CurriculumContent.fromJson(
+      jsonEncode({
+        'schema_version': 1,
+        'grade': 'الصف الأول الثانوي',
+        'system_instructions': {'tutor': 'تعليمات المدرس', 'debate': 'تعليمات الحوار'},
+        'lessons': [
+          {
+            'subject': 'اللغة العربية',
+            'title': 'الطالبة',
+            'content': 'إِنَّ الطَّالِبَةَ تَسْعَى إلى الهُدَى.',
+          },
+        ],
+      }),
+    );
+    AppCurriculum.activate(content);
+
+    expect(AppCurriculum.searchSavedContent('الطالبه تسعى الهدى'), contains('إِنَّ الطَّالِبَةَ'));
+    expect(AppCurriculum.searchSavedContent('the من هل'), isEmpty);
+    expect(AppCurriculum.relevantContent(''), isEmpty);
+    expect(AppCurriculum.relevantContent('unrelated query'), isEmpty);
+    expect(AppCurriculum.contentForSubject('arabic', ''), isEmpty);
+    expect(
+      AppCurriculum.contentForSubject('arabic', 'الطالبه'),
+      contains('إِنَّ الطَّالِبَةَ'),
+    );
+  });
+
   test('indexes dynamically named Markdown and JSON books', () {
     final content = CurriculumContent.fromJson(
       jsonEncode({

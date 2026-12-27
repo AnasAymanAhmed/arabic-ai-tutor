@@ -1,24 +1,44 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../models/curriculum.dart';
+import '../models/curriculum_subject.dart';
 
 class WelcomeView extends StatefulWidget {
   final ValueChanged<String> onQuestionSelected;
+  final String modelType;
+  final CurriculumSubject subject;
 
-  const WelcomeView({super.key, required this.onQuestionSelected});
+  const WelcomeView({
+    super.key,
+    required this.onQuestionSelected,
+    required this.modelType,
+    required this.subject,
+  });
 
   @override
   State<WelcomeView> createState() => _WelcomeViewState();
 }
 
 class _WelcomeViewState extends State<WelcomeView> {
-  late final String _greeting;
-  late final String _subtitle;
-  late final List<String> _questions;
+  late String _greeting;
+  late String _subtitle;
+  late List<String> _questions;
 
   @override
   void initState() {
     super.initState();
+    _initializeContent();
+  }
+
+  @override
+  void didUpdateWidget(covariant WelcomeView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.modelType != widget.modelType || oldWidget.subject.id != widget.subject.id) {
+      _initializeContent();
+    }
+  }
+
+  void _initializeContent() {
     final hour = DateTime.now().hour;
     final timeGreeting = hour < 12
         ? 'صباح الخير، جاهز نبدأ؟ ✨'
@@ -37,11 +57,55 @@ class _WelcomeViewState extends State<WelcomeView> {
     ]..shuffle();
     _greeting = greetings.first;
     _subtitle = subtitles.first;
-    _questions = const [
-      'اشرح لي درس إعمال اسم الفاعل وعمله في النحو (أولى ثانوي)',
-      'What is the difference between Past Simple and Past Continuous? (English - 1st Secondary)',
-      'كيف أطبق معادلات الحركة بعجلة منتظمة في الفيزياء؟ (أولى ثانوي)',
-      'ما هي أبرز العوامل الطبيعية لقيام الحضارة المصرية القديمة؟ (تاريخ - أولى ثانوي)',
+    _questions = switch (widget.modelType) {
+      'debate-mode' => const ['heritage', 'achieve', 'ancient', 'improve'],
+      'curriculum-mode' => _curriculumQuestions(),
+      'offline-model' => const [
+          'اشرح لي مفهومًا مهمًا في المادة باختصار',
+          'What is one key idea I should understand in this subject?',
+          'حل المسألة في الصورة خطوة بخطوة',
+          'اختبرني بسؤال قصير في المادة',
+        ],
+      _ => const [
+          'اشرح لي فكرة صعبة بطريقة بسيطة',
+          'What is the difference between a fact and an opinion?',
+          'ساعدني أراجع أهم نقاط الدرس',
+          'اختبرني بسؤال قصير في أي مادة',
+        ],
+    };
+  }
+
+  List<String> _curriculumQuestions() {
+    final subject = widget.subject;
+    if (subject.id == 'english') {
+      return const [
+        'What is the difference between Past Simple and Past Continuous?',
+        'What does the word heritage mean?',
+        'اشرح لي قاعدة لغوية من المنهج',
+        'اختبرني في كلمات الوحدة',
+      ];
+    }
+    if (subject.id == 'math') {
+      return const [
+        'How do I solve a linear equation?',
+        'اشرح لي فكرة الدوال في الرياضيات',
+        'حل مسألة رياضيات خطوة بخطوة',
+        'اختبرني في درس من المنهج',
+      ];
+    }
+    if (subject.id == 'science') {
+      return const [
+        'Explain one important idea from this science subject.',
+        'ما الفرق بين المخلوط والمركب؟',
+        'اشرح لي درسًا من العلوم ببساطة',
+        'اختبرني في معلومة علمية',
+      ];
+    }
+    return [
+      'اشرح لي أهم فكرة في مادة ${subject.arabicName}',
+      'ساعدني أفهم درسًا صعبًا في ${subject.arabicName}',
+      'لخّص لي أهم نقاط مادة ${subject.arabicName}',
+      'اختبرني بسؤال قصير في ${subject.arabicName}',
     ];
   }
 

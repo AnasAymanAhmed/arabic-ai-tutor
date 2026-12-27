@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:google_generative_ai/google_generative_ai.dart';
 import '../models/chat_attachment.dart';
 import '../models/curriculum.dart';
@@ -64,9 +65,6 @@ class AiService {
 
       final imageBytes = attachments.map((a) => a.bytes).toList(growable: false);
       var combinedPrompt = userText.trim();
-      if (combinedPrompt.isEmpty && imageBytes.isNotEmpty) {
-        combinedPrompt = 'اشرح ما في الصورة وحل السؤال الموجود بها بإيجاز ووضوح.';
-      }
 
       if (combinedPrompt.isEmpty && imageBytes.isEmpty) {
         yield 'اكتب سؤالك أو أرفق صورة واضحة للبدء.';
@@ -83,10 +81,17 @@ class AiService {
         maxCharacters: 250,
       );
 
-      final baseOfflinePrompt =
-          activeSkill != null && activeSkill.instructions.trim().isNotEmpty
-              ? activeSkill.instructions.trim()
-              : 'اقرأ أرقام الأسئلة ونصوصها بدقة من الصورة أو النص ولا تبتكر أو تختلق أي أسئلة جديدة. اطبع فقط رقم السؤال والإجابة أو الاختيار الصحيح تماماً بنفس لغة السؤال، يليها في سطر جديد جملة واحدة واضحة للشرح باللغة العربية (اللهجة المصرية) تبدأ بـ "السبب:"، مع ترك سطر فارغ بين كل سؤال والذي يليه. أما للأسئلة النصية العادية بدون صور أو أسئلة مرقمة: فأجب بشكل طبيعي وواضح وموجز بنفس لغة السؤال.';
+      final hasMultipleChoice = RegExp(
+        r'(?im)^\s*(?:[a-d][.)]|\([a-d]\))\s+',
+      ).hasMatch(combinedPrompt);
+      final isImageOrMultipleChoice = imageBytes.isNotEmpty || hasMultipleChoice;
+      final baseOfflinePrompt = activeSkill != null && activeSkill.instructions.trim().isNotEmpty
+          ? activeSkill.instructions.trim()
+          : isImageOrMultipleChoice
+              ? 'أجب عن كل سؤال بكتابة رقم السؤال والإجابة الصحيحة فقط في سطر مستقل، من دون نسخ نص السؤال أو الاختيارات الخاطئة أو أي شرح أو سبب. '
+                  'مثال: 18. c) a new system'
+              : 'أنت مدرس مساعد مختص. أجب مباشرة عن سؤال الطالب بإجابة دقيقة ومختصرة وواضحة، وباللغة نفسها التي استخدمها الطالب (العربية أو الإنجليزية). '
+                  'اشرح الفكرة عند الحاجة، ولا تفرض تنسيق أرقام أسئلة الاختيار من متعدد.';
       final offlineSystemPrompt = snippet.isNotEmpty
           ? '$baseOfflinePrompt\nمرجع مختصر:\n$snippet'
           : baseOfflinePrompt;
@@ -412,7 +417,7 @@ class AiService {
     for (int i = 0; i < history.length - 1; i++) {
       final m = history[i];
       if (m['role'] == 'user') {
-        final parts = _storedUserParts(m);
+        final parts = await _storedUserParts(m);
         final historyText = m['text'] as String? ?? '';
         chatHistory.add(
           parts.isEmpty || (parts.length == 1 && parts.first is TextPart)
@@ -438,27 +443,33 @@ class AiService {
     }
   }
 
-  static List<Part> _storedUserParts(Map<String, dynamic> message) {
+  static Future<List<Part>> _storedUserParts(Map<String, dynamic> message) async {
     final parts = <Part>[];
     final text = message['text'] as String? ?? '';
     if (text.isNotEmpty) parts.add(TextPart(text));
     final images = message['images'];
     if (images is List) {
       for (final image in images) {
-        if (image is Map && image['imageBase64'] is String) {
+        if (image is Map && (image['imagePath'] is String || image['imageBase64'] is String)) {
+          final bytes = image['imagePath'] is String
+              ? await File(image['imagePath'] as String).readAsBytes()
+              : base64Decode(image['imageBase64'] as String);
           parts.add(
             DataPart(
               image['imageMimeType'] as String? ?? 'image/jpeg',
-              base64Decode(image['imageBase64'] as String),
+              bytes,
             ),
           );
         }
       }
-    } else if (message['imageBase64'] is String) {
+    } else if (message['imagePath'] is String || message['imageBase64'] is String) {
+      final bytes = message['imagePath'] is String
+          ? await File(message['imagePath'] as String).readAsBytes()
+          : base64Decode(message['imageBase64'] as String);
       parts.add(
         DataPart(
           message['imageMimeType'] as String? ?? 'image/jpeg',
-          base64Decode(message['imageBase64'] as String),
+          bytes,
         ),
       );
     }
