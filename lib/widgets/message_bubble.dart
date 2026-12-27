@@ -14,6 +14,7 @@ class MessageBubble extends StatelessWidget {
   final bool isLoading;
   final VoidCallback onEdit;
   final VoidCallback onRegenerate;
+  final double fontSize;
 
   const MessageBubble({
     super.key,
@@ -22,6 +23,7 @@ class MessageBubble extends StatelessWidget {
     required this.isLoading,
     required this.onEdit,
     required this.onRegenerate,
+    this.fontSize = 16.0,
   });
 
   @override
@@ -70,6 +72,8 @@ class MessageBubble extends StatelessWidget {
       'user-msg-${text.hashCode}-${imageData.length}-${imageData.isEmpty ? 0 : imageData.first.hashCode}',
     );
 
+    final textDir = _directionFor(text);
+
     return RepaintBoundary(
       key: messageKey,
       child: Align(
@@ -78,95 +82,71 @@ class MessageBubble extends StatelessWidget {
           padding: const EdgeInsets.symmetric(vertical: 10),
           child: ConstrainedBox(
             constraints: BoxConstraints(
-              maxWidth: MediaQuery.of(context).size.width * 0.84,
+              maxWidth: MediaQuery.of(context).size.width * 0.78,
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (imageData.isNotEmpty)
-                  Padding(
-                    padding: EdgeInsets.only(bottom: text.isNotEmpty ? 8 : 4),
-                    child: Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (var i = 0; i < imageData.length; i++)
-                          RepaintBoundary(
-                            key: ValueKey('user-img-$i-${imageData[i].hashCode}'),
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(16),
-                              child: Image.memory(
-                                base64Decode(imageData[i]),
-                                width: imageData.length == 1 ? 200 : 92,
-                                height: imageData.length == 1 ? 200 : 92,
-                                fit: BoxFit.cover,
-                                gaplessPlayback: true,
+            child: GestureDetector(
+              onLongPress: () {
+                HapticFeedback.lightImpact();
+                _showUserOptionsSheet(context, text);
+              },
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (imageData.isNotEmpty)
+                    Padding(
+                      padding: EdgeInsets.only(bottom: text.isNotEmpty ? 8 : 4),
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (var i = 0; i < imageData.length; i++)
+                            RepaintBoundary(
+                              key: ValueKey('user-img-$i-${imageData[i].hashCode}'),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(16),
+                                child: Image.memory(
+                                  base64Decode(imageData[i]),
+                                  width: imageData.length == 1 ? 200 : 92,
+                                  height: imageData.length == 1 ? 200 : 92,
+                                  fit: BoxFit.cover,
+                                  gaplessPlayback: true,
+                                ),
                               ),
                             ),
-                          ),
-                      ],
-                    ),
-                  ),
-                if (text.isNotEmpty)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-                    decoration: BoxDecoration(
-                      color: bubbleColor,
-                      borderRadius: const BorderRadius.only(
-                        topLeft: Radius.circular(22),
-                        topRight: Radius.circular(22),
-                        bottomLeft: Radius.circular(6),
-                        bottomRight: Radius.circular(22),
+                        ],
                       ),
                     ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Flexible(
-                          child: Directionality(
-                            textDirection: TextDirection.rtl,
-                            child: SelectableText(
-                              text,
-                              textDirection: TextDirection.rtl,
-                              style: TextStyle(
-                                fontFamily: 'Cairo',
-                                fontFamilyFallback: const ['Roboto'],
-                                fontSize: 16,
-                                height: 1.65,
-                                color: colorScheme.onSurface,
-                                fontWeight: FontWeight.w400,
-                              ),
-                            ),
+                  if (text.isNotEmpty)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+                      decoration: BoxDecoration(
+                        color: bubbleColor,
+                        borderRadius: const BorderRadius.only(
+                          topLeft: Radius.circular(22),
+                          topRight: Radius.circular(22),
+                          bottomLeft: Radius.circular(6),
+                          bottomRight: Radius.circular(22),
+                        ),
+                      ),
+                      child: Directionality(
+                        textDirection: textDir,
+                        child: Text(
+                          text,
+                          textDirection: textDir,
+                          style: TextStyle(
+                            fontFamily: 'Cairo',
+                            fontFamilyFallback: const ['Roboto'],
+                            fontSize: fontSize,
+                            height: 1.7,
+                            color: colorScheme.onSurface,
+                            fontWeight: FontWeight.w400,
                           ),
                         ),
-                        const SizedBox(width: 4),
-                        _ActionIcon(
-                          tooltip: 'تعديل',
-                          icon: Icons.edit_outlined,
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            onEdit();
-                          },
-                          color: colorScheme.onSurfaceVariant.withValues(alpha: 0.72),
-                          size: 16,
-                        ),
-                      ],
+                      ),
                     ),
-                  )
-                else
-                  _ActionIcon(
-                    tooltip: 'تعديل',
-                    icon: Icons.edit_outlined,
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      onEdit();
-                    },
-                    color: colorScheme.onSurfaceVariant.withValues(alpha: 0.72),
-                    size: 16,
-                  ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -212,64 +192,26 @@ class MessageBubble extends StatelessWidget {
                 ),
               )
             else
-              AnimatedSize(
-                duration: const Duration(milliseconds: 140),
-                alignment: Alignment.topRight,
-                curve: Curves.easeOut,
-                child: _buildAiResponse(
-                  context,
-                  text.isEmpty ? '...' : text,
-                  colorScheme,
-                  isDark,
-                ),
-              ),
-            if (text.isNotEmpty && !isStreamingThis)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Wrap(
-                  spacing: 2,
-                  runSpacing: 2,
-                  children: [
-                    _ActionIcon(
-                      tooltip: 'نسخ',
-                      icon: Icons.copy_rounded,
-                      onTap: () {
-                        HapticFeedback.lightImpact();
-                        Clipboard.setData(ClipboardData(text: text));
-                        ScaffoldMessenger.of(context).clearSnackBars();
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: const Text('تم النسخ ✓'),
-                            behavior: SnackBarBehavior.floating,
-                            duration: const Duration(milliseconds: 1400),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                          ),
-                        );
-                      },
-                      color: muted,
-                    ),
-                    if (isLastAi && !isLoading)
-                      _ActionIcon(
-                        tooltip: 'إعادة التوليد',
-                        icon: Icons.refresh_rounded,
-                        onTap: () {
-                          HapticFeedback.lightImpact();
-                          onRegenerate();
-                        },
-                        color: muted,
-                      ),
-                    _ActionIcon(
-                      tooltip: 'مشاركة',
-                      icon: Icons.share_outlined,
-                      onTap: () {
+              GestureDetector(
+                onLongPress: text.isNotEmpty && !isStreamingThis
+                    ? () => _copyWithFeedback(context, text)
+                    : null,
+                onDoubleTap: text.isNotEmpty && !isStreamingThis
+                    ? () {
                         HapticFeedback.selectionClick();
-                        Share.share(text);
-                      },
-                      color: muted,
-                    ),
-                  ],
+                        _showAiOptionsSheet(context, text);
+                      }
+                    : null,
+                child: AnimatedSize(
+                  duration: const Duration(milliseconds: 140),
+                  alignment: Alignment.topRight,
+                  curve: Curves.easeOut,
+                  child: _buildAiResponse(
+                    context,
+                    text.isEmpty ? '...' : text,
+                    colorScheme,
+                    isDark,
+                  ),
                 ),
               ),
           ],
@@ -321,7 +263,13 @@ class MessageBubble extends StatelessWidget {
                 padding: const EdgeInsets.only(top: 5),
                 child: Text(
                   line.replaceAll('*', ''),
-                  style: TextStyle(color: colorScheme.onSurfaceVariant),
+                  style: TextStyle(
+                    fontFamily: 'Cairo',
+                    fontFamilyFallback: const ['Roboto'],
+                    fontSize: fontSize,
+                    height: 1.7,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
                 ),
               );
             }
@@ -338,6 +286,8 @@ class MessageBubble extends StatelessWidget {
                       TextSpan(
                         text: '$label: ',
                         style: TextStyle(
+                          fontFamily: 'Cairo',
+                          fontFamilyFallback: const ['Roboto'],
                           color: colorScheme.onSurfaceVariant,
                           fontWeight: FontWeight.w500,
                         ),
@@ -345,6 +295,8 @@ class MessageBubble extends StatelessWidget {
                       TextSpan(
                         text: value.replaceAll('**', ''),
                         style: TextStyle(
+                          fontFamily: 'Cairo',
+                          fontFamilyFallback: const ['Roboto'],
                           color: isEnglish ? accent : colorScheme.onSurface,
                           fontWeight: label.startsWith('الكلمة')
                               ? FontWeight.w700
@@ -353,7 +305,12 @@ class MessageBubble extends StatelessWidget {
                       ),
                     ],
                   ),
-                  style: const TextStyle(fontSize: 16, height: 1.6),
+                  style: TextStyle(
+                    fontFamily: 'Cairo',
+                    fontFamilyFallback: const ['Roboto'],
+                    fontSize: fontSize,
+                    height: 1.7,
+                  ),
                 ),
               ),
             );
@@ -372,15 +329,15 @@ class MessageBubble extends StatelessWidget {
       p: TextStyle(
         fontFamily: 'Cairo',
         fontFamilyFallback: const ['Roboto'],
-        fontSize: 16,
+        fontSize: fontSize,
         fontWeight: FontWeight.w400,
-        height: 1.6,
+        height: 1.7,
         color: colorScheme.onSurface.withValues(alpha: isDark ? 0.93 : 0.95),
       ),
       strong: TextStyle(
         fontFamily: 'Cairo',
         fontFamilyFallback: const ['Roboto'],
-        fontWeight: FontWeight.w800,
+        fontWeight: FontWeight.w700,
         color: colorScheme.onSurface,
       ),
       em: TextStyle(
@@ -393,25 +350,25 @@ class MessageBubble extends StatelessWidget {
       h1: TextStyle(
         fontFamily: 'Cairo',
         fontFamilyFallback: const ['Roboto'],
-        fontSize: 21,
+        fontSize: fontSize + 4,
         height: 1.45,
-        fontWeight: FontWeight.w800,
+        fontWeight: FontWeight.w700,
         color: colorScheme.onSurface,
       ),
       h1Padding: const EdgeInsets.only(top: 10, bottom: 4),
       h2: TextStyle(
         fontFamily: 'Cairo',
         fontFamilyFallback: const ['Roboto'],
-        fontSize: 18.5,
+        fontSize: fontSize + 2,
         height: 1.5,
-        fontWeight: FontWeight.w800,
+        fontWeight: FontWeight.w700,
         color: colorScheme.onSurface,
       ),
       h2Padding: const EdgeInsets.only(top: 8, bottom: 3),
       h3: TextStyle(
         fontFamily: 'Cairo',
         fontFamilyFallback: const ['Roboto'],
-        fontSize: 16.5,
+        fontSize: fontSize + 0.5,
         height: 1.55,
         fontWeight: FontWeight.w700,
         color: accent,
@@ -420,16 +377,18 @@ class MessageBubble extends StatelessWidget {
       listBullet: TextStyle(
         fontFamily: 'Cairo',
         fontFamilyFallback: const ['Roboto'],
-        fontSize: 16,
-        height: 1.6,
+        fontSize: fontSize,
+        height: 1.7,
         color: accent,
-        fontWeight: FontWeight.w800,
+        fontWeight: FontWeight.w700,
       ),
       listIndent: 20,
-      blockSpacing: 10,
+      blockSpacing: 12,
       blockquote: TextStyle(
+        fontFamily: 'Cairo',
+        fontFamilyFallback: const ['Roboto'],
         fontSize: 14.8,
-        height: 1.6,
+        height: 1.7,
         color: colorScheme.onSurfaceVariant,
       ),
       blockquotePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -459,14 +418,18 @@ class MessageBubble extends StatelessWidget {
       ),
       tableBorder: TableBorder.all(color: borderColor, width: 1),
       tableHead: TextStyle(
+        fontFamily: 'Cairo',
+        fontFamilyFallback: const ['Roboto'],
         fontWeight: FontWeight.w700,
         color: colorScheme.onSurface,
         fontSize: 14,
       ),
       tableBody: TextStyle(
+        fontFamily: 'Cairo',
+        fontFamilyFallback: const ['Roboto'],
         color: colorScheme.onSurface,
         fontSize: 14,
-        height: 1.6,
+        height: 1.7,
       ),
       tableCellsPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
     );
@@ -479,7 +442,7 @@ class MessageBubble extends StatelessWidget {
     final builders = <String, MarkdownElementBuilder>{
       'latex': _LatexElementBuilder(
         textStyle: TextStyle(
-          fontSize: 16,
+          fontSize: fontSize,
           color: colorScheme.onSurface,
         ),
       ),
@@ -492,12 +455,12 @@ class MessageBubble extends StatelessWidget {
         for (var i = 0; i < paragraphs.length; i++)
           if (paragraphs[i].trim().isNotEmpty)
             Padding(
-              padding: EdgeInsets.only(bottom: i == paragraphs.length - 1 ? 0 : 10),
+              padding: EdgeInsets.only(bottom: i == paragraphs.length - 1 ? 0 : 12),
               child: Directionality(
                 textDirection: _directionFor(paragraphs[i].trim()),
                 child: MarkdownBody(
                   data: paragraphs[i].trim(),
-                  selectable: true,
+                  selectable: false,
                   styleSheet: styleSheet,
                   extensionSet: extensionSet,
                   builders: builders,
@@ -526,6 +489,120 @@ class MessageBubble extends StatelessWidget {
     final arabicCount = RegExp(r'[\u0600-\u06FF]').allMatches(text).length;
     final latinCount = RegExp(r'[A-Za-z]').allMatches(text).length;
     return arabicCount >= latinCount ? TextDirection.rtl : TextDirection.ltr;
+  }
+
+  void _copyWithFeedback(BuildContext context, String text) {
+    HapticFeedback.lightImpact();
+    Clipboard.setData(ClipboardData(text: text));
+    ScaffoldMessenger.of(context).clearSnackBars();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: const Text('تم النسخ ✓'),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(milliseconds: 1400),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+        ),
+      ),
+    );
+  }
+
+  void _showUserOptionsSheet(BuildContext context, String text) {
+    showModalBottomSheet<void>(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Directionality(
+          textDirection: TextDirection.rtl,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (text.isNotEmpty)
+                ListTile(
+                  leading: const Icon(Icons.copy_rounded),
+                  title: const Text(
+                    'نسخ الرسالة',
+                    style: TextStyle(fontFamily: 'Cairo'),
+                  ),
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    _copyWithFeedback(context, text);
+                  },
+                ),
+              ListTile(
+                leading: const Icon(Icons.edit_outlined),
+                title: const Text(
+                  'تعديل الرسالة',
+                  style: TextStyle(fontFamily: 'Cairo'),
+                ),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  HapticFeedback.selectionClick();
+                  onEdit();
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showAiOptionsSheet(BuildContext context, String text) {
+    showModalBottomSheet<void>(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Directionality(
+          textDirection: TextDirection.rtl,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.copy_rounded),
+                title: const Text(
+                  'نسخ الرد',
+                  style: TextStyle(fontFamily: 'Cairo'),
+                ),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  _copyWithFeedback(context, text);
+                },
+              ),
+              if (isLastAi && !isLoading)
+                ListTile(
+                  leading: const Icon(Icons.refresh_rounded),
+                  title: const Text(
+                    'إعادة التوليد',
+                    style: TextStyle(fontFamily: 'Cairo'),
+                  ),
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    HapticFeedback.lightImpact();
+                    onRegenerate();
+                  },
+                ),
+              ListTile(
+                leading: const Icon(Icons.share_outlined),
+                title: const Text(
+                  'مشاركة',
+                  style: TextStyle(fontFamily: 'Cairo'),
+                ),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  HapticFeedback.selectionClick();
+                  Share.share(text);
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -580,33 +657,6 @@ class _ThinkingDotsState extends State<_ThinkingDots>
       ),
     );
   }
-}
-
-class _ActionIcon extends StatelessWidget {
-  final String tooltip;
-  final IconData icon;
-  final VoidCallback onTap;
-  final Color color;
-  final double size;
-
-  const _ActionIcon({
-    required this.tooltip,
-    required this.icon,
-    required this.onTap,
-    required this.color,
-    this.size = 18,
-  });
-
-  @override
-  Widget build(BuildContext context) => IconButton(
-        tooltip: tooltip,
-        visualDensity: VisualDensity.compact,
-        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-        padding: const EdgeInsets.all(6),
-        splashRadius: 18,
-        onPressed: onTap,
-        icon: Icon(icon, size: size, color: color),
-      );
 }
 
 class _LatexBlockSyntax extends md.BlockSyntax {
