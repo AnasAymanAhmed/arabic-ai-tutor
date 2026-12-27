@@ -273,16 +273,17 @@ class OfflineAiService {
   static String _formatOfflineResponse(String text) {
     if (text.isEmpty) return text;
     var formatted = text;
-    // Ensure a blank line before each question number marker (e.g. 10_, 11., 12-).
+    // Ensure a blank line before numbered question patterns (e.g., 1., 2), 3-).
     formatted = formatted.replaceAllMapped(
-      RegExp(r'\s*(\d+[_.\-])'),
+      RegExp(r'(?<!\n)\s*(\d+[\.\-\)]\s+)'),
       (match) => '\n\n${match.group(1)}',
     );
-    // Ensure a blank line before "(السبب:".
+    // Ensure a blank line before السبب: or (السبب:.
     formatted = formatted.replaceAllMapped(
-      RegExp(r'\s*(\(\s*السبب\s*:)'),
+      RegExp(r'(?<!\n)\s*(السبب\s*:|\(\s*السبب\s*:)'),
       (match) => '\n\n${match.group(1)}',
     );
+    formatted = formatted.replaceAll(RegExp(r'\n{3,}'), '\n\n');
     return formatted.trimLeft();
   }
 
