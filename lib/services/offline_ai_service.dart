@@ -4,7 +4,6 @@ import 'dart:typed_data';
 
 import 'package:flutter_edge_ai/flutter_edge_ai.dart';
 import 'package:flutter_edge_ai_mediapipe/flutter_edge_ai_mediapipe.dart';
-import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -13,7 +12,6 @@ class OfflineAiService {
   static const String _modelKeyPrefix = 'gemma-3n';
   static const String _modelPathKey = 'offline_model_path';
   static const int _contextLength = 1024;
-  static const int _maxImageDimension = 768;
   static const Duration _opTimeout = Duration(seconds: 45);
   static const List<String> _stopTokens = ['<end_of_turn>', '<eos>'];
 
@@ -221,21 +219,6 @@ class OfflineAiService {
   static bool _containsStopToken(String text) =>
       _stopTokens.any((token) => text.contains(token));
 
-  static Future<Uint8List> _resizeImageForOffline(Uint8List imageBytes) async {
-    try {
-      final compressed = await FlutterImageCompress.compressWithList(
-        imageBytes,
-        minWidth: _maxImageDimension,
-        minHeight: 1,
-        quality: 80,
-        format: CompressFormat.jpeg,
-      );
-      return compressed.isNotEmpty ? compressed : imageBytes;
-    } catch (_) {
-      return imageBytes;
-    }
-  }
-
   static Future<void> _closeCurrentSession() async {
     final previous = _session;
     _session = null;
@@ -275,12 +258,12 @@ class OfflineAiService {
     var formatted = text;
     // Ensure a blank line before numbered question patterns (e.g., 1., 2), 3-).
     formatted = formatted.replaceAllMapped(
-      RegExp(r'(?<!\n)\s*(\d+[\.\-\)]\s+)'),
+      RegExp(r'\s*(\d+[\.\-\)]\s+)'),
       (match) => '\n\n${match.group(1)}',
     );
-    // Ensure a blank line before السبب: or (السبب:.
+    // Ensure a blank line before السبب: or (السبب: with or without parentheses.
     formatted = formatted.replaceAllMapped(
-      RegExp(r'(?<!\n)\s*(السبب\s*:|\(\s*السبب\s*:)'),
+      RegExp(r'\s*(\(?\s*السبب\s*:)'),
       (match) => '\n\n${match.group(1)}',
     );
     formatted = formatted.replaceAll(RegExp(r'\n{3,}'), '\n\n');
@@ -326,11 +309,10 @@ class OfflineAiService {
 
       // Strictly stateless (single-turn): never replay previous chat history.
       if (enableVision) {
-        final resizedImage = await _resizeImageForOffline(images.first);
         await session.addQueryChunk(
           Message.withImage(
             text: userText,
-            imageBytes: resizedImage,
+            imageBytes: images.first,
             isUser: true,
           ),
         ).timeout(_opTimeout);

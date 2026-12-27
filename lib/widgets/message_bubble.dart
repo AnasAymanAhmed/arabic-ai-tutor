@@ -23,7 +23,7 @@ class MessageBubble extends StatelessWidget {
     required this.isLoading,
     required this.onEdit,
     required this.onRegenerate,
-    this.fontSize = 16.0,
+    this.fontSize = 15.5,
   });
 
   @override
@@ -162,6 +162,72 @@ class MessageBubble extends StatelessWidget {
     bool isStreamingThis,
   ) {
     final muted = colorScheme.onSurfaceVariant.withValues(alpha: 0.78);
+    final accent = isDark ? const Color(0xFF38BDF8) : const Color(0xFF0284C7);
+    final isError = msg['isError'] == true ||
+        msg['error'] == true ||
+        msg['status'] == 'error' ||
+        msg['role'] == 'error' ||
+        text.startsWith('عذراً، حدث خطأ') ||
+        text.startsWith('Error:');
+
+    if (isError) {
+      return Align(
+        alignment: Alignment.centerRight,
+        child: Container(
+          width: double.infinity,
+          margin: const EdgeInsets.symmetric(vertical: 10),
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: colorScheme.errorContainer.withValues(alpha: 0.4),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: colorScheme.error.withValues(alpha: 0.5)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.error_outline_rounded, color: colorScheme.error, size: 20),
+                  const SizedBox(width: 8),
+                  Text(
+                    'تعذر إتمام الطلب',
+                    style: TextStyle(
+                      fontFamily: 'Cairo',
+                      fontWeight: FontWeight.w700,
+                      color: colorScheme.error,
+                      fontSize: fontSize,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                text.isEmpty ? 'حدث خطأ غير متوقع أثناء توليد الرد.' : text,
+                style: TextStyle(
+                  fontFamily: 'Cairo',
+                  fontSize: fontSize,
+                  height: 1.6,
+                  color: colorScheme.onSurface,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Align(
+                alignment: AlignmentDirectional.centerEnd,
+                child: FilledButton.icon(
+                  onPressed: onRegenerate,
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  label: const Text('إعادة المحاولة', style: TextStyle(fontFamily: 'Cairo')),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: colorScheme.error,
+                    foregroundColor: colorScheme.onError,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
 
     return Align(
       alignment: Alignment.centerRight,
@@ -172,6 +238,22 @@ class MessageBubble extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            Row(
+              children: [
+                Icon(Icons.auto_awesome_rounded, size: 16, color: accent),
+                const SizedBox(width: 6),
+                Text(
+                  'Gemini',
+                  style: TextStyle(
+                    fontFamily: 'Cairo',
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: accent.withValues(alpha: 0.85),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
             if (text.isEmpty && isStreamingThis)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
@@ -228,6 +310,35 @@ class MessageBubble extends StatelessWidget {
                   ),
                 );
               }(),
+            if (!isStreamingThis && text.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  IconButton(
+                    tooltip: 'نسخ',
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.copy_rounded, size: 18),
+                    color: colorScheme.onSurfaceVariant.withValues(alpha: 0.75),
+                    onPressed: () => _copyWithFeedback(context, text),
+                  ),
+                  IconButton(
+                    tooltip: 'إعادة توليد',
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    color: colorScheme.onSurfaceVariant.withValues(alpha: 0.75),
+                    onPressed: onRegenerate,
+                  ),
+                  IconButton(
+                    tooltip: 'مشاركة',
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.share_outlined, size: 18),
+                    color: colorScheme.onSurfaceVariant.withValues(alpha: 0.75),
+                    onPressed: () => Share.share(text),
+                  ),
+                ],
+              ),
+            ],
           ],
         ),
       ),
@@ -345,18 +456,20 @@ class MessageBubble extends StatelessWidget {
         fontFamilyFallback: const ['Roboto'],
         fontSize: fontSize,
         fontWeight: FontWeight.w400,
-        height: 1.7,
+        height: 1.6,
         color: colorScheme.onSurface.withValues(alpha: isDark ? 0.93 : 0.95),
       ),
       strong: TextStyle(
         fontFamily: 'Cairo',
         fontFamilyFallback: const ['Roboto'],
+        fontSize: fontSize,
         fontWeight: FontWeight.w700,
         color: colorScheme.onSurface,
       ),
       em: TextStyle(
         fontFamily: 'Cairo',
         fontFamilyFallback: const ['Roboto'],
+        fontSize: fontSize,
         fontStyle: FontStyle.normal,
         fontWeight: FontWeight.w600,
         color: colorScheme.onSurface.withValues(alpha: 0.92),
@@ -392,7 +505,7 @@ class MessageBubble extends StatelessWidget {
         fontFamily: 'Cairo',
         fontFamilyFallback: const ['Roboto'],
         fontSize: fontSize,
-        height: 1.7,
+        height: 1.6,
         color: accent,
         fontWeight: FontWeight.w700,
       ),
@@ -401,8 +514,8 @@ class MessageBubble extends StatelessWidget {
       blockquote: TextStyle(
         fontFamily: 'Cairo',
         fontFamilyFallback: const ['Roboto'],
-        fontSize: 14.8,
-        height: 1.7,
+        fontSize: fontSize - 0.5,
+        height: 1.6,
         color: colorScheme.onSurfaceVariant,
       ),
       blockquotePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -444,15 +557,12 @@ class MessageBubble extends StatelessWidget {
         fontFamilyFallback: const ['Roboto'],
         color: colorScheme.onSurface,
         fontSize: 14,
-        height: 1.7,
+        height: 1.6,
       ),
       tableCellsPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
     );
 
-    final normalizedLatex = _normalizeLatexDelimiters(text).replaceAllMapped(
-      RegExp(r'`([^`\n]*[\u0600-\u06FF][^`\n]*)`'),
-      (match) => match.group(1)!,
-    );
+    final normalizedLatex = _normalizeLatexDelimiters(text);
     final extensionSet = md.ExtensionSet(
       [_LatexBlockSyntax(), ...md.ExtensionSet.gitHubFlavored.blockSyntaxes],
       [_LatexInlineSyntax(), ...md.ExtensionSet.gitHubFlavored.inlineSyntaxes],
@@ -490,7 +600,20 @@ class MessageBubble extends StatelessWidget {
   }
 
   String _normalizeLatexDelimiters(String input) {
-    return input
+    final codeBlocks = <String>[];
+    final inlineCodes = <String>[];
+
+    var processed = input.replaceAllMapped(RegExp(r'```[\s\S]*?```'), (match) {
+      codeBlocks.add(match.group(0)!);
+      return '___CODE_BLOCK_${codeBlocks.length - 1}___';
+    });
+
+    processed = processed.replaceAllMapped(RegExp(r'`[^`\n]+`'), (match) {
+      inlineCodes.add(match.group(0)!);
+      return '___INLINE_CODE_${inlineCodes.length - 1}___';
+    });
+
+    processed = processed
         .replaceAllMapped(
           RegExp(r'\\\[([\s\S]+?)\\\]'),
           (match) => '\n\n\$\$${match.group(1)!.trim()}\$\$\n\n',
@@ -499,6 +622,15 @@ class MessageBubble extends StatelessWidget {
           RegExp(r'\\\(([\s\S]+?)\\\)'),
           (match) => '\$${match.group(1)!.trim()}\$',
         );
+
+    for (var i = 0; i < inlineCodes.length; i++) {
+      processed = processed.replaceFirst('___INLINE_CODE_$i___', inlineCodes[i]);
+    }
+    for (var i = 0; i < codeBlocks.length; i++) {
+      processed = processed.replaceFirst('___CODE_BLOCK_$i___', codeBlocks[i]);
+    }
+
+    return processed;
   }
 
   List<String> _splitParagraphsPreservingBlocks(String input) {

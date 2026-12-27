@@ -37,7 +37,12 @@ class _WelcomeViewState extends State<WelcomeView> {
     ]..shuffle();
     _greeting = greetings.first;
     _subtitle = subtitles.first;
-    _questions = AppCurriculum.randomStarterQuestions();
+    _questions = const [
+      'اشرح لي درس إعمال اسم الفاعل وعمله في النحو (أولى ثانوي)',
+      'What is the difference between Past Simple and Past Continuous? (English - 1st Secondary)',
+      'كيف أطبق معادلات الحركة بعجلة منتظمة في الفيزياء؟ (أولى ثانوي)',
+      'ما هي أبرز العوامل الطبيعية لقيام الحضارة المصرية القديمة؟ (تاريخ - أولى ثانوي)',
+    ];
   }
 
   @override
@@ -49,11 +54,12 @@ class _WelcomeViewState extends State<WelcomeView> {
           ? const [Color(0xFF67E8F9), Color(0xFF60A5FA), Color(0xFFA78BFA)]
           : const [Color(0xFF0284C7), Color(0xFF2563EB), Color(0xFF7C3AED)],
     );
-    final questions = _questions.take(3).toList();
+    final questions = _questions;
     final icons = const [
       Icons.lightbulb_outline_rounded,
       Icons.menu_book_outlined,
       Icons.psychology_alt_outlined,
+      Icons.public_outlined,
     ];
 
     return SingleChildScrollView(
@@ -132,8 +138,8 @@ class _WelcomeViewState extends State<WelcomeView> {
                     ),
                     child: Material(
                       color: isDark
-                          ? const Color(0xFF172033).withValues(alpha: 0.85)
-                          : Colors.white,
+                          ? const Color(0xFF1E1F20)
+                          : const Color(0xFFF0F4F9),
                       borderRadius: BorderRadius.circular(16),
                       child: InkWell(
                         borderRadius: BorderRadius.circular(16),

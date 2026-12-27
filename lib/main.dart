@@ -63,8 +63,8 @@ class _ArabicTutorAppState extends State<ArabicTutorApp> {
   @override
   Widget build(BuildContext context) {
     final brightness = isDark ? Brightness.dark : Brightness.light;
-    final bgColor = isDark ? const Color(0xFF0B0F19) : const Color(0xFFF8FAFC);
-    final surfaceColor = isDark ? const Color(0xFF151F32) : Colors.white;
+    final bgColor = isDark ? const Color(0xFF131314) : const Color(0xFFFFFFFF);
+    final surfaceColor = isDark ? const Color(0xFF1E1F20) : const Color(0xFFF0F4F9);
     final colorScheme = ColorScheme.fromSeed(
       seedColor: const Color(0xFF38BDF8),
       brightness: brightness,
@@ -98,7 +98,7 @@ class _ArabicTutorAppState extends State<ArabicTutorApp> {
         ),
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
-          fillColor: isDark ? const Color(0xFF172033) : Colors.white,
+          fillColor: surfaceColor,
           labelStyle: TextStyle(color: colorScheme.onSurfaceVariant),
           hintStyle: TextStyle(color: colorScheme.onSurfaceVariant),
           border: OutlineInputBorder(
@@ -339,7 +339,10 @@ class _ChatScreenState extends State<ChatScreen> {
       session['messages'] = messages;
       session['messagesLoaded'] = true;
     }
-    if (mounted) setState(() => _activeChat = session);
+    if (mounted) {
+      setState(() => _activeChat = session);
+      _scrollToBottom();
+    }
   }
 
   void _startNewChat() {
@@ -366,7 +369,18 @@ class _ChatScreenState extends State<ChatScreen> {
 
   void _stopGeneration() {
     _streamSub?.cancel();
-    setState(() => _isLoading = false);
+    setState(() {
+      _isLoading = false;
+      if (_activeChat != null) {
+        final msgs = _activeChat!['messages'] as List?;
+        if (msgs != null && msgs.isNotEmpty) {
+          final last = msgs.last;
+          if (last['role'] == 'ai' && (last['text'] == null || (last['text'] as String).trim().isEmpty)) {
+            msgs.removeLast();
+          }
+        }
+      }
+    });
     AppStorage.saveSessions(_sessions);
   }
 
@@ -442,7 +456,9 @@ class _ChatScreenState extends State<ChatScreen> {
       msgs.add({'role': 'ai', 'text': ''});
       _isLoading = true;
       _controller.clear();
-      _settings['usageCount'] = (_settings['usageCount'] ?? 0) + 1;
+      if (selectedModel != 'debate-mode') {
+        _settings['usageCount'] = (_settings['usageCount'] ?? 0) + 1;
+      }
     });
     _draftTimer?.cancel();
     _saveDraft('');
@@ -703,7 +719,7 @@ class _ChatScreenState extends State<ChatScreen> {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
       color: colorScheme.surface,
       items: [
-        for (final subject in CurriculumSubject.all)
+        for (final subject in {for (final s in CurriculumSubject.all) s.id: s}.values)
           PopupMenuItem<String>(
             value: subject.id,
             child: Directionality(

@@ -236,7 +236,7 @@ class ChatInputState extends State<ChatInput> {
     final suggestions = widget.isDebateMode
         ? AppCurriculum.dictionarySuggestions(widget.controller.text)
         : const <String>[];
-    final containerColor = isDark ? const Color(0xFF172033) : Colors.white;
+    final containerColor = isDark ? const Color(0xFF1E1F20) : const Color(0xFFF0F4F9);
     final borderColor = _hasFocus
         ? colorScheme.primary.withValues(alpha: isDark ? 0.65 : 0.7)
         : colorScheme.outlineVariant.withValues(alpha: isDark ? 0.35 : 0.65);

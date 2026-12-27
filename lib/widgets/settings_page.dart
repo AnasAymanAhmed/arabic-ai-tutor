@@ -1,0 +1,786 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:http/http.dart' as http;
+import '../models/skill.dart';
+import '../services/offline_ai_service.dart';
+import '../storage/app_storage.dart';
+import '../screens/skills_page.dart';
+
+class SettingsPage extends StatefulWidget {
+  final Map<String, dynamic> settings;
+  final VoidCallback onClearAll;
+  final ValueChanged<bool> onThemeChanged;
+  final ValueChanged<Skill>? onLaunchSkill;
+
+  const SettingsPage({
+    super.key,
+    required this.settings,
+    required this.onClearAll,
+    required this.onThemeChanged,
+    this.onLaunchSkill,
+  });
+
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  late TextEditingController generalGeminiCtrl;
+  late TextEditingController curriculumGeminiCtrl1;
+  late TextEditingController curriculumGeminiCtrl2;
+  late TextEditingController instCtrl;
+  late bool isDark;
+  late double chatFontSize;
+  final List<bool> _showGeminiKeys = [false, false, false];
+  bool _isModelDownloaded = false;
+  String? _modelPath;
+  int? _modelSize;
+  String? _modelError;
+  final List<_KeyHealth> _keyHealth = List<_KeyHealth>.filled(3, const _KeyHealth.checking());
+  DateTime? _curriculumLastUpdated;
+  List<String> _curriculumFiles = const [];
+  bool _isSyncingCurriculum = false;
+  String? _curriculumSyncError;
+
+  @override
+  void initState() {
+    super.initState();
+    generalGeminiCtrl = TextEditingController(text: widget.settings['geminiGeneralKey'] ?? '');
+    curriculumGeminiCtrl1 = TextEditingController(text: widget.settings['geminiCurriculumKey1'] ?? '');
+    curriculumGeminiCtrl2 = TextEditingController(text: widget.settings['geminiCurriculumKey2'] ?? '');
+    instCtrl = TextEditingController(text: widget.settings['customInstruction']);
+    isDark = widget.settings['isDark'] ?? true;
+    chatFontSize = ((widget.settings['chatFontSize'] as num?)?.toDouble() ?? 16.0).clamp(13.0, 22.0);
+    _checkApiKeys();
+    _refreshModelStatus();
+    _loadCurriculumStatus();
+  }
+
+  @override
+  void dispose() {
+    generalGeminiCtrl.dispose();
+    curriculumGeminiCtrl1.dispose();
+    curriculumGeminiCtrl2.dispose();
+    instCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _refreshModelStatus() async {
+    try {
+      final path = await OfflineAiService.downloadedModelPath();
+      final size = path == null ? null : await OfflineAiService.modelFileSize(path);
+      if (mounted) {
+        setState(() {
+          _modelPath = path;
+          _modelSize = size;
+          _isModelDownloaded = path != null;
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => _modelError = 'تعذر التحقق من النموذج: $error');
+    }
+  }
+
+  List<String> get _apiKeys => [
+        generalGeminiCtrl.text.trim(),
+        curriculumGeminiCtrl1.text.trim(),
+        curriculumGeminiCtrl2.text.trim(),
+      ];
+
+  Future<void> _checkApiKeys() async {
+    setState(() {
+      _keyHealth.setAll(0, List<_KeyHealth>.filled(3, const _KeyHealth.checking()));
+    });
+    final keys = _apiKeys;
+    final results = await Future.wait(keys.map(_checkApiKey));
+    if (mounted) setState(() => _keyHealth.setAll(0, results));
+  }
+
+  Future<_KeyHealth> _checkApiKey(String key) async {
+    final effectiveKey = AppStorage.resolveGeminiKey(key);
+    final uri = Uri.https(
+      'generativelanguage.googleapis.com',
+      '/v1beta/models/gemini-3.5-flash-lite',
+      {'key': effectiveKey},
+    );
+    try {
+      final response = await http.get(uri).timeout(const Duration(seconds: 5));
+      if (response.statusCode == 200) return const _KeyHealth.online();
+      if (response.statusCode == 429) return const _KeyHealth.error('انتهت الحصة المؤقتة');
+      if (response.statusCode == 400 || response.statusCode == 403) {
+        return const _KeyHealth.error('مفتاح غير صالح');
+      }
+      return _KeyHealth.error('تعذر التحقق (HTTP ${response.statusCode})');
+    } on TimeoutException {
+      return const _KeyHealth.error('انتهت مهلة الاتصال');
+    } on SocketException {
+      return const _KeyHealth.error('لا يوجد اتصال بالإنترنت');
+    } on IOException {
+      return const _KeyHealth.error('لا يوجد اتصال بالإنترنت');
+    } on http.ClientException {
+      return const _KeyHealth.error('لا يوجد اتصال بالإنترنت');
+    }
+  }
+
+  Future<void> _loadCurriculumStatus() async {
+    final updatedAt = await AppStorage.curriculumLastUpdated();
+    final files = await AppStorage.curriculumSyncedFiles();
+    if (mounted) {
+      setState(() {
+        _curriculumLastUpdated = updatedAt;
+        _curriculumFiles = files;
+      });
+    }
+  }
+
+  Future<void> _syncCurriculum() async {
+    setState(() {
+      _isSyncingCurriculum = true;
+      _curriculumSyncError = null;
+    });
+    String message;
+    try {
+      final result = await AppStorage.syncCurriculum();
+      if (result.succeeded) {
+        _curriculumLastUpdated = result.updatedAt;
+        _curriculumFiles = result.files;
+        widget.settings['curriculumLastUpdated'] = result.updatedAt!.toIso8601String();
+        message = 'تم تحديث المنهج وحفظ ${result.files.length} ملفًا.';
+      } else {
+        _curriculumSyncError = result.error ?? 'تعذر تحديث المنهج.';
+        message = _curriculumSyncError!;
+      }
+    } catch (error) {
+      _curriculumSyncError = 'تعذر تحديث المنهج: $error';
+      message = _curriculumSyncError!;
+    } finally {
+      if (mounted) setState(() => _isSyncingCurriculum = false);
+    }
+    if (mounted) {
+      setState(() {});
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
+  Future<void> _relinkModel() async {
+    try {
+      final result = await FilePicker.platform.pickFiles(type: FileType.any, allowMultiple: false);
+      if (result == null) return;
+      if (result.files.isEmpty || result.files.first.path == null) {
+        throw FileSystemException('تعذر الوصول إلى الملف المحدد.');
+      }
+      final path = result.files.first.path!;
+      if (!path.toLowerCase().endsWith('.task')) {
+        throw const FormatException('اختر ملفًا بامتداد .task.');
+      }
+      await OfflineAiService.linkModelFile(path);
+      final size = await OfflineAiService.modelFileSize(path);
+      if (mounted) {
+        setState(() {
+          _modelPath = path;
+          _modelSize = size;
+          _isModelDownloaded = true;
+          _modelError = null;
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => _modelError = 'تعذر ربط النموذج: $error');
+    }
+  }
+
+  Future<void> _deleteModel() async {
+    try {
+      await OfflineAiService.deleteModel();
+      if (mounted) {
+        setState(() {
+          _isModelDownloaded = false;
+          _modelPath = null;
+          _modelSize = null;
+          _modelError = null;
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => _modelError = 'تعذر إلغاء ربط النموذج: $error');
+    }
+  }
+
+  Future<void> _pasteKey(TextEditingController controller) async {
+    final clipboard = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = clipboard?.text?.trim();
+    if (text != null && text.isNotEmpty) {
+      controller.value = TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: text.length),
+      );
+    }
+  }
+
+  Future<void> _pasteAndDistributeKeys() async {
+    final clipboard = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = clipboard?.text ?? '';
+    final matches = RegExp(r'(?:AQ\.|AIza)[0-9A-Za-z_.-]{25,}')
+        .allMatches(text)
+        .map((m) => m.group(0)!)
+        .toList();
+    if (matches.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('لم يتم العثور على مفاتيح Gemini صالحة في الحافظة.'),
+          ),
+        );
+      }
+      return;
+    }
+    final controllers = [
+      generalGeminiCtrl,
+      curriculumGeminiCtrl1,
+      curriculumGeminiCtrl2,
+    ];
+    for (var i = 0; i < matches.length && i < controllers.length; i++) {
+      controllers[i].text = matches[i];
+    }
+    final count = matches.length > 3 ? 3 : matches.length;
+    if (mounted) {
+      setState(() {});
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('تم توزيع $count من أصل 3 مفاتيح، جارٍ الفحص...')),
+      );
+    }
+    await _checkApiKeys();
+  }
+
+  String _apiKeysSummary() {
+    final checking = _keyHealth.where((k) => k.status == _KeyStatus.checking).length;
+    if (checking == 3) return 'جارٍ فحص المفاتيح...';
+    final online = _keyHealth.where((k) => k.status == _KeyStatus.online).length;
+    final errors = _keyHealth.where((k) => k.status == _KeyStatus.error).length;
+    if (online == 3) return '3 من 3 مفاتيح شغالة';
+    if (checking > 0) return '$online شغالين • $checking جارٍ الفحص';
+    if (online == 0) return 'لا توجد مفاتيح شغالة • $errors متوقف';
+    return '$online شغالين • $errors متوقف';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        appBar: AppBar(title: const Text('الإعدادات والخصوصية')),
+        body: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            SwitchListTile(
+              title: const Text('الوضع الليلي (Dark Mode)'),
+              subtitle: Text(isDark ? 'مفعل (اللون الأسود)' : 'معطل (اللون الأبيض)'),
+              secondary: Icon(isDark ? Icons.dark_mode : Icons.light_mode, color: colorScheme.primary),
+              value: isDark,
+              onChanged: (val) async {
+                setState(() => isDark = val);
+                widget.settings['isDark'] = val;
+                await AppStorage.saveSettings(widget.settings);
+                widget.onThemeChanged(val);
+              },
+            ),
+            const SizedBox(height: 8),
+            Card(
+              color: colorScheme.surfaceContainerLow,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.format_size_rounded, color: colorScheme.primary),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'حجم خط المحادثة',
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                        ),
+                        Text(
+                          chatFontSize.toStringAsFixed(1),
+                          style: TextStyle(
+                            fontFamily: 'Cairo',
+                            fontWeight: FontWeight.w700,
+                            color: colorScheme.primary,
+                          ),
+                        ),
+                      ],
+                    ),
+                    Slider(
+                      value: chatFontSize,
+                      min: 13.0,
+                      max: 22.0,
+                      divisions: 18,
+                      label: chatFontSize.toStringAsFixed(1),
+                      onChanged: (val) {
+                        setState(() => chatFontSize = val);
+                        widget.settings['chatFontSize'] = val;
+                      },
+                      onChangeEnd: (val) async {
+                        widget.settings['chatFontSize'] = val;
+                        await AppStorage.saveSettings(widget.settings);
+                      },
+                    ),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: colorScheme.surfaceContainerHigh,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        'معاينة: مرحبًا بك في ذاكرلي! هذا شكل الخط في المحادثة.',
+                        style: TextStyle(
+                          fontFamily: 'Cairo',
+                          fontSize: chatFontSize,
+                          height: 1.7,
+                          color: colorScheme.onSurface,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const Divider(height: 24),
+            Card(
+              color: colorScheme.surfaceContainerLow,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.cloud_sync_outlined, color: colorScheme.primary),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text('مزامنة المنهج', style: Theme.of(context).textTheme.titleMedium),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      _curriculumLastUpdated == null
+                          ? 'لم تتم مزامنة المنهج عبر GitHub بعد.'
+                          : 'آخر تحديث: ${_formatCurriculumTimestamp(_curriculumLastUpdated!)}',
+                      style: TextStyle(color: colorScheme.onSurfaceVariant),
+                    ),
+                    if (_curriculumLastUpdated != null || _curriculumFiles.isNotEmpty) ...[
+                      const SizedBox(height: 5),
+                      Text(
+                        '${_curriculumFiles.length} ملفات محفوظة: '
+                        '${_curriculumFiles.map((file) => file.split('/').last).join(', ')}',
+                        style: TextStyle(color: colorScheme.onSurfaceVariant),
+                      ),
+                    ],
+                    if (_curriculumSyncError != null) ...[
+                      const SizedBox(height: 8),
+                      Text(_curriculumSyncError!, style: TextStyle(color: colorScheme.error)),
+                    ],
+                    const SizedBox(height: 12),
+                    Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: FilledButton.icon(
+                        onPressed: _isSyncingCurriculum ? null : _syncCurriculum,
+                        icon: _isSyncingCurriculum
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.sync),
+                        label: Text(_isSyncingCurriculum ? 'جارٍ التحديث...' : 'تحديث المنهج والكلمات الآن'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Card(
+              color: colorScheme.surfaceContainerLow,
+              clipBehavior: Clip.antiAlias,
+              child: ExpansionTile(
+                initiallyExpanded: false,
+                leading: Icon(Icons.key_rounded, color: colorScheme.primary),
+                title: Text(
+                  'مفاتيح الذكاء الاصطناعي (Gemini API)',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                subtitle: Text(
+                  _apiKeysSummary(),
+                  style: TextStyle(
+                    fontFamily: 'Cairo',
+                    fontSize: 12.5,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                childrenPadding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.tonalIcon(
+                          onPressed: _pasteAndDistributeKeys,
+                          icon: const Icon(Icons.auto_fix_high_rounded, size: 18),
+                          label: const Text(
+                            'لصق وتوزيع الـ 3 مفاتيح تلقائيًا',
+                            style: TextStyle(fontFamily: 'Cairo'),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton(
+                        tooltip: 'إعادة التحقق',
+                        onPressed: _checkApiKeys,
+                        icon: const Icon(Icons.refresh),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  _apiKeyField(
+                    controller: generalGeminiCtrl,
+                    index: 0,
+                    label: 'Gemini API — مفتاح 1 (الوضع العام)',
+                  ),
+                  const SizedBox(height: 12),
+                  _apiKeyField(
+                    controller: curriculumGeminiCtrl1,
+                    index: 1,
+                    label: 'Gemini API — مفتاح 2 (المنهج الأساسي)',
+                  ),
+                  const SizedBox(height: 12),
+                  _apiKeyField(
+                    controller: curriculumGeminiCtrl2,
+                    index: 2,
+                    label: 'Gemini API — مفتاح 3 (احتياطي المنهج)',
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            Card(
+              color: colorScheme.surfaceContainerLow,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: BorderSide(
+                  color: colorScheme.primary.withValues(alpha: 0.25),
+                ),
+              ),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(18),
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => SkillsPage(
+                        onLaunchSkill: (skill) {
+                          Navigator.pop(context); // Close SkillsPage
+                          if (widget.onLaunchSkill != null) {
+                            Navigator.pop(context); // Close SettingsPage
+                            widget.onLaunchSkill!(skill);
+                          }
+                        },
+                      ),
+                    ),
+                  );
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: colorScheme.primaryContainer,
+                        ),
+                        child: Icon(
+                          Icons.auto_awesome_rounded,
+                          color: colorScheme.onPrimaryContainer,
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '✨ المهارات',
+                              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'إدارة المهارات المخصصة وطريقة تنفيذ المهام',
+                              style: TextStyle(
+                                color: colorScheme.onSurfaceVariant,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Card(
+              color: colorScheme.surfaceContainerLow,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: instCtrl,
+                      maxLines: 3,
+                      decoration: const InputDecoration(
+                        labelText: 'التعليمات المخصصة (Custom Instructions)',
+                        hintText: 'مثال: اشرح بالعامية المصرية باختصار...',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: FilledButton.icon(
+                        onPressed: () async {
+                          widget.settings['customInstruction'] = instCtrl.text.trim();
+                          await AppStorage.saveSettings(widget.settings);
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('تم حفظ التعليمات المخصصة.')),
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.save),
+                        label: const Text('حفظ التعليمات'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Card(
+              color: colorScheme.surfaceContainerLow,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.smart_toy_outlined, color: colorScheme.primary),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'نموذج ذكاء اصطناعي بدون إنترنت (.task)',
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      _isModelDownloaded
+                          ? '🟢 النموذج متصل وجاهز للعمل بدون نت'
+                          : 'ضع ملف Qwen2.5-1.5B-Instruct (.task) في مجلد التنزيلات وسيُكتشف تلقائيًا، أو حدده يدويًا.',
+                      style: TextStyle(color: colorScheme.onSurfaceVariant),
+                    ),
+                    if (_modelPath != null) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${_modelPath!.split('/').last}${_modelSize == null ? '' : '  •  ${_formatBytes(_modelSize!)}'}',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              textDirection: TextDirection.ltr,
+                              style: TextStyle(color: colorScheme.onSurfaceVariant, fontSize: 12),
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'إلغاء ربط النموذج',
+                            visualDensity: VisualDensity.compact,
+                            onPressed: _deleteModel,
+                            icon: const Icon(Icons.delete_outline, size: 19),
+                          ),
+                        ],
+                      ),
+                    ],
+                    if (_modelError != null) ...[
+                      const SizedBox(height: 8),
+                      Text(_modelError!, style: TextStyle(color: colorScheme.error)),
+                    ],
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: _relinkModel,
+                      icon: const Icon(Icons.attach_file),
+                      label: const Text('تحديد ملف النموذج الموجود على الهاتف'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              onPressed: () async {
+                widget.settings['geminiGeneralKey'] = generalGeminiCtrl.text.trim();
+                widget.settings['geminiCurriculumKey1'] = curriculumGeminiCtrl1.text.trim();
+                widget.settings['geminiCurriculumKey2'] = curriculumGeminiCtrl2.text.trim();
+                widget.settings['chatFontSize'] = chatFontSize;
+                await AppStorage.saveSettings(widget.settings);
+                if (context.mounted) Navigator.pop(context, true);
+              },
+              icon: const Icon(Icons.save),
+              label: const Text('حفظ الإعدادات'),
+            ),
+            const Divider(height: 32),
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(foregroundColor: colorScheme.error),
+              onPressed: () {
+                showDialog(
+                  context: context,
+                  builder: (ctx) => Directionality(
+                    textDirection: TextDirection.rtl,
+                    child: AlertDialog(
+                      title: const Text('مسح كل المحادثات؟'),
+                      content: const Text('سيتم حذف جميع المحادثات المحفوظة نهائيًا.'),
+                      actions: [
+                        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+                        FilledButton(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: colorScheme.error,
+                            foregroundColor: colorScheme.onError,
+                          ),
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            Navigator.pop(context);
+                            widget.onClearAll();
+                          },
+                          child: const Text('مسح الكل'),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+              icon: const Icon(Icons.delete_forever),
+              label: const Text('مسح جميع المحادثات'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _formatCurriculumTimestamp(DateTime timestamp) {
+    final local = timestamp.toLocal();
+    final now = DateTime.now();
+    final date = DateUtils.isSameDay(local, now)
+        ? 'اليوم'
+        : '${local.year}/${local.month.toString().padLeft(2, '0')}/${local.day.toString().padLeft(2, '0')}';
+    final hour = local.hour % 12 == 0 ? 12 : local.hour % 12;
+    final time =
+        '${hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')} ${local.hour < 12 ? 'ص' : 'م'}';
+    return '$date $time';
+  }
+
+  String _formatBytes(int bytes) {
+    final megabytes = bytes / (1024 * 1024);
+    if (megabytes >= 1024) return '${(megabytes / 1024).toStringAsFixed(2)} GB';
+    return '${megabytes.toStringAsFixed(1)} MB';
+  }
+
+  Widget _apiKeyField({
+    required TextEditingController controller,
+    required int index,
+    required String label,
+  }) {
+    final visible = _showGeminiKeys[index];
+    final health = _keyHealth[index];
+    final dotColor = switch (health.status) {
+      _KeyStatus.checking => const Color(0xFFFBBF24),
+      _KeyStatus.online => const Color(0xFF22C55E),
+      _KeyStatus.error => const Color(0xFFEF4444),
+    };
+    return Row(
+      children: [
+        Tooltip(
+          message: health.error ??
+              (health.status == _KeyStatus.online ? 'شغال' : 'جارٍ الفحص...'),
+          child: Container(
+            width: 10,
+            height: 10,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: dotColor,
+            ),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: TextField(
+            controller: controller,
+            obscureText: !visible,
+            decoration: InputDecoration(
+              labelText: label,
+              suffixIcon: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: visible ? 'إخفاء المفتاح' : 'إظهار المفتاح',
+                    onPressed: () => setState(() => _showGeminiKeys[index] = !visible),
+                    icon: Icon(visible ? Icons.visibility_off : Icons.visibility),
+                  ),
+                  IconButton(
+                    tooltip: 'لصق المفتاح',
+                    onPressed: () => _pasteKey(controller),
+                    icon: const Icon(Icons.content_paste),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+enum _KeyStatus { checking, online, error }
+
+class _KeyHealth {
+  final _KeyStatus status;
+  final String? error;
+
+  const _KeyHealth.checking()
+      : status = _KeyStatus.checking,
+        error = null;
+  const _KeyHealth.online()
+      : status = _KeyStatus.online,
+        error = null;
+  const _KeyHealth.error(this.error) : status = _KeyStatus.error;
+}
