@@ -13,7 +13,7 @@ class OfflineAiService {
   static const String _modelKeyPrefix = 'gemma-3n';
   static const String _modelPathKey = 'offline_model_path';
   static const int _contextLength = 1024;
-  static const int _maxImageDimension = 512;
+  static const int _maxImageDimension = 768;
   static const Duration _opTimeout = Duration(seconds: 45);
   static const List<String> _stopTokens = ['<end_of_turn>', '<eos>'];
 
