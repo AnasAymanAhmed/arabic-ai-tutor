@@ -85,9 +85,9 @@ class MessageBubble extends StatelessWidget {
               maxWidth: MediaQuery.of(context).size.width * 0.78,
             ),
             child: GestureDetector(
-              onLongPress: () {
+              onLongPressStart: (details) {
                 HapticFeedback.lightImpact();
-                _showUserOptionsSheet(context, text);
+                _showUserOptionsMenu(context, text, details.globalPosition);
               },
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -192,28 +192,42 @@ class MessageBubble extends StatelessWidget {
                 ),
               )
             else
-              GestureDetector(
-                onLongPress: text.isNotEmpty && !isStreamingThis
-                    ? () => _copyWithFeedback(context, text)
-                    : null,
-                onDoubleTap: text.isNotEmpty && !isStreamingThis
-                    ? () {
-                        HapticFeedback.selectionClick();
-                        _showAiOptionsSheet(context, text);
-                      }
-                    : null,
-                child: AnimatedSize(
-                  duration: const Duration(milliseconds: 140),
-                  alignment: Alignment.topRight,
-                  curve: Curves.easeOut,
-                  child: _buildAiResponse(
-                    context,
-                    text.isEmpty ? '...' : text,
-                    colorScheme,
-                    isDark,
+              () {
+                Offset? doubleTapPos;
+                return GestureDetector(
+                  onLongPress: text.isNotEmpty && !isStreamingThis
+                      ? () => _copyWithFeedback(context, text)
+                      : null,
+                  onDoubleTapDown: text.isNotEmpty && !isStreamingThis
+                      ? (details) => doubleTapPos = details.globalPosition
+                      : null,
+                  onDoubleTap: text.isNotEmpty && !isStreamingThis
+                      ? () {
+                          HapticFeedback.selectionClick();
+                          _showAiOptionsMenu(
+                            context,
+                            text,
+                            doubleTapPos ??
+                                Offset(
+                                  MediaQuery.of(context).size.width / 2,
+                                  MediaQuery.of(context).size.height / 2,
+                                ),
+                          );
+                        }
+                      : null,
+                  child: AnimatedSize(
+                    duration: const Duration(milliseconds: 140),
+                    alignment: Alignment.topRight,
+                    curve: Curves.easeOut,
+                    child: _buildAiResponse(
+                      context,
+                      text.isEmpty ? '...' : text,
+                      colorScheme,
+                      isDark,
+                    ),
                   ),
-                ),
-              ),
+                );
+              }(),
           ],
         ),
       ),
@@ -400,8 +414,9 @@ class MessageBubble extends StatelessWidget {
         ),
       ),
       code: TextStyle(
-        fontSize: 13.5,
-        fontFamily: 'monospace',
+        fontSize: fontSize - 1,
+        fontFamily: 'Cairo',
+        fontFamilyFallback: const ['Roboto'],
         color: accent,
         backgroundColor: codeBg,
       ),
@@ -434,7 +449,10 @@ class MessageBubble extends StatelessWidget {
       tableCellsPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
     );
 
-    final normalizedLatex = _normalizeLatexDelimiters(text);
+    final normalizedLatex = _normalizeLatexDelimiters(text).replaceAllMapped(
+      RegExp(r'`([^`\n]*[\u0600-\u06FF][^`\n]*)`'),
+      (match) => match.group(1)!,
+    );
     final extensionSet = md.ExtensionSet(
       [_LatexBlockSyntax(), ...md.ExtensionSet.gitHubFlavored.blockSyntaxes],
       [_LatexInlineSyntax(), ...md.ExtensionSet.gitHubFlavored.inlineSyntaxes],
@@ -507,102 +525,139 @@ class MessageBubble extends StatelessWidget {
     );
   }
 
-  void _showUserOptionsSheet(BuildContext context, String text) {
-    showModalBottomSheet<void>(
+  Future<void> _showUserOptionsMenu(
+    BuildContext context,
+    String text,
+    Offset globalPosition,
+  ) async {
+    final colorScheme = Theme.of(context).colorScheme;
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
+    final position = RelativeRect.fromRect(
+      Rect.fromPoints(globalPosition, globalPosition),
+      Offset.zero & overlay.size,
+    );
+
+    final selection = await showMenu<String>(
       context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (sheetContext) => SafeArea(
-        child: Directionality(
-          textDirection: TextDirection.rtl,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (text.isNotEmpty)
-                ListTile(
-                  leading: const Icon(Icons.copy_rounded),
-                  title: const Text(
-                    'نسخ الرسالة',
-                    style: TextStyle(fontFamily: 'Cairo'),
-                  ),
-                  onTap: () {
-                    Navigator.pop(sheetContext);
-                    _copyWithFeedback(context, text);
-                  },
-                ),
-              ListTile(
-                leading: const Icon(Icons.edit_outlined),
-                title: const Text(
-                  'تعديل الرسالة',
-                  style: TextStyle(fontFamily: 'Cairo'),
-                ),
-                onTap: () {
-                  Navigator.pop(sheetContext);
-                  HapticFeedback.selectionClick();
-                  onEdit();
-                },
+      position: position,
+      color: colorScheme.surfaceContainerHigh,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      items: [
+        if (text.isNotEmpty)
+          const PopupMenuItem<String>(
+            value: 'copy',
+            child: Directionality(
+              textDirection: TextDirection.rtl,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.copy_rounded, size: 19),
+                  SizedBox(width: 10),
+                  Text('نسخ الرسالة', style: TextStyle(fontFamily: 'Cairo')),
+                ],
               ),
-            ],
+            ),
+          ),
+        const PopupMenuItem<String>(
+          value: 'edit',
+          child: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.edit_outlined, size: 19),
+                SizedBox(width: 10),
+                Text('تعديل الرسالة', style: TextStyle(fontFamily: 'Cairo')),
+              ],
+            ),
           ),
         ),
-      ),
+      ],
     );
+
+    if (!context.mounted || selection == null) return;
+    if (selection == 'copy') {
+      _copyWithFeedback(context, text);
+    } else if (selection == 'edit') {
+      HapticFeedback.selectionClick();
+      onEdit();
+    }
   }
 
-  void _showAiOptionsSheet(BuildContext context, String text) {
-    showModalBottomSheet<void>(
+  Future<void> _showAiOptionsMenu(
+    BuildContext context,
+    String text,
+    Offset globalPosition,
+  ) async {
+    final colorScheme = Theme.of(context).colorScheme;
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
+    final position = RelativeRect.fromRect(
+      Rect.fromPoints(globalPosition, globalPosition),
+      Offset.zero & overlay.size,
+    );
+
+    final selection = await showMenu<String>(
       context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (sheetContext) => SafeArea(
-        child: Directionality(
-          textDirection: TextDirection.rtl,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                leading: const Icon(Icons.copy_rounded),
-                title: const Text(
-                  'نسخ الرد',
-                  style: TextStyle(fontFamily: 'Cairo'),
-                ),
-                onTap: () {
-                  Navigator.pop(sheetContext);
-                  _copyWithFeedback(context, text);
-                },
-              ),
-              if (isLastAi && !isLoading)
-                ListTile(
-                  leading: const Icon(Icons.refresh_rounded),
-                  title: const Text(
-                    'إعادة التوليد',
-                    style: TextStyle(fontFamily: 'Cairo'),
-                  ),
-                  onTap: () {
-                    Navigator.pop(sheetContext);
-                    HapticFeedback.lightImpact();
-                    onRegenerate();
-                  },
-                ),
-              ListTile(
-                leading: const Icon(Icons.share_outlined),
-                title: const Text(
-                  'مشاركة',
-                  style: TextStyle(fontFamily: 'Cairo'),
-                ),
-                onTap: () {
-                  Navigator.pop(sheetContext);
-                  HapticFeedback.selectionClick();
-                  Share.share(text);
-                },
-              ),
-            ],
+      position: position,
+      color: colorScheme.surfaceContainerHigh,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      items: [
+        const PopupMenuItem<String>(
+          value: 'copy',
+          child: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.copy_rounded, size: 19),
+                SizedBox(width: 10),
+                Text('نسخ الرد', style: TextStyle(fontFamily: 'Cairo')),
+              ],
+            ),
           ),
         ),
-      ),
+        if (isLastAi && !isLoading)
+          const PopupMenuItem<String>(
+            value: 'regenerate',
+            child: Directionality(
+              textDirection: TextDirection.rtl,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.refresh_rounded, size: 19),
+                  SizedBox(width: 10),
+                  Text('إعادة التوليد', style: TextStyle(fontFamily: 'Cairo')),
+                ],
+              ),
+            ),
+          ),
+        const PopupMenuItem<String>(
+          value: 'share',
+          child: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.share_outlined, size: 19),
+                SizedBox(width: 10),
+                Text('مشاركة', style: TextStyle(fontFamily: 'Cairo')),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
+
+    if (!context.mounted || selection == null) return;
+    if (selection == 'copy') {
+      _copyWithFeedback(context, text);
+    } else if (selection == 'regenerate') {
+      HapticFeedback.lightImpact();
+      onRegenerate();
+    } else if (selection == 'share') {
+      HapticFeedback.selectionClick();
+      Share.share(text);
+    }
   }
 }
 

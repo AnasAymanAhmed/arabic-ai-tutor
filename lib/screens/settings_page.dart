@@ -222,7 +222,7 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _pasteAndDistributeKeys() async {
     final clipboard = await Clipboard.getData(Clipboard.kTextPlain);
     final text = clipboard?.text ?? '';
-    final matches = RegExp(r'AIza[0-9A-Za-z_-]{30,}')
+    final matches = RegExp(r'(?:AQ\.|AIza)[0-9A-Za-z_.-]{25,}')
         .allMatches(text)
         .map((m) => m.group(0)!)
         .toList();
@@ -586,7 +586,7 @@ class _SettingsPageState extends State<SettingsPage> {
                         children: [
                           Expanded(
                             child: Text(
-                              '$_modelPath${_modelSize == null ? '' : '  •  ${_formatBytes(_modelSize!)}'}',
+                              '${_modelPath!.split('/').last}${_modelSize == null ? '' : '  •  ${_formatBytes(_modelSize!)}'}',
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                               textDirection: TextDirection.ltr,

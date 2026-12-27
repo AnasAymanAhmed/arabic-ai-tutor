@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_edge_ai/flutter_edge_ai.dart';
 import 'package:flutter_edge_ai_mediapipe/flutter_edge_ai_mediapipe.dart';
+import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -11,10 +12,12 @@ class OfflineAiService {
   static const String _modelKeyPrefix = 'gemma-3n';
   static const String _modelPathKey = 'offline_model_path';
   static const int _contextLength = 1024;
+  static const int _maxImageDimension = 768;
   static const List<String> _stopTokens = ['<end_of_turn>', '<eos>'];
 
   static bool _isInitialized = false;
   static InferenceModel? _model;
+  static InferenceModelSession? _session;
   static String? _loadedModelPath;
   static String? _installedModelId;
   static bool _isGenerating = false;
@@ -141,6 +144,16 @@ class OfflineAiService {
   }
 
   static Future<void> _releaseLoadedModel() async {
+    final session = _session;
+    _session = null;
+    if (session != null && !session.isClosed) {
+      try {
+        await session.stopGeneration();
+      } catch (_) {}
+      try {
+        await session.close();
+      } catch (_) {}
+    }
     final model = _model;
     _model = null;
     _loadedModelPath = null;
@@ -202,6 +215,53 @@ class OfflineAiService {
   static bool _containsStopToken(String text) =>
       _stopTokens.any((token) => text.contains(token));
 
+  static Future<Uint8List> _resizeImageForOffline(Uint8List imageBytes) async {
+    try {
+      final compressed = await FlutterImageCompress.compressWithList(
+        imageBytes,
+        minWidth: _maxImageDimension,
+        minHeight: _maxImageDimension,
+        quality: 80,
+        format: CompressFormat.jpeg,
+      );
+      return compressed.isNotEmpty ? compressed : imageBytes;
+    } catch (_) {
+      return imageBytes;
+    }
+  }
+
+  static Future<void> _closeCurrentSession() async {
+    final previous = _session;
+    _session = null;
+    if (previous != null && !previous.isClosed) {
+      try {
+        await previous.stopGeneration();
+      } catch (_) {}
+      try {
+        await previous.close();
+      } catch (_) {}
+    }
+  }
+
+  static Future<InferenceModel> _loadModelWithBackend(
+    String modelPath,
+    PreferredBackend backend,
+  ) async {
+    final installation = await FlutterEdgeAi.installModel(
+      modelType: _modelTypeForPath(modelPath),
+      fileType: ModelFileType.task,
+    ).fromFile(modelPath).install();
+    _installedModelId = installation.installationId;
+    final model = await FlutterEdgeAi.getActiveModel(
+      maxTokens: _contextLength,
+      preferredBackend: backend,
+      supportImage: true,
+      maxNumImages: 4,
+    );
+    _loadedModelPath = modelPath;
+    return model;
+  }
+
   static Stream<String> generate({
     required String modelPath,
     required String systemPrompt,
@@ -214,43 +274,42 @@ class OfflineAiService {
     InferenceModelSession? session;
     try {
       await _ensureInitialized();
+      // Always close any previous session before starting a new one.
+      await _closeCurrentSession();
+
       if (_model == null || _loadedModelPath != modelPath || _model!.isClosed) {
         await _releaseLoadedModel();
-        final installation = await FlutterEdgeAi.installModel(
-          modelType: _modelTypeForPath(modelPath),
-          fileType: ModelFileType.task,
-        ).fromFile(modelPath).install();
-        _installedModelId = installation.installationId;
         try {
-          _model = await FlutterEdgeAi.getActiveModel(
-            maxTokens: _contextLength,
-            preferredBackend: PreferredBackend.gpu,
-            supportImage: true,
-            maxNumImages: 4,
-          );
+          _model = await _loadModelWithBackend(modelPath, PreferredBackend.gpu);
         } catch (_) {
           // Fallback to CPU on devices where GPU delegate is unavailable.
-          _model = await FlutterEdgeAi.getActiveModel(
-            maxTokens: _contextLength,
-            preferredBackend: PreferredBackend.cpu,
-            supportImage: true,
-            maxNumImages: 4,
-          );
+          _model = await _loadModelWithBackend(modelPath, PreferredBackend.cpu);
         }
-        _loadedModelPath = modelPath;
       }
 
-      session = await _model!.openSession(
-        systemInstruction: systemPrompt,
-        temperature: 0.2,
-      );
+      try {
+        session = await _model!.openSession(
+          systemInstruction: systemPrompt,
+          temperature: 0.2,
+        );
+      } catch (_) {
+        // Reload on CPU if opening/cloning a GPU session fails.
+        await _releaseLoadedModel();
+        _model = await _loadModelWithBackend(modelPath, PreferredBackend.cpu);
+        session = await _model!.openSession(
+          systemInstruction: systemPrompt,
+          temperature: 0.2,
+        );
+      }
+      _session = session;
 
       // Strictly stateless (single-turn): never replay previous chat history.
       if (images.isNotEmpty) {
+        final resizedImage = await _resizeImageForOffline(images.first);
         await session.addQueryChunk(
           Message.withImage(
             text: userText,
-            imageBytes: images.first,
+            imageBytes: resizedImage,
             isUser: true,
           ),
         );
@@ -271,14 +330,7 @@ class OfflineAiService {
         }
       }
     } finally {
-      if (session != null && !session.isClosed) {
-        try {
-          await session.stopGeneration();
-        } catch (_) {}
-        try {
-          await session.close();
-        } catch (_) {}
-      }
+      await _closeCurrentSession();
       _isGenerating = false;
     }
   }
