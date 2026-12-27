@@ -2,8 +2,10 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_edge_ai/flutter_edge_ai.dart';
 import 'package:flutter_edge_ai_mediapipe/flutter_edge_ai_mediapipe.dart';
+import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -11,7 +13,7 @@ class OfflineAiService {
   static const String modelFilename = 'gemma-3n-E2B-it-int4.task';
   static const String _modelKeyPrefix = 'gemma-3n';
   static const String _modelPathKey = 'offline_model_path';
-  static const int _contextLength = 1024;
+  static const int _contextLength = 2048;
   static const Duration _opTimeout = Duration(seconds: 45);
   static const List<String> _stopTokens = ['<end_of_turn>', '<eos>'];
 
@@ -22,6 +24,9 @@ class OfflineAiService {
   static bool _loadedSupportImage = false;
   static String? _loadedModelPath;
   static String? _installedModelId;
+  static String? _installedModelPath;
+  static String? _gpuFallbackModelPath;
+  static bool? _lastGpuPreference;
   static bool _isGenerating = false;
 
   static Future<void> _ensureInitialized() async {
@@ -186,6 +191,8 @@ class OfflineAiService {
     await _releaseLoadedModel();
     final installedId = _installedModelId;
     _installedModelId = null;
+    _installedModelPath = null;
+    _gpuFallbackModelPath = null;
     if (installedId != null && _isInitialized) {
       try {
         await FlutterEdgeAi.uninstallModel(installedId);
@@ -234,40 +241,40 @@ class OfflineAiService {
 
   static Future<InferenceModel> _loadModelWithBackend(
     String modelPath, {
-    required bool enableVision,
+    required PreferredBackend backend,
   }) async {
-    final installation = await FlutterEdgeAi.installModel(
-      modelType: _modelTypeForPath(modelPath),
-      fileType: ModelFileType.task,
-    ).fromFile(modelPath).install().timeout(_opTimeout);
-    _installedModelId = installation.installationId;
+    if (_installedModelId == null || _installedModelPath != modelPath) {
+      final installation = await FlutterEdgeAi.installModel(
+        modelType: _modelTypeForPath(modelPath),
+        fileType: ModelFileType.task,
+      ).fromFile(modelPath).install().timeout(_opTimeout);
+      _installedModelId = installation.installationId;
+      _installedModelPath = modelPath;
+    }
     final model = await FlutterEdgeAi.getActiveModel(
       maxTokens: _contextLength,
-      preferredBackend: PreferredBackend.cpu,
-      supportImage: enableVision,
-      maxNumImages: enableVision ? 1 : 0,
+      preferredBackend: backend,
+      supportImage: true,
+      maxNumImages: 4,
     ).timeout(_opTimeout);
     _loadedModelPath = modelPath;
-    _loadedBackend = PreferredBackend.cpu;
-    _loadedSupportImage = enableVision;
+    _loadedBackend = backend;
+    _loadedSupportImage = true;
     return model;
   }
 
   static String _formatOfflineResponse(String text) {
     if (text.isEmpty) return text;
-    var formatted = text;
-    // Ensure a blank line before numbered question patterns (e.g., 1., 2), 3-).
-    formatted = formatted.replaceAllMapped(
-      RegExp(r'\s*(\d+[\.\-\)]\s+)'),
-      (match) => '\n\n${match.group(1)}',
-    );
-    // Ensure a blank line before السبب: or (السبب: with or without parentheses.
-    formatted = formatted.replaceAllMapped(
-      RegExp(r'\s*(\(?\s*السبب\s*:)'),
-      (match) => '\n\n${match.group(1)}',
-    );
-    formatted = formatted.replaceAll(RegExp(r'\n{3,}'), '\n\n');
-    return formatted.trimLeft();
+    final lines = text.trim().split('\n');
+    final formatted = <String>[];
+    final questionNumber = RegExp(r'^\s*\d{1,3}[.)]\s+(?:[A-Za-z\u0600-\u06FF]|\([a-dA-D]\))');
+    for (final line in lines) {
+      if (questionNumber.hasMatch(line) && formatted.isNotEmpty && formatted.last.isNotEmpty) {
+        formatted.add('');
+      }
+      formatted.add(line);
+    }
+    return formatted.join('\n').replaceAll(RegExp(r'\n{3,}'), '\n\n');
   }
 
   static Stream<String> generate({
@@ -284,35 +291,72 @@ class OfflineAiService {
       await _ensureInitialized();
       // Always close any previous session before starting a new one.
       await _closeCurrentSession();
+      final preparedImages = <Uint8List>[];
+      for (final image in images) {
+        final compressed = await FlutterImageCompress.compressWithList(
+          image,
+          minWidth: 1440,
+          minHeight: 1440,
+          quality: 88,
+          autoCorrectionAngle: true,
+          format: CompressFormat.jpeg,
+        );
+        if (compressed.isEmpty) throw StateError('تعذر تجهيز الصورة للنموذج المحلي.');
+        preparedImages.add(compressed);
+      }
 
-      final enableVision = images.isNotEmpty;
+      final prefs = await SharedPreferences.getInstance();
+      final useGpu = prefs.getBool('offline_gpu_enabled') ?? true;
+      if (_lastGpuPreference != useGpu) {
+        if (useGpu) _gpuFallbackModelPath = null;
+        _lastGpuPreference = useGpu;
+      }
+      final preferredBackend = useGpu && _gpuFallbackModelPath != modelPath
+          ? PreferredBackend.gpu
+          : PreferredBackend.cpu;
       final needsReload = _model == null ||
           _loadedModelPath != modelPath ||
           _model!.isClosed ||
-          _loadedBackend != PreferredBackend.cpu ||
-          _loadedSupportImage != enableVision;
+          _loadedSupportImage != true ||
+          _loadedBackend != preferredBackend;
 
       if (needsReload) {
         yield '⏳ جاري تحميل النموذج في الذاكرة...';
         await _releaseLoadedModel();
-        _model = await _loadModelWithBackend(
-          modelPath,
-          enableVision: enableVision,
-        );
+        if (preferredBackend == PreferredBackend.gpu) {
+          try {
+            _model = await _loadModelWithBackend(
+              modelPath,
+              backend: PreferredBackend.gpu,
+            );
+          } catch (_) {
+            _gpuFallbackModelPath = modelPath;
+            _model = await _loadModelWithBackend(
+              modelPath,
+              backend: PreferredBackend.cpu,
+            );
+          }
+        } else {
+          _model = await _loadModelWithBackend(
+            modelPath,
+            backend: PreferredBackend.cpu,
+          );
+        }
       }
 
       final session = await _model!.openSession(
         systemInstruction: systemPrompt,
-        temperature: 0.2,
+        temperature: 0.1,
+        enableVisionModality: true,
       ).timeout(_opTimeout);
       _session = session;
 
       // Strictly stateless (single-turn): never replay previous chat history.
-      if (enableVision) {
+      if (preparedImages.isNotEmpty) {
         await session.addQueryChunk(
-          Message.withImage(
+          Message.imagesOnly(
             text: userText,
-            imageBytes: images.first,
+            imageBytes: preparedImages,
             isUser: true,
           ),
         ).timeout(_opTimeout);
@@ -345,7 +389,8 @@ class OfflineAiService {
       yield '⚠️ انتهت المهلة (45 ثانية) أثناء تجهيز النموذج على هذا الجهاز. جرّب إغلاق التطبيقات الأخرى لتفريغ الرام.';
     } catch (error) {
       await _releaseLoadedModel();
-      yield '⚠️ حدث خطأ أثناء تشغيل النموذج المحلي:\n${error.toString()}';
+      debugPrint('تعذر تشغيل النموذج المحلي: $error');
+      yield '⚠️ تعذر تشغيل النموذج المحلي. تأكد من سلامة ملف النموذج وتوفر ذاكرة كافية ثم حاول مرة أخرى.';
     } finally {
       await _closeCurrentSession();
       _isGenerating = false;

@@ -14,6 +14,7 @@ class AppStorage {
   static const String geminiKeyDefault = String.fromEnvironment('GEMINI_API_KEY');
   static const String _curriculumCacheKey = 'curriculum_json';
   static const String _curriculumUpdatedKey = 'curriculum_updated_at';
+  static const String _curriculumAutoSyncAttemptKey = 'curriculum_auto_sync_attempt_at';
   static const String _curriculumFilesKey = 'curriculum_synced_files';
   static const String _migrationKey = 'storage_migration_v1';
   static const String _dictionaryIndexVersion = '3';
@@ -22,6 +23,7 @@ class AppStorage {
   static final Uri _curriculumUrl = Uri.parse('${_repositoryRawBase}curriculum.json');
   static Future<Database>? _databaseFuture;
   static Future<void>? _migrationFuture;
+  static Future<CurriculumSyncResult?>? _automaticSyncFuture;
 
   static Future<Database> get _database async {
     return _databaseFuture ??= _openDatabase();
@@ -309,6 +311,34 @@ class AppStorage {
     }
   }
 
+  /// Runs the automatic sync at most once per 24 hours; returns null when skipped.
+  static Future<CurriculumSyncResult?> syncCurriculumIfDue() async {
+    final inFlight = _automaticSyncFuture;
+    if (inFlight != null) return inFlight;
+
+    final future = _syncCurriculumIfDue();
+    _automaticSyncFuture = future;
+    try {
+      return await future;
+    } finally {
+      _automaticSyncFuture = null;
+    }
+  }
+
+  static Future<CurriculumSyncResult?> _syncCurriculumIfDue() async {
+    await _ensureLegacyMigration();
+    final db = await _database;
+    final lastAttemptText = await _getMetadata(db, _curriculumAutoSyncAttemptKey);
+    final lastAttempt = DateTime.tryParse(lastAttemptText ?? '');
+    final now = DateTime.now().toUtc();
+    if (lastAttempt != null && now.difference(lastAttempt) < const Duration(hours: 24)) {
+      return null;
+    }
+
+    await _setMetadata(db, _curriculumAutoSyncAttemptKey, now.toIso8601String());
+    return syncCurriculum();
+  }
+
   static Future<List<_CurriculumFile>> _listCurriculumFiles(String initialPath) async {
     final files = <_CurriculumFile>[];
 
@@ -401,22 +431,28 @@ class AppStorage {
       },
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+    final lessonBatch = executor.batch();
     for (final lesson in content.lessons) {
-      await executor.insert('curriculum_lessons', {
+      lessonBatch.insert('curriculum_lessons', {
         'subject': lesson['subject'] as String,
         'title': lesson['title'] as String,
         'content': AppCurriculum.normalizeEscapedNewlines(lesson['content'] as String),
       });
     }
+    if (content.lessons.isNotEmpty) await lessonBatch.commit(noResult: true);
     if (rawBooks is Map) {
+      final bookBatch = executor.batch();
+      var hasBooks = false;
       for (final entry in rawBooks.entries) {
         if (entry.key is String && entry.value is String) {
-          await executor.insert('curriculum_books', {
+          bookBatch.insert('curriculum_books', {
             'path': entry.key as String,
             'content': AppCurriculum.normalizeEscapedNewlines(entry.value as String),
           });
+          hasBooks = true;
         }
       }
+      if (hasBooks) await bookBatch.commit(noResult: true);
     }
     if (content.lessons.isEmpty) throw const FormatException('لا يحتوي المنهج على دروس.');
   }
@@ -448,12 +484,14 @@ class AppStorage {
   static Future<void> _storeDictionaryIndex(DatabaseExecutor executor) async {
     final entries = AppCurriculum.exportDictionaryIndex();
     await executor.delete('dictionary_index');
+    final batch = executor.batch();
     for (final entry in entries) {
-      await executor.insert('dictionary_index', {
+      batch.insert('dictionary_index', {
         'normalized_key': entry['key'],
         'payload': entry['payload'],
       });
     }
+    if (entries.isNotEmpty) await batch.commit(noResult: true);
   }
 
   static Future<void> _setMetadata(DatabaseExecutor executor, String key, String value) =>
@@ -609,6 +647,7 @@ class AppStorage {
       'customInstruction': prefs.getString('customInstruction') ?? '',
       'isDark': prefs.getBool('isDark') ?? true,
       'chatFontSize': prefs.getDouble('chatFontSize') ?? 16.0,
+      'offlineGpuEnabled': prefs.getBool('offline_gpu_enabled') ?? true,
       'usageCount': count,
       'usageDate': today,
       'curriculumLastUpdated': await _getMetadata(await _database, _curriculumUpdatedKey),
@@ -622,6 +661,7 @@ class AppStorage {
     await prefs.setString('geminiCurriculumKey2', settings['geminiCurriculumKey2'] ?? '');
     await prefs.setString('customInstruction', settings['customInstruction'] ?? '');
     await prefs.setBool('isDark', settings['isDark'] ?? true);
+    await prefs.setBool('offline_gpu_enabled', settings['offlineGpuEnabled'] ?? true);
     await prefs.setDouble('chatFontSize', (settings['chatFontSize'] as num?)?.toDouble() ?? 16.0);
     await prefs.setInt('usageCount', settings['usageCount'] ?? 0);
     await prefs.setString('usageDate', settings['usageDate'] ?? '');
@@ -651,30 +691,14 @@ class AppStorage {
     String query, {
     int maxCharacters = 250,
   }) async {
-    final terms = query
-        .toLowerCase()
-        .split(RegExp(r'[\s،؛,.؟?!:()]+'))
-        .where((term) => term.length > 2)
-        .take(6)
-        .toList();
+    final terms = AppCurriculum.searchTerms(query).take(6).toList();
     if (terms.isEmpty) return '';
 
     await _ensureLegacyMigration();
     final db = await _database;
-    final whereClauses = <String>[];
-    final whereArgs = <Object?>[];
-    for (final term in terms) {
-      whereClauses.add('(LOWER(title) LIKE ? OR LOWER(content) LIKE ?)');
-      whereArgs.add('%$term%');
-      whereArgs.add('%$term%');
-    }
-
     final rows = await db.query(
       'curriculum_lessons',
       columns: ['title', 'content'],
-      where: whereClauses.join(' OR '),
-      whereArgs: whereArgs,
-      limit: 5,
     );
     if (rows.isEmpty) return '';
 
@@ -686,8 +710,8 @@ class AppStorage {
         (row['content'] as String? ?? '').trim(),
       );
       final combined = title.isEmpty ? content : '$title: $content';
-      final lower = combined.toLowerCase();
-      final score = terms.where(lower.contains).length;
+      final normalizedText = AppCurriculum.normalizeSearchText(combined);
+      final score = terms.where(normalizedText.contains).length;
       if (score > bestScore) {
         bestScore = score;
         bestText = combined;

@@ -743,26 +743,16 @@ class AppCurriculum {
 
     if (segments.isEmpty) return '';
 
-    final terms = question
-        .toLowerCase()
-        .split(RegExp(r'[\s،؛,.؟?!:()]+'))
-        .where((term) => term.length > 1)
-        .toSet();
-    final combined = segments.join('\n\n');
-    if (terms.isEmpty) {
-      return combined.substring(0, min(combined.length, maxCharacters));
-    }
-
+    final terms = _searchTerms(question);
+    if (terms.isEmpty) return '';
     final scored = segments.map((text) {
-      final lower = text.toLowerCase();
-      final score = terms.where(lower.contains).length;
+      final normalizedText = _normalizeSearchText(text);
+      final score = terms.where(normalizedText.contains).length;
       return (score: score, text: text);
     }).where((entry) => entry.score > 0).toList()
       ..sort((a, b) => b.score.compareTo(a.score));
 
-    if (scored.isEmpty) {
-      return combined.substring(0, min(combined.length, maxCharacters));
-    }
+    if (scored.isEmpty) return '';
 
     final output = StringBuffer();
     for (final entry in scored) {
@@ -778,17 +768,13 @@ class AppCurriculum {
   }
 
   static String relevantContent(String question, {int maxCharacters = 9000}) {
-    final terms = question
-        .toLowerCase()
-        .split(RegExp(r'[\s،؛,.؟?!:()]+'))
-        .where((term) => term.length > 1)
-        .toSet();
-    if (terms.isEmpty) return arabicData.substring(0, min(arabicData.length, maxCharacters));
+    final terms = _searchTerms(question);
+    if (terms.isEmpty) return '';
 
     final scored = lessons.map((lesson) {
       final text = '[${lesson['subject']} - ${lesson['title']}]:\n${lesson['content']}';
-      final lower = text.toLowerCase();
-      final score = terms.where(lower.contains).length;
+      final normalizedText = _normalizeSearchText(text);
+      final score = terms.where(normalizedText.contains).length;
       return (score: score, text: text);
     }).where((entry) => entry.score > 0).toList()
       ..sort((a, b) => b.score.compareTo(a.score));
@@ -802,23 +788,12 @@ class AppCurriculum {
       if (output.isNotEmpty) output.write('\n\n');
       output.write(entry.text);
     }
-    if (output.isEmpty) return arabicData.substring(0, min(arabicData.length, maxCharacters));
+    if (output.isEmpty) return '';
     return output.toString();
   }
 
   static String searchSavedContent(String query) {
-    final normalizedQuery = _normalizeSearchText(query);
-    if (normalizedQuery.isEmpty) return '';
-
-    const ignoredTerms = {
-      'what', 'does', 'mean', 'explain', 'tell', 'about', 'the', 'and', 'for',
-      'is', 'are', 'a', 'an', 'to', 'in', 'of', 'how', 'why', 'can', 'please',
-      'من', 'ما', 'ماذا', 'هل', 'عن', 'اشرح', 'لي', 'معنى', 'يعني', 'كيف',
-    };
-    final terms = normalizedQuery
-        .split(' ')
-        .where((term) => term.length > 1 && !ignoredTerms.contains(term))
-        .toSet();
+    final terms = _searchTerms(query);
     if (terms.isEmpty) return '';
 
     final results = <String>[];
@@ -830,8 +805,7 @@ class AppCurriculum {
           .where((line) {
             if (line.isEmpty) return false;
             final normalizedLine = _normalizeSearchText(line);
-            return normalizedLine.contains(normalizedQuery) ||
-                terms.any(normalizedLine.contains);
+            return terms.any(normalizedLine.contains);
           })
           .toSet();
       if (matchingLines.isNotEmpty) {
@@ -842,11 +816,51 @@ class AppCurriculum {
     return results.join('\n\n');
   }
 
-  static String _normalizeSearchText(String text) => text
-      .toLowerCase()
-      .replaceAll(RegExp(r'[\u064B-\u065F\u0670\u0640]'), '')
-      .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ')
-      .trim();
+  static const Set<String> _searchStopwords = {
+    'what', 'does', 'mean', 'explain', 'tell', 'about', 'the', 'and', 'for',
+    'is', 'are', 'a', 'an', 'to', 'in', 'of', 'how', 'why', 'can', 'please',
+    'this', 'that', 'with', 'from', 'it', 'as', 'you', 'your', 'was', 'were',
+    'be', 'by', 'which', 'who', 'when', 'where',
+    'من', 'ما', 'ماذا', 'هل', 'عن', 'اشرح', 'لي', 'معنى', 'يعني', 'كيف',
+    'في', 'على', 'الي', 'هذا', 'هذه', 'ذلك', 'تلك', 'هو', 'هي', 'او', 'ثم',
+    'قد', 'كل', 'بين', 'بعد', 'قبل', 'عند', 'مع', 'له', 'لها', 'ال',
+  };
+
+  static Set<String> searchTerms(String text) => _searchTerms(text);
+
+  static Set<String> _searchTerms(String text) => _normalizeSearchText(text)
+      .split(' ')
+      .where((term) => term.length > 1 && !_searchStopwords.contains(term))
+      .toSet();
+
+  static String normalizeSearchText(String text) => _normalizeSearchText(text);
+
+  static String _normalizeSearchText(String text) {
+    final normalized = text
+        .toLowerCase()
+        .replaceAll(RegExp(r'[\p{M}\u0640]', unicode: true), '')
+        .replaceAll(RegExp(r'[أإآٱ]'), 'ا')
+        .replaceAll('ؤ', 'و')
+        .replaceAll('ئ', 'ي')
+        .replaceAll('ء', '')
+        .replaceAll('ة', 'ه')
+        .replaceAll('ى', 'ي')
+        .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ')
+        .trim();
+    if (normalized.isEmpty) return '';
+
+    return normalized.split(' ').map((word) {
+      if (word.startsWith('ال') && word.length > 2) return word.substring(2);
+      if (word.length > 3 &&
+          const ['و', 'ف', 'ب', 'ك'].any(
+            (prefix) => word.startsWith('${prefix}ال'),
+          )) {
+        return word.substring(3);
+      }
+      if (word.startsWith('لل') && word.length > 3) return word.substring(2);
+      return word;
+    }).join(' ');
+  }
 
   static const List<String> _techPrompts = [
     'ما هي أحدث تقنيات الذكاء الاصطناعي والحوسبة الكمية حالياً؟',

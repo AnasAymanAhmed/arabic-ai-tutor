@@ -84,8 +84,8 @@ class ChatInputState extends State<ChatInput> {
       if (source == ImageSource.gallery) {
         final files = await _picker.pickMultiImage(
           imageQuality: 85,
-          maxWidth: 2048,
-          maxHeight: 2048,
+          maxWidth: 1440,
+          maxHeight: 1440,
         );
         for (final file in files.take(remaining)) {
           await _cropAndAddImage(file.path);
@@ -95,8 +95,8 @@ class ChatInputState extends State<ChatInput> {
         final file = await _picker.pickImage(
           source: source,
           imageQuality: 85,
-          maxWidth: 2048,
-          maxHeight: 2048,
+          maxWidth: 1440,
+          maxHeight: 1440,
         );
         if (file != null) {
           await _cropAndAddImage(file.path);
@@ -127,7 +127,7 @@ class ChatInputState extends State<ChatInput> {
       compressQuality: 88,
       uiSettings: [
         AndroidUiSettings(
-          toolbarTitle: 'قص الصورة',
+          toolbarTitle: 'عدّل اتجاه الصورة واقصّ من سؤالين إلى 4 أسئلة فقط',
           toolbarColor: background,
           toolbarWidgetColor: foreground,
           backgroundColor: background,
@@ -138,15 +138,16 @@ class ChatInputState extends State<ChatInput> {
           freeStyleCropEnabled: true,
           lockAspectRatio: false,
         ),
-        IOSUiSettings(title: 'قص الصورة'),
+        IOSUiSettings(title: 'عدّل الاتجاه واقصّ 2 إلى 4 أسئلة'),
       ],
     );
     if (cropped == null || !mounted) return;
     final compressedBytes = await FlutterImageCompress.compressWithFile(
       cropped.path,
-      minWidth: 1280,
-      minHeight: 1,
-      quality: 80,
+      minWidth: 1440,
+      minHeight: 1440,
+      quality: 88,
+      autoCorrectionAngle: true,
       format: CompressFormat.jpeg,
     );
     if (compressedBytes == null || compressedBytes.isEmpty) {

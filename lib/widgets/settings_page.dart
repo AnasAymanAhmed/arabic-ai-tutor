@@ -605,7 +605,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     Text(
                       _isModelDownloaded
                           ? '🟢 النموذج متصل وجاهز للعمل بدون نت'
-                          : 'ضع ملف Qwen2.5-1.5B-Instruct (.task) في مجلد التنزيلات وسيُكتشف تلقائيًا، أو حدده يدويًا.',
+                          : 'ضع ملف gemma-3n-E2B-it-int4.task في مجلد التنزيلات وسيُكتشف تلقائيًا، أو حدده يدويًا.',
                       style: TextStyle(color: colorScheme.onSurfaceVariant),
                     ),
                     if (_modelPath != null) ...[

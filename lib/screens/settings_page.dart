@@ -34,6 +34,7 @@ class _SettingsPageState extends State<SettingsPage> {
   late TextEditingController curriculumGeminiCtrl2;
   late TextEditingController instCtrl;
   late bool isDark;
+  late bool _offlineGpuEnabled;
   late double chatFontSize;
   final List<bool> _showGeminiKeys = [false, false, false];
   bool _isModelDownloaded = false;
@@ -54,6 +55,7 @@ class _SettingsPageState extends State<SettingsPage> {
     curriculumGeminiCtrl2 = TextEditingController(text: widget.settings['geminiCurriculumKey2'] ?? '');
     instCtrl = TextEditingController(text: widget.settings['customInstruction']);
     isDark = widget.settings['isDark'] ?? true;
+    _offlineGpuEnabled = widget.settings['offlineGpuEnabled'] ?? true;
     chatFontSize = ((widget.settings['chatFontSize'] as num?)?.toDouble() ?? 16.0).clamp(13.0, 22.0);
     _checkApiKeys();
     _refreshModelStatus();
@@ -251,7 +253,19 @@ class _SettingsPageState extends State<SettingsPage> {
         SnackBar(content: Text('تم توزيع $count من أصل 3 مفاتيح، جارٍ الفحص...')),
       );
     }
+    await _saveSettings();
     await _checkApiKeys();
+  }
+
+  Future<void> _saveSettings() async {
+    widget.settings['geminiGeneralKey'] = generalGeminiCtrl.text.trim();
+    widget.settings['geminiCurriculumKey1'] = curriculumGeminiCtrl1.text.trim();
+    widget.settings['geminiCurriculumKey2'] = curriculumGeminiCtrl2.text.trim();
+    widget.settings['customInstruction'] = instCtrl.text.trim();
+    widget.settings['isDark'] = isDark;
+    widget.settings['chatFontSize'] = chatFontSize;
+    widget.settings['offlineGpuEnabled'] = _offlineGpuEnabled;
+    await AppStorage.saveSettings(widget.settings);
   }
 
   String _apiKeysSummary() {
@@ -268,9 +282,14 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    return Directionality(
-      textDirection: TextDirection.rtl,
-      child: Scaffold(
+    return WillPopScope(
+      onWillPop: () async {
+        await _saveSettings();
+        return true;
+      },
+      child: Directionality(
+        textDirection: TextDirection.rtl,
+        child: Scaffold(
         appBar: AppBar(title: const Text('الإعدادات والخصوصية')),
         body: ListView(
           padding: const EdgeInsets.all(16),
@@ -577,8 +596,18 @@ class _SettingsPageState extends State<SettingsPage> {
                     Text(
                       _isModelDownloaded
                           ? '🟢 النموذج متصل وجاهز للعمل بدون نت'
-                          : 'ضع ملف Qwen2.5-1.5B-Instruct (.task) في مجلد التنزيلات وسيُكتشف تلقائيًا، أو حدده يدويًا.',
+                          : 'ضع ملف gemma-3n-E2B-it-int4.task في مجلد التنزيلات وسيُكتشف تلقائيًا، أو حدده يدويًا.',
                       style: TextStyle(color: colorScheme.onSurfaceVariant),
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('تسريع النموذج باستخدام GPU'),
+                      subtitle: const Text('سيعود التطبيق تلقائيًا إلى CPU إذا لم يعمل GPU على جهازك.'),
+                      value: _offlineGpuEnabled,
+                      onChanged: (enabled) async {
+                        setState(() => _offlineGpuEnabled = enabled);
+                        await _saveSettings();
+                      },
                     ),
                     if (_modelPath != null) ...[
                       const SizedBox(height: 6),
@@ -619,13 +648,7 @@ class _SettingsPageState extends State<SettingsPage> {
             const SizedBox(height: 16),
             FilledButton.icon(
               onPressed: () async {
-                widget.settings['geminiGeneralKey'] = generalGeminiCtrl.text.trim();
-                widget.settings['geminiCurriculumKey1'] = curriculumGeminiCtrl1.text.trim();
-                widget.settings['geminiCurriculumKey2'] = curriculumGeminiCtrl2.text.trim();
-                widget.settings['customInstruction'] = instCtrl.text.trim();
-                widget.settings['isDark'] = isDark;
-                widget.settings['chatFontSize'] = chatFontSize;
-                await AppStorage.saveSettings(widget.settings);
+                await _saveSettings();
                 if (context.mounted) Navigator.pop(context, true);
               },
               icon: const Icon(Icons.save),
@@ -667,6 +690,7 @@ class _SettingsPageState extends State<SettingsPage> {
           ],
         ),
       ),
+    ),
     );
   }
 

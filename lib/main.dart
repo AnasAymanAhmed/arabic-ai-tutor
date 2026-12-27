@@ -10,6 +10,7 @@ import 'models/skill.dart';
 import 'services/ai_service.dart';
 import 'services/offline_ai_service.dart';
 import 'storage/app_storage.dart';
+import 'storage/chat_image_storage.dart';
 import 'screens/settings_page.dart';
 import 'widgets/message_bubble.dart';
 import 'widgets/chat_drawer.dart';
@@ -77,6 +78,10 @@ class _ArabicTutorAppState extends State<ArabicTutorApp> {
     final textTheme = baseTextTheme;
     return MaterialApp(
       debugShowCheckedModeBanner: false,
+      builder: (context, child) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: child ?? const SizedBox.shrink(),
+      ),
       theme: ThemeData(
         brightness: brightness,
         useMaterial3: true,
@@ -116,7 +121,7 @@ class _ArabicTutorAppState extends State<ArabicTutorApp> {
         ),
         dividerColor: colorScheme.outlineVariant.withValues(alpha: isDark ? 0.25 : 0.45),
       ),
-      home: Directionality(textDirection: TextDirection.rtl, child: ChatScreen(onThemeChanged: updateTheme)),
+      home: ChatScreen(onThemeChanged: updateTheme),
     );
   }
 }
@@ -141,6 +146,7 @@ class _ChatScreenState extends State<ChatScreen> {
   Map<String, dynamic> _settings = {};
   Map<String, dynamic>? _activeChat;
   bool _isLoading = false;
+  bool _isPreparingMessage = false;
   bool _showScrollBtn = false;
   bool _isScrolled = false;
   StreamSubscription<String>? _streamSub;
@@ -150,6 +156,7 @@ class _ChatScreenState extends State<ChatScreen> {
   final List<SharedMediaFile> _pendingSharedImages = [];
   Timer? _draftTimer;
   int _sessionSelectionGeneration = 0;
+  int _streamGeneration = 0;
 
   @override
   void initState() {
@@ -186,8 +193,10 @@ class _ChatScreenState extends State<ChatScreen> {
   Future<void> _initData() async {
     await AppStorage.loadCachedCurriculum();
     await OfflineAiService.discoverModelOnStartup();
-    unawaited(AppStorage.syncCurriculum().then((result) {
-      if (!result.succeeded) debugPrint('تعذر تحديث المنهج تلقائيًا: ${result.error}');
+    unawaited(AppStorage.syncCurriculumIfDue().then((result) {
+      if (result != null && !result.succeeded) {
+        debugPrint('تعذر تحديث المنهج تلقائيًا: ${result.error}');
+      }
     }));
     final s = await AppStorage.loadSessions();
     final cfg = await AppStorage.loadSettings();
@@ -357,8 +366,10 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _unloadSession(Map<String, dynamic> session) async {
     if (session['messagesLoaded'] != true || !_sessions.contains(session)) return;
-    if (_isLoading) {
+    if (_isLoading && identical(session, _activeChat)) {
+      _streamGeneration++;
       await _streamSub?.cancel();
+      _streamSub = null;
       _isLoading = false;
       if (mounted) setState(() {});
     }
@@ -368,7 +379,9 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   void _stopGeneration() {
+    _streamGeneration++;
     _streamSub?.cancel();
+    _streamSub = null;
     setState(() {
       _isLoading = false;
       if (_activeChat != null) {
@@ -393,31 +406,96 @@ class _ChatScreenState extends State<ChatScreen> {
     });
   }
 
-  List<ChatAttachment> _attachmentsFromMessage(Map<String, dynamic> message) {
+  bool _isNearBottom() {
+    if (!_scrollController.hasClients) return true;
+    return _scrollController.position.maxScrollExtent - _scrollController.position.pixels < 100;
+  }
+
+  String _friendlyAiError(Object error) {
+    if (error is TimeoutException) return 'انتهت مهلة الاتصال. حاول مرة أخرى.';
+    final message = error.toString().toLowerCase();
+    if (message.contains('socket') ||
+        message.contains('network') ||
+        message.contains('connection') ||
+        message.contains('unreachable')) {
+      return 'تعذر الاتصال بالإنترنت. تحقق من اتصالك ثم حاول مرة أخرى.';
+    }
+    if (message.contains('api key') ||
+        message.contains('apikey') ||
+        message.contains('unauthenticated') ||
+        message.contains('permission_denied') ||
+        message.contains('401') ||
+        message.contains('403')) {
+      return 'مفتاح Gemini غير صالح أو لا يملك صلاحية الاستخدام. راجعه من الإعدادات.';
+    }
+    return 'تعذر الحصول على إجابة الآن. تحقق من اتصال الإنترنت ومفتاح Gemini ثم حاول مرة أخرى.';
+  }
+
+  Future<List<ChatAttachment>> _attachmentsFromMessage(Map<String, dynamic> message) async {
     final attachments = <ChatAttachment>[];
     final images = message['images'];
     if (images is List) {
       for (final image in images) {
-        if (image is Map && image['imageBase64'] is String) {
-          attachments.add(
-            ChatAttachment(
-              bytes: base64Decode(image['imageBase64'] as String),
+        if (image is Map) {
+          final bytes = image['imagePath'] is String
+              ? await File(image['imagePath'] as String).readAsBytes()
+              : image['imageBase64'] is String
+                  ? base64Decode(image['imageBase64'] as String)
+                  : null;
+          if (bytes != null) {
+            attachments.add(ChatAttachment(
+              bytes: bytes,
               mimeType: image['imageMimeType'] as String? ?? 'image/jpeg',
-            ),
-          );
+              sourcePath: image['imagePath'] as String?,
+            ));
+          }
           if (attachments.length == 4) break;
         }
       }
     }
-    if (attachments.isEmpty && message['imageBase64'] is String) {
+    if (attachments.isEmpty &&
+        (message['imagePath'] is String || message['imageBase64'] is String)) {
       attachments.add(
         ChatAttachment(
-          bytes: base64Decode(message['imageBase64'] as String),
+          bytes: message['imagePath'] is String
+              ? await File(message['imagePath'] as String).readAsBytes()
+              : base64Decode(message['imageBase64'] as String),
           mimeType: message['imageMimeType'] as String? ?? 'image/jpeg',
+          sourcePath: message['imagePath'] as String?,
         ),
       );
     }
     return attachments;
+  }
+
+  Future<void> _cleanupImages(Iterable<dynamic> messages) async {
+    try {
+      await ChatImageStorage.deleteFromMessages(messages);
+    } catch (error) {
+      debugPrint('تعذر حذف بعض ملفات الصور المحفوظة: $error');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تعذر حذف بعض ملفات الصور من الجهاز.')),
+        );
+      }
+    }
+  }
+
+  Future<void> _regenerateMessage(Map<String, dynamic> userMessage, int editIndex) async {
+    try {
+      final attachments = await _attachmentsFromMessage(userMessage);
+      await _sendMessage(
+        customText: userMessage['text'] as String? ?? '',
+        editIndex: editIndex,
+        attachments: attachments,
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تعذر فتح الصور المحفوظة لإعادة الإجابة.')),
+        );
+      }
+    }
   }
 
   Future<void> _sendMessage({
@@ -427,9 +505,48 @@ class _ChatScreenState extends State<ChatScreen> {
   }) async {
     final text = (customText ?? _controller.text).trim();
     final selectedAttachments = attachments.take(4).toList(growable: false);
-    if ((text.isEmpty && selectedAttachments.isEmpty) || _isLoading || _activeChat == null) return;
+    if ((text.isEmpty && selectedAttachments.isEmpty) ||
+        _isLoading ||
+        _isPreparingMessage ||
+        _activeChat == null) {
+      return;
+    }
     final chat = _activeChat!;
+    final selectionGeneration = _sessionSelectionGeneration;
     final msgs = chat['messages'] as List;
+    final oldMessages = editIndex == null ? const <dynamic>[] : msgs.sublist(editIndex).toList();
+    final savedImagePaths = <String>[];
+    final persistedImages = <Map<String, String>>[];
+    _isPreparingMessage = true;
+    try {
+      for (final attachment in selectedAttachments) {
+        final imagePath = await ChatImageStorage.save(attachment.bytes);
+        savedImagePaths.add(imagePath);
+        persistedImages.add({'imagePath': imagePath, 'imageMimeType': attachment.mimeType});
+      }
+    } catch (_) {
+      _isPreparingMessage = false;
+      await _cleanupImages([
+        for (final imagePath in savedImagePaths)
+          {'images': [{'imagePath': imagePath}]},
+      ]);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تعذر حفظ الصور المرفقة. حاول اختيارها مرة أخرى.')),
+        );
+      }
+      return;
+    }
+    if (!mounted || !identical(_activeChat, chat) || selectionGeneration != _sessionSelectionGeneration) {
+      _isPreparingMessage = false;
+      await _cleanupImages([
+        for (final imagePath in savedImagePaths)
+          {'images': [{'imagePath': imagePath}]},
+      ]);
+      return;
+    }
+    _isPreparingMessage = false;
+    if (oldMessages.isNotEmpty) await _cleanupImages(oldMessages);
 
     setState(() {
       if (editIndex != null) msgs.removeRange(editIndex, msgs.length);
@@ -444,14 +561,7 @@ class _ChatScreenState extends State<ChatScreen> {
       msgs.add({
         'role': 'user',
         'text': text,
-        if (selectedAttachments.isNotEmpty)
-          'images': [
-            for (final attachment in selectedAttachments)
-              {
-                'imageBase64': base64Encode(attachment.bytes),
-                'imageMimeType': attachment.mimeType,
-              },
-          ],
+        if (persistedImages.isNotEmpty) 'images': persistedImages,
       });
       msgs.add({'role': 'ai', 'text': ''});
       _isLoading = true;
@@ -459,6 +569,7 @@ class _ChatScreenState extends State<ChatScreen> {
       if (selectedModel != 'debate-mode') {
         _settings['usageCount'] = (_settings['usageCount'] ?? 0) + 1;
       }
+
     });
     _draftTimer?.cancel();
     _saveDraft('');
@@ -467,6 +578,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _scrollToBottom();
 
     final aiIdx = msgs.length - 1;
+    final generation = ++_streamGeneration;
     _streamSub = AiService.streamResponse(
       modelType: selectedModel,
       geminiGeneralKey: _settings['geminiGeneralKey'] ?? '',
@@ -480,22 +592,87 @@ class _ChatScreenState extends State<ChatScreen> {
       attachments: selectedAttachments,
     ).listen(
       (partial) {
+        if (!mounted ||
+            generation != _streamGeneration ||
+            !identical(_activeChat, chat) ||
+            aiIdx >= msgs.length) {
+          return;
+        }
+        final followOutput = _isNearBottom();
         setState(() => msgs[aiIdx]['text'] = partial);
-        _scrollToBottom();
+        if (followOutput) _scrollToBottom();
       },
       onError: (e) {
-        final msgText = e is StateError ? e.message : 'حدث خطأ: $e';
+        if (!mounted ||
+            generation != _streamGeneration ||
+            !identical(_activeChat, chat) ||
+            aiIdx >= msgs.length) {
+          return;
+        }
+        final msgText = e is StateError && e.message.toString().contains('النموذج')
+            ? e.message.toString()
+            : _friendlyAiError(e);
         setState(() {
           msgs[aiIdx]['text'] = msgText;
           _isLoading = false;
         });
+        _streamSub = null;
         AppStorage.saveSessions(_sessions);
       },
       onDone: () {
+        if (!mounted ||
+            generation != _streamGeneration ||
+            !identical(_activeChat, chat) ||
+            aiIdx >= msgs.length) {
+          return;
+        }
         setState(() => _isLoading = false);
+        _streamSub = null;
         AppStorage.saveSessions(_sessions);
       },
     );
+  }
+
+  Future<void> _deleteSession(Map<String, dynamic> session) async {
+    final sessionId = session['id'].toString();
+    final messages = session['messagesLoaded'] == true
+        ? (session['messages'] as List? ?? const <dynamic>[])
+        : await AppStorage.loadSessionMessages(sessionId);
+    if (identical(_activeChat, session)) {
+      _streamGeneration++;
+      await _streamSub?.cancel();
+      _streamSub = null;
+      _isLoading = false;
+    }
+    await _cleanupImages(messages);
+    if (!mounted) return;
+    setState(() {
+      _sessions.remove(session);
+      if (identical(_activeChat, session)) _activeChat = _newEmptyChat();
+    });
+    await AppStorage.saveSessions(_sessions);
+  }
+
+  Future<void> _clearAllSessions() async {
+    _streamGeneration++;
+    await _streamSub?.cancel();
+    _streamSub = null;
+    _isLoading = false;
+    final allMessages = <dynamic>[];
+    for (final session in _sessions) {
+      allMessages.addAll(
+        session['messagesLoaded'] == true
+            ? (session['messages'] as List? ?? const <dynamic>[])
+            : await AppStorage.loadSessionMessages(session['id'].toString()),
+      );
+    }
+    await _cleanupImages(allMessages);
+    if (!mounted) return;
+    setState(() {
+      _sessions.clear();
+      _activeChat = _newEmptyChat();
+    });
+    await AppStorage.saveSessions(_sessions);
   }
 
   void _showEditDialog(String title, String initial, Function(String) onSave) {
@@ -758,11 +935,7 @@ class _ChatScreenState extends State<ChatScreen> {
           onThemeChanged: widget.onThemeChanged,
           onLaunchSkill: _launchSkill,
           onClearAll: () {
-            setState(() {
-              _sessions.clear();
-              _activeChat = _newEmptyChat();
-            });
-            AppStorage.saveSessions(_sessions);
+            unawaited(_clearAllSessions());
           },
         ),
       ),
@@ -846,22 +1019,18 @@ class _ChatScreenState extends State<ChatScreen> {
         activeId: _activeChat!['id'],
         onNewChat: _startNewChat,
         onSelect: _selectSession,
-        onPin: (idx) {
-          setState(() => _sessions[idx]['pinned'] = !(_sessions[idx]['pinned'] ?? false));
-          AppStorage.saveSessions(_sessions);
-        },
-        onRename: (idx) => _showEditDialog('تعديل اسم المحادثة', _sessions[idx]['title'], (val) {
-          setState(() => _sessions[idx]['title'] = val);
-          AppStorage.saveSessions(_sessions);
-        }),
-        onDelete: (idx) {
+        onPin: (session) {
           setState(() {
-            final delId = _sessions[idx]['id'];
-            _sessions.removeAt(idx);
-            if (_activeChat!['id'] == delId) _activeChat = _newEmptyChat();
+            session['pinned'] = session['pinned'] != true;
+            AppStorage.sortSessions(_sessions);
           });
           AppStorage.saveSessions(_sessions);
         },
+        onRename: (session) => _showEditDialog('تعديل اسم المحادثة', session['title'], (val) {
+          setState(() => session['title'] = val);
+          AppStorage.saveSessions(_sessions);
+        }),
+        onDelete: (session) => unawaited(_deleteSession(session)),
       ),
       floatingActionButton: (_showScrollBtn && messages.isNotEmpty)
           ? Padding(
@@ -882,7 +1051,9 @@ class _ChatScreenState extends State<ChatScreen> {
               switchOutCurve: Curves.easeInCubic,
               child: messages.isEmpty
                   ? WelcomeView(
-                      key: ValueKey('welcome-${_activeChat!['id']}-$selectedModel'),
+                      key: ValueKey('welcome-${_activeChat!['id']}-$selectedModel-${_selectedSubject.id}'),
+                      modelType: selectedModel,
+                      subject: _selectedSubject,
                       onQuestionSelected: (question) => _sendMessage(customText: question),
                     )
                   : ListView.builder(
@@ -902,21 +1073,31 @@ class _ChatScreenState extends State<ChatScreen> {
                           _showEditDialog(
                             'تعديل السؤال',
                             messages[userIndex]['text'] as String? ?? '',
-                            (val) => _sendMessage(
-                              customText: val,
-                              editIndex: userIndex,
-                              attachments: _attachmentsFromMessage(messages[userIndex]),
-                            ),
+                            (val) async {
+                              try {
+                                final oldAttachments =
+                                    await _attachmentsFromMessage(messages[userIndex]);
+                                await _sendMessage(
+                                  customText: val,
+                                  editIndex: userIndex,
+                                  attachments: oldAttachments,
+                                );
+                              } catch (_) {
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text('تعذر فتح الصور المحفوظة لتعديل السؤال.'),
+                                    ),
+                                  );
+                                }
+                              }
+                            },
                           );
                         },
                         onRegenerate: () {
                           if (messages.length >= 2) {
                             final userMessage = messages[messages.length - 2];
-                            _sendMessage(
-                              customText: userMessage['text'],
-                              editIndex: messages.length - 2,
-                              attachments: _attachmentsFromMessage(userMessage),
-                            );
+                            unawaited(_regenerateMessage(userMessage, messages.length - 2));
                           }
                         },
                       ),
