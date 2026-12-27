@@ -12,12 +12,13 @@ class OfflineAiService {
   static const String _modelKeyPrefix = 'gemma-3n';
   static const String _modelPathKey = 'offline_model_path';
   static const int _contextLength = 1024;
-  static const int _maxImageDimension = 768;
+  static const int _maxImageDimension = 512;
   static const List<String> _stopTokens = ['<end_of_turn>', '<eos>'];
 
   static bool _isInitialized = false;
   static InferenceModel? _model;
   static InferenceModelSession? _session;
+  static PreferredBackend? _loadedBackend;
   static String? _loadedModelPath;
   static String? _installedModelId;
   static bool _isGenerating = false;
@@ -157,6 +158,7 @@ class OfflineAiService {
     final model = _model;
     _model = null;
     _loadedModelPath = null;
+    _loadedBackend = null;
     if (model != null && !model.isClosed) {
       try {
         await model.close();
@@ -259,6 +261,7 @@ class OfflineAiService {
       maxNumImages: 4,
     );
     _loadedModelPath = modelPath;
+    _loadedBackend = backend;
     return model;
   }
 
@@ -277,13 +280,24 @@ class OfflineAiService {
       // Always close any previous session before starting a new one.
       await _closeCurrentSession();
 
-      if (_model == null || _loadedModelPath != modelPath || _model!.isClosed) {
+      final targetBackend =
+          images.isNotEmpty ? PreferredBackend.cpu : PreferredBackend.gpu;
+      final needsReload = _model == null ||
+          _loadedModelPath != modelPath ||
+          _model!.isClosed ||
+          (images.isNotEmpty && _loadedBackend != PreferredBackend.cpu);
+
+      if (needsReload) {
         await _releaseLoadedModel();
-        try {
-          _model = await _loadModelWithBackend(modelPath, PreferredBackend.gpu);
-        } catch (_) {
-          // Fallback to CPU on devices where GPU delegate is unavailable.
+        if (targetBackend == PreferredBackend.cpu) {
           _model = await _loadModelWithBackend(modelPath, PreferredBackend.cpu);
+        } else {
+          try {
+            _model = await _loadModelWithBackend(modelPath, PreferredBackend.gpu);
+          } catch (_) {
+            // Fallback to CPU on devices where GPU delegate is unavailable.
+            _model = await _loadModelWithBackend(modelPath, PreferredBackend.cpu);
+          }
         }
       }
 
