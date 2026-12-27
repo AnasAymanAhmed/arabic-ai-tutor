@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'models/chat_attachment.dart';
 import 'models/curriculum_subject.dart';
 import 'models/skill.dart';
@@ -29,7 +28,6 @@ void main() {
     return true;
   };
   // Cairo assets are bundled so font loading never needs a network connection.
-  GoogleFonts.config.allowRuntimeFetching = false;
   LicenseRegistry.addLicense(() async* {
     final license = await rootBundle.loadString('assets/fonts/OFL.txt');
     yield LicenseEntryWithLineBreaks(['Cairo'], license);
@@ -76,7 +74,7 @@ class _ArabicTutorAppState extends State<ArabicTutorApp> {
         ThemeData(brightness: brightness, colorScheme: colorScheme).textTheme.apply(
               fontFamily: 'Cairo',
             );
-    final textTheme = GoogleFonts.cairoTextTheme(baseTextTheme);
+    final textTheme = baseTextTheme;
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
@@ -85,11 +83,9 @@ class _ArabicTutorAppState extends State<ArabicTutorApp> {
         fontFamily: 'Cairo',
         colorScheme: colorScheme,
         textTheme: textTheme,
-        primaryTextTheme: GoogleFonts.cairoTextTheme(
-          ThemeData(brightness: brightness, colorScheme: colorScheme)
-              .primaryTextTheme
-              .apply(fontFamily: 'Cairo'),
-        ),
+        primaryTextTheme: ThemeData(brightness: brightness, colorScheme: colorScheme)
+            .primaryTextTheme
+            .apply(fontFamily: 'Cairo'),
         scaffoldBackgroundColor: bgColor,
         appBarTheme: AppBarTheme(
           backgroundColor: bgColor,
@@ -529,7 +525,7 @@ class _ChatScreenState extends State<ChatScreen> {
     return switch (selectedModel) {
       'curriculum-mode' => _selectedSubject.pillTitle,
       'general-mode' => '🌐 العام',
-      'debate-mode' => '⚔️ وضع المناظرة',
+      'debate-mode' => '📖 القاموس السريع',
       'offline-model' => '🧠 ذاكرلي بدون نت',
       _ => _selectedSubject.pillTitle,
     };
@@ -599,7 +595,7 @@ class _ChatScreenState extends State<ChatScreen> {
             textDirection: TextDirection.rtl,
             child: Row(
               children: [
-                Text('⚔️ وضع المناظرة', style: textStyle),
+                Text('📖 القاموس السريع', style: textStyle),
                 if (_activeSkill == null && selectedModel == 'debate-mode') ...[
                   const Spacer(),
                   Icon(Icons.check_rounded, size: 18, color: colorScheme.primary),
@@ -890,7 +886,11 @@ class _ChatScreenState extends State<ChatScreen> {
                           _showEditDialog(
                             'تعديل السؤال',
                             messages[userIndex]['text'] as String? ?? '',
-                            (val) => _sendMessage(customText: val, editIndex: userIndex),
+                            (val) => _sendMessage(
+                              customText: val,
+                              editIndex: userIndex,
+                              attachments: _attachmentsFromMessage(messages[userIndex]),
+                            ),
                           );
                         },
                         onRegenerate: () {

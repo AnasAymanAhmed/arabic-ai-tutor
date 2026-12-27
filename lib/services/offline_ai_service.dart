@@ -11,7 +11,7 @@ class OfflineAiService {
   static const String modelFilename = 'gemma-3n-E2B-it-int4.task';
   static const String _modelKeyPrefix = 'gemma-3n';
   static const String _modelPathKey = 'offline_model_path';
-  static const int _contextLength = 1024;
+  static const int _contextLength = 2048;
   static const int _maxImageDimension = 512;
   static const List<String> _stopTokens = ['<end_of_turn>', '<eos>'];
 
@@ -222,7 +222,7 @@ class OfflineAiService {
       final compressed = await FlutterImageCompress.compressWithList(
         imageBytes,
         minWidth: _maxImageDimension,
-        minHeight: _maxImageDimension,
+        minHeight: 1,
         quality: 80,
         format: CompressFormat.jpeg,
       );
@@ -287,7 +287,6 @@ class OfflineAiService {
           : <PreferredBackend>[PreferredBackend.gpu, PreferredBackend.cpu];
 
       Object? lastError;
-      StackTrace? lastStack;
 
       for (final backend in backendsToTry) {
         final needsReload = _model == null ||
@@ -342,19 +341,19 @@ class OfflineAiService {
 
           // Turn produced no text: release model so the broken session is never reused.
           await _releaseLoadedModel();
-        } catch (error, stackTrace) {
+        } catch (error) {
           lastError = error;
-          lastStack = stackTrace;
           await _releaseLoadedModel();
           if (producedText) rethrow;
         }
       }
 
       if (!producedText) {
-        if (lastError != null && lastStack != null) {
-          Error.throwWithStackTrace(lastError, lastStack);
+        if (lastError != null) {
+          yield '⚠️ حدث خطأ أثناء تشغيل النموذج المحلي:\n${lastError.toString()}';
+        } else {
+          yield '⚠️ النموذج المحلي لم يُرجع أي نص. جرّب إغلاق التطبيقات الأخرى لتفريغ الرام أو تقليل حجم الصورة.';
         }
-        yield '⚠️ النموذج المحلي لم يُرجع أي نص. جرّب إغلاق التطبيقات الأخرى لتفريغ الرام أو تقليل حجم الصورة.';
       }
     } finally {
       await _closeCurrentSession();

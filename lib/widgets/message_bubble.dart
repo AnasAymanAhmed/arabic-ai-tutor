@@ -466,7 +466,7 @@ class MessageBubble extends StatelessWidget {
       ),
     };
 
-    final paragraphs = normalizedLatex.split(RegExp(r'\n{2,}'));
+    final paragraphs = _splitParagraphsPreservingBlocks(normalizedLatex);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -499,6 +499,46 @@ class MessageBubble extends StatelessWidget {
           RegExp(r'\\\(([\s\S]+?)\\\)'),
           (match) => '\$${match.group(1)!.trim()}\$',
         );
+  }
+
+  List<String> _splitParagraphsPreservingBlocks(String input) {
+    final result = <String>[];
+    final buffer = StringBuffer();
+    final lines = input.split('\n');
+    var inCodeBlock = false;
+    var inMathBlock = false;
+    var consecutiveBlankLines = 0;
+
+    void flush() {
+      final content = buffer.toString().trim();
+      if (content.isNotEmpty) result.add(content);
+      buffer.clear();
+    }
+
+    for (final line in lines) {
+      final trimmed = line.trim();
+      if (trimmed.startsWith('```')) {
+        inCodeBlock = !inCodeBlock;
+      } else if (!inCodeBlock && trimmed.startsWith(r'$$')) {
+        final isSingleLineBlock = trimmed.length > 4 && trimmed.endsWith(r'$$');
+        if (!isSingleLineBlock) {
+          inMathBlock = !inMathBlock;
+        }
+      }
+
+      if (!inCodeBlock && !inMathBlock && trimmed.isEmpty) {
+        consecutiveBlankLines++;
+        if (consecutiveBlankLines == 1) {
+          flush();
+        }
+      } else {
+        consecutiveBlankLines = 0;
+        if (buffer.isNotEmpty) buffer.writeln();
+        buffer.write(line);
+      }
+    }
+    flush();
+    return result;
   }
 
   TextDirection _directionFor(String text) {
