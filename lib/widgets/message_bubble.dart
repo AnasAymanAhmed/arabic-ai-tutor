@@ -481,7 +481,7 @@ class MessageBubble extends StatelessWidget {
         fontFamilyFallback: const ['Roboto'],
         fontSize: fontSize,
         fontWeight: FontWeight.w400,
-        height: 1.6,
+        height: 1.5,
         color: colorScheme.onSurface.withValues(alpha: isDark ? 0.93 : 0.95),
       ),
       strong: TextStyle(
@@ -531,7 +531,7 @@ class MessageBubble extends StatelessWidget {
         fontFamilyFallback: const ['Roboto'],
         fontSize: fontSize,
         height: 1.6,
-        color: accent,
+        color: colorScheme.onSurface,
         fontWeight: FontWeight.w700,
       ),
       listIndent: 20,
@@ -600,7 +600,9 @@ class MessageBubble extends StatelessWidget {
       ),
     };
 
-    final paragraphs = _splitParagraphsPreservingBlocks(normalizedLatex);
+    final paragraphs = _splitParagraphsPreservingBlocks(normalizedLatex)
+        .expand(_splitParagraphsByDirection)
+        .toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -697,9 +699,37 @@ class MessageBubble extends StatelessWidget {
     return result;
   }
 
+  List<String> _splitParagraphsByDirection(String paragraph) {
+    if (paragraph.startsWith('```') || paragraph.startsWith(r'$$')) {
+      return [paragraph];
+    }
+
+    final lines = paragraph.split('\n');
+    final result = <String>[];
+    final buffer = StringBuffer();
+    TextDirection? direction;
+
+    void flush() {
+      final content = buffer.toString().trim();
+      if (content.isNotEmpty) result.add(content);
+      buffer.clear();
+    }
+
+    for (final line in lines) {
+      final lineDirection = _directionFor(line);
+      if (direction != null && direction != lineDirection) flush();
+      if (buffer.isNotEmpty) buffer.writeln();
+      buffer.write(line);
+      direction = lineDirection;
+    }
+    flush();
+    return result;
+  }
+
   TextDirection _directionFor(String text) {
     final trimmed = text.replaceFirst(RegExp(r'^[\s\p{P}\p{S}]+', unicode: true), '');
     if (RegExp(r'^[\u0600-\u06FF]').hasMatch(trimmed)) return TextDirection.rtl;
+    if (RegExp(r'^[A-Za-z0-9]').hasMatch(trimmed)) return TextDirection.ltr;
     final arabicCount = RegExp(r'[\u0600-\u06FF]').allMatches(text).length;
     final latinCount = RegExp(r'[A-Za-z]').allMatches(text).length;
     return arabicCount >= latinCount ? TextDirection.rtl : TextDirection.ltr;
