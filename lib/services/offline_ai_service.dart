@@ -270,6 +270,22 @@ class OfflineAiService {
     return model;
   }
 
+  static String _formatOfflineResponse(String text) {
+    if (text.isEmpty) return text;
+    var formatted = text;
+    // Ensure a blank line before each question number marker (e.g. 10_, 11., 12-).
+    formatted = formatted.replaceAllMapped(
+      RegExp(r'\s*(\d+[_.\-])'),
+      (match) => '\n\n${match.group(1)}',
+    );
+    // Ensure a blank line before "(السبب:".
+    formatted = formatted.replaceAllMapped(
+      RegExp(r'\s*(\(\s*السبب\s*:)'),
+      (match) => '\n\n${match.group(1)}',
+    );
+    return formatted.trimLeft();
+  }
+
   static Stream<String> generate({
     required String modelPath,
     required String systemPrompt,
@@ -330,10 +346,10 @@ class OfflineAiService {
           fullResponse += chunk;
           if (_containsStopToken(fullResponse)) {
             final cleaned = _trimAtStopToken(fullResponse);
-            if (cleaned.isNotEmpty) yield cleaned;
+            if (cleaned.isNotEmpty) yield _formatOfflineResponse(cleaned);
             break;
           }
-          yield fullResponse;
+          yield _formatOfflineResponse(fullResponse);
         }
       }
 
