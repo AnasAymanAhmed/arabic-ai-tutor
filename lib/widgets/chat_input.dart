@@ -127,7 +127,7 @@ class ChatInputState extends State<ChatInput> {
       compressQuality: 88,
       uiSettings: [
         AndroidUiSettings(
-          toolbarTitle: 'عدّل اتجاه الصورة واقصّ من سؤالين إلى 4 أسئلة فقط',
+          toolbarTitle: 'تعديل الصورة',
           toolbarColor: background,
           toolbarWidgetColor: foreground,
           backgroundColor: background,
