@@ -624,10 +624,10 @@ class MessageBubble extends StatelessWidget {
         );
 
     for (var i = 0; i < inlineCodes.length; i++) {
-      processed = processed.replaceFirst('___INLINE_CODE_$i___', inlineCodes[i]);
+      processed = processed.replaceFirst('___INLINE_CODE_${i}___', inlineCodes[i]);
     }
     for (var i = 0; i < codeBlocks.length; i++) {
-      processed = processed.replaceFirst('___CODE_BLOCK_$i___', codeBlocks[i]);
+      processed = processed.replaceFirst('___CODE_BLOCK_${i}___', codeBlocks[i]);
     }
 
     return processed;
