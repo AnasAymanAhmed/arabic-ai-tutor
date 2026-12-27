@@ -11,6 +11,7 @@ import 'services/ai_service.dart';
 import 'services/offline_ai_service.dart';
 import 'storage/app_storage.dart';
 import 'storage/chat_image_storage.dart';
+import 'utils/assistant_text.dart';
 import 'screens/settings_page.dart';
 import 'widgets/message_bubble.dart';
 import 'widgets/chat_drawer.dart';
@@ -600,7 +601,11 @@ class _ChatScreenState extends State<ChatScreen> {
           return;
         }
         final followOutput = _isNearBottom();
-        setState(() => msgs[aiIdx]['text'] = partial);
+        setState(() {
+          msgs[aiIdx]['text'] = modelId == 'debate-mode'
+              ? partial
+              : AssistantText.removeGeminiBranding(partial);
+        });
         if (followOutput) _scrollToBottom();
       },
       onError: (e) {
@@ -618,7 +623,9 @@ class _ChatScreenState extends State<ChatScreen> {
                 ? e.message.toString()
                 : _friendlyAiError(e);
         setState(() {
-          msgs[aiIdx]['text'] = msgText;
+          msgs[aiIdx]['text'] = modelId == 'debate-mode'
+              ? msgText
+              : AssistantText.removeGeminiBranding(msgText);
           _isLoading = false;
         });
         _streamSub = null;

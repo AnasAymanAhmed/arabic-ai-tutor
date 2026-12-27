@@ -8,6 +8,7 @@ import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:share_plus/share_plus.dart';
 import '../models/curriculum.dart';
+import '../utils/assistant_text.dart';
 
 class MessageBubble extends StatelessWidget {
   final Map<String, dynamic> msg;
@@ -204,13 +205,18 @@ class MessageBubble extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 8),
-              Text(
-                text.isEmpty ? 'حدث خطأ غير متوقع أثناء توليد الرد.' : text,
-                style: TextStyle(
-                  fontFamily: 'Cairo',
-                  fontSize: fontSize,
-                  height: 1.6,
-                  color: colorScheme.onSurface,
+              Directionality(
+                textDirection: _directionFor(text),
+                child: Text(
+                  text.isEmpty ? 'حدث خطأ غير متوقع أثناء توليد الرد.' : text,
+                  textDirection: _directionFor(text),
+                  textAlign: TextAlign.start,
+                  style: TextStyle(
+                    fontFamily: 'Cairo',
+                    fontSize: fontSize,
+                    height: 1.6,
+                    color: colorScheme.onSurface,
+                  ),
                 ),
               ),
               const SizedBox(height: 12),
@@ -727,12 +733,7 @@ class MessageBubble extends StatelessWidget {
   }
 
   TextDirection _directionFor(String text) {
-    final trimmed = text.replaceFirst(RegExp(r'^[\s\p{P}\p{S}]+', unicode: true), '');
-    if (RegExp(r'^[\u0600-\u06FF]').hasMatch(trimmed)) return TextDirection.rtl;
-    if (RegExp(r'^[A-Za-z0-9]').hasMatch(trimmed)) return TextDirection.ltr;
-    final arabicCount = RegExp(r'[\u0600-\u06FF]').allMatches(text).length;
-    final latinCount = RegExp(r'[A-Za-z]').allMatches(text).length;
-    return arabicCount >= latinCount ? TextDirection.rtl : TextDirection.ltr;
+    return AssistantText.directionFor(text);
   }
 
   void _copyWithFeedback(BuildContext context, String text) {
