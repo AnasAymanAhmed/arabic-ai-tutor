@@ -258,7 +258,7 @@ class OfflineAiService {
       maxTokens: _contextLength,
       preferredBackend: backend,
       supportImage: true,
-      maxNumImages: 4,
+      maxNumImages: 1,
     );
     _loadedModelPath = modelPath;
     _loadedBackend = backend;
@@ -274,7 +274,7 @@ class OfflineAiService {
   }) async* {
     if (_isGenerating) throw StateError('النموذج يعمل بالفعل.');
     _isGenerating = true;
-    InferenceModelSession? session;
+    var producedText = false;
     try {
       await _ensureInitialized();
       // Always close any previous session before starting a new one.
@@ -282,66 +282,79 @@ class OfflineAiService {
 
       final targetBackend =
           images.isNotEmpty ? PreferredBackend.cpu : PreferredBackend.gpu;
-      final needsReload = _model == null ||
-          _loadedModelPath != modelPath ||
-          _model!.isClosed ||
-          (images.isNotEmpty && _loadedBackend != PreferredBackend.cpu);
+      final backendsToTry = targetBackend == PreferredBackend.cpu
+          ? <PreferredBackend>[PreferredBackend.cpu]
+          : <PreferredBackend>[PreferredBackend.gpu, PreferredBackend.cpu];
 
-      if (needsReload) {
-        await _releaseLoadedModel();
-        if (targetBackend == PreferredBackend.cpu) {
-          _model = await _loadModelWithBackend(modelPath, PreferredBackend.cpu);
-        } else {
-          try {
-            _model = await _loadModelWithBackend(modelPath, PreferredBackend.gpu);
-          } catch (_) {
-            // Fallback to CPU on devices where GPU delegate is unavailable.
-            _model = await _loadModelWithBackend(modelPath, PreferredBackend.cpu);
+      Object? lastError;
+      StackTrace? lastStack;
+
+      for (final backend in backendsToTry) {
+        final needsReload = _model == null ||
+            _loadedModelPath != modelPath ||
+            _model!.isClosed ||
+            _loadedBackend != backend;
+
+        try {
+          if (needsReload) {
+            await _releaseLoadedModel();
+            _model = await _loadModelWithBackend(modelPath, backend);
           }
-        }
-      }
 
-      try {
-        session = await _model!.openSession(
-          systemInstruction: systemPrompt,
-          temperature: 0.2,
-        );
-      } catch (_) {
-        // Reload on CPU if opening/cloning a GPU session fails.
-        await _releaseLoadedModel();
-        _model = await _loadModelWithBackend(modelPath, PreferredBackend.cpu);
-        session = await _model!.openSession(
-          systemInstruction: systemPrompt,
-          temperature: 0.2,
-        );
-      }
-      _session = session;
+          final session = await _model!.openSession(
+            systemInstruction: systemPrompt,
+            temperature: 0.2,
+          );
+          _session = session;
 
-      // Strictly stateless (single-turn): never replay previous chat history.
-      if (images.isNotEmpty) {
-        final resizedImage = await _resizeImageForOffline(images.first);
-        await session.addQueryChunk(
-          Message.withImage(
-            text: userText,
-            imageBytes: resizedImage,
-            isUser: true,
-          ),
-        );
-      } else {
-        await session.addQueryChunk(Message.text(text: userText, isUser: true));
-      }
+          // Strictly stateless (single-turn): never replay previous chat history.
+          if (images.isNotEmpty) {
+            final resizedImage = await _resizeImageForOffline(images.first);
+            await session.addQueryChunk(
+              Message.withImage(
+                text: userText,
+                imageBytes: resizedImage,
+                isUser: true,
+              ),
+            );
+          } else {
+            await session.addQueryChunk(Message.text(text: userText, isUser: true));
+          }
 
-      var fullResponse = '';
-      await for (final chunk in session.getResponseAsync()) {
-        if (chunk.isNotEmpty) {
-          fullResponse += chunk;
-          if (_containsStopToken(fullResponse)) {
-            final cleaned = _trimAtStopToken(fullResponse);
-            if (cleaned.isNotEmpty) yield cleaned;
+          var fullResponse = '';
+          await for (final chunk in session.getResponseAsync()) {
+            if (chunk.isNotEmpty) {
+              producedText = true;
+              fullResponse += chunk;
+              if (_containsStopToken(fullResponse)) {
+                final cleaned = _trimAtStopToken(fullResponse);
+                if (cleaned.isNotEmpty) yield cleaned;
+                break;
+              }
+              yield fullResponse;
+            }
+          }
+
+          if (producedText) {
+            lastError = null;
             break;
           }
-          yield fullResponse;
+
+          // Turn produced no text: release model so the broken session is never reused.
+          await _releaseLoadedModel();
+        } catch (error, stackTrace) {
+          lastError = error;
+          lastStack = stackTrace;
+          await _releaseLoadedModel();
+          if (producedText) rethrow;
         }
+      }
+
+      if (!producedText) {
+        if (lastError != null && lastStack != null) {
+          Error.throwWithStackTrace(lastError, lastStack);
+        }
+        yield '⚠️ النموذج المحلي لم يُرجع أي نص. جرّب إغلاق التطبيقات الأخرى لتفريغ الرام أو تقليل حجم الصورة.';
       }
     } finally {
       await _closeCurrentSession();
