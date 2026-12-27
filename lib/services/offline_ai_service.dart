@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -11,14 +12,16 @@ class OfflineAiService {
   static const String modelFilename = 'gemma-3n-E2B-it-int4.task';
   static const String _modelKeyPrefix = 'gemma-3n';
   static const String _modelPathKey = 'offline_model_path';
-  static const int _contextLength = 2048;
+  static const int _contextLength = 1024;
   static const int _maxImageDimension = 512;
+  static const Duration _opTimeout = Duration(seconds: 45);
   static const List<String> _stopTokens = ['<end_of_turn>', '<eos>'];
 
   static bool _isInitialized = false;
   static InferenceModel? _model;
   static InferenceModelSession? _session;
   static PreferredBackend? _loadedBackend;
+  static bool _loadedSupportImage = false;
   static String? _loadedModelPath;
   static String? _installedModelId;
   static bool _isGenerating = false;
@@ -159,6 +162,7 @@ class OfflineAiService {
     _model = null;
     _loadedModelPath = null;
     _loadedBackend = null;
+    _loadedSupportImage = false;
     if (model != null && !model.isClosed) {
       try {
         await model.close();
@@ -246,22 +250,23 @@ class OfflineAiService {
   }
 
   static Future<InferenceModel> _loadModelWithBackend(
-    String modelPath,
-    PreferredBackend backend,
-  ) async {
+    String modelPath, {
+    required bool enableVision,
+  }) async {
     final installation = await FlutterEdgeAi.installModel(
       modelType: _modelTypeForPath(modelPath),
       fileType: ModelFileType.task,
-    ).fromFile(modelPath).install();
+    ).fromFile(modelPath).install().timeout(_opTimeout);
     _installedModelId = installation.installationId;
     final model = await FlutterEdgeAi.getActiveModel(
       maxTokens: _contextLength,
-      preferredBackend: backend,
-      supportImage: true,
-      maxNumImages: 1,
-    );
+      preferredBackend: PreferredBackend.cpu,
+      supportImage: enableVision,
+      maxNumImages: enableVision ? 1 : 0,
+    ).timeout(_opTimeout);
     _loadedModelPath = modelPath;
-    _loadedBackend = backend;
+    _loadedBackend = PreferredBackend.cpu;
+    _loadedSupportImage = enableVision;
     return model;
   }
 
@@ -280,81 +285,68 @@ class OfflineAiService {
       // Always close any previous session before starting a new one.
       await _closeCurrentSession();
 
-      final targetBackend =
-          images.isNotEmpty ? PreferredBackend.cpu : PreferredBackend.gpu;
-      final backendsToTry = targetBackend == PreferredBackend.cpu
-          ? <PreferredBackend>[PreferredBackend.cpu]
-          : <PreferredBackend>[PreferredBackend.gpu, PreferredBackend.cpu];
+      final enableVision = images.isNotEmpty;
+      final needsReload = _model == null ||
+          _loadedModelPath != modelPath ||
+          _model!.isClosed ||
+          _loadedBackend != PreferredBackend.cpu ||
+          _loadedSupportImage != enableVision;
 
-      Object? lastError;
+      if (needsReload) {
+        yield '⏳ جاري تحميل النموذج في الذاكرة...';
+        await _releaseLoadedModel();
+        _model = await _loadModelWithBackend(
+          modelPath,
+          enableVision: enableVision,
+        );
+      }
 
-      for (final backend in backendsToTry) {
-        final needsReload = _model == null ||
-            _loadedModelPath != modelPath ||
-            _model!.isClosed ||
-            _loadedBackend != backend;
+      final session = await _model!.openSession(
+        systemInstruction: systemPrompt,
+        temperature: 0.2,
+      ).timeout(_opTimeout);
+      _session = session;
 
-        try {
-          if (needsReload) {
-            await _releaseLoadedModel();
-            _model = await _loadModelWithBackend(modelPath, backend);
-          }
+      // Strictly stateless (single-turn): never replay previous chat history.
+      if (enableVision) {
+        final resizedImage = await _resizeImageForOffline(images.first);
+        await session.addQueryChunk(
+          Message.withImage(
+            text: userText,
+            imageBytes: resizedImage,
+            isUser: true,
+          ),
+        ).timeout(_opTimeout);
+      } else {
+        await session
+            .addQueryChunk(Message.text(text: userText, isUser: true))
+            .timeout(_opTimeout);
+      }
 
-          final session = await _model!.openSession(
-            systemInstruction: systemPrompt,
-            temperature: 0.2,
-          );
-          _session = session;
-
-          // Strictly stateless (single-turn): never replay previous chat history.
-          if (images.isNotEmpty) {
-            final resizedImage = await _resizeImageForOffline(images.first);
-            await session.addQueryChunk(
-              Message.withImage(
-                text: userText,
-                imageBytes: resizedImage,
-                isUser: true,
-              ),
-            );
-          } else {
-            await session.addQueryChunk(Message.text(text: userText, isUser: true));
-          }
-
-          var fullResponse = '';
-          await for (final chunk in session.getResponseAsync()) {
-            if (chunk.isNotEmpty) {
-              producedText = true;
-              fullResponse += chunk;
-              if (_containsStopToken(fullResponse)) {
-                final cleaned = _trimAtStopToken(fullResponse);
-                if (cleaned.isNotEmpty) yield cleaned;
-                break;
-              }
-              yield fullResponse;
-            }
-          }
-
-          if (producedText) {
-            lastError = null;
+      var fullResponse = '';
+      await for (final chunk in session.getResponseAsync()) {
+        if (chunk.isNotEmpty) {
+          producedText = true;
+          fullResponse += chunk;
+          if (_containsStopToken(fullResponse)) {
+            final cleaned = _trimAtStopToken(fullResponse);
+            if (cleaned.isNotEmpty) yield cleaned;
             break;
           }
-
-          // Turn produced no text: release model so the broken session is never reused.
-          await _releaseLoadedModel();
-        } catch (error) {
-          lastError = error;
-          await _releaseLoadedModel();
-          if (producedText) rethrow;
+          yield fullResponse;
         }
       }
 
       if (!producedText) {
-        if (lastError != null) {
-          yield '⚠️ حدث خطأ أثناء تشغيل النموذج المحلي:\n${lastError.toString()}';
-        } else {
-          yield '⚠️ النموذج المحلي لم يُرجع أي نص. جرّب إغلاق التطبيقات الأخرى لتفريغ الرام أو تقليل حجم الصورة.';
-        }
+        await _releaseLoadedModel();
+        yield '⚠️ النموذج المحلي لم يُرجع أي نص. جرّب إغلاق التطبيقات الأخرى لتفريغ الرام أو تقليل حجم الصورة.';
       }
+    } on TimeoutException {
+      await _releaseLoadedModel();
+      yield '⚠️ انتهت المهلة (45 ثانية) أثناء تجهيز النموذج على هذا الجهاز. جرّب إغلاق التطبيقات الأخرى لتفريغ الرام.';
+    } catch (error) {
+      await _releaseLoadedModel();
+      yield '⚠️ حدث خطأ أثناء تشغيل النموذج المحلي:\n${error.toString()}';
     } finally {
       await _closeCurrentSession();
       _isGenerating = false;
