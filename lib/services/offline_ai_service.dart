@@ -327,17 +327,22 @@ class OfflineAiService {
   }
 
   static String _formatOfflineResponse(String text) {
-    if (text.isEmpty) return text;
-    final lines = text.trim().split('\n');
-    final formatted = <String>[];
-    final questionNumber = RegExp(r'^\s*\d{1,3}[.)]\s+(?:[A-Za-z\u0600-\u06FF]|\([a-dA-D]\))');
-    for (final line in lines) {
-      if (questionNumber.hasMatch(line) && formatted.isNotEmpty && formatted.last.isNotEmpty) {
-        formatted.add('');
+    try {
+      if (text.isEmpty) return text;
+      final lines = text.trim().split('\n');
+      final formatted = <String>[];
+      final questionNumber =
+          RegExp(r'^\s*\d{1,3}[.)]\s+(?:[A-Za-z\u0600-\u06FF]|\([a-dA-D]\))');
+      for (final line in lines) {
+        if (questionNumber.hasMatch(line) && formatted.isNotEmpty && formatted.last.isNotEmpty) {
+          formatted.add('');
+        }
+        formatted.add(line);
       }
-      formatted.add(line);
+      return formatted.join('\n').replaceAll(RegExp(r'\n{3,}'), '\n\n');
+    } catch (_) {
+      return text.trim();
     }
-    return formatted.join('\n').replaceAll(RegExp(r'\n{3,}'), '\n\n');
   }
 
   static Stream<String> generate({

@@ -81,7 +81,9 @@ class AiService {
       );
 
       final hasMultipleChoice = RegExp(
-        r'(?im)^\s*(?:[a-d][.)]|\([a-d]\))\s+',
+        r'^\s*(?:[a-d][.)]|\([a-d]\))\s+',
+        multiLine: true,
+        caseSensitive: false,
       ).hasMatch(combinedPrompt);
       final isImageOrMultipleChoice = imageBytes.isNotEmpty || hasMultipleChoice;
       final baseOfflinePrompt = activeSkill != null && activeSkill.instructions.trim().isNotEmpty

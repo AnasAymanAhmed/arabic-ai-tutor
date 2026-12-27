@@ -241,22 +241,6 @@ class MessageBubble extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
-              children: [
-                Icon(Icons.auto_awesome_rounded, size: 16, color: accent),
-                const SizedBox(width: 6),
-                Text(
-                  'Gemini',
-                  style: TextStyle(
-                    fontFamily: 'Cairo',
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: accent.withValues(alpha: 0.85),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
             if (text.isEmpty && isStreamingThis)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
