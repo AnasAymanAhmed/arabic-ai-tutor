@@ -55,7 +55,7 @@ class _SettingsPageState extends State<SettingsPage> {
     curriculumGeminiCtrl2 = TextEditingController(text: widget.settings['geminiCurriculumKey2'] ?? '');
     instCtrl = TextEditingController(text: widget.settings['customInstruction']);
     isDark = widget.settings['isDark'] ?? true;
-    _offlineGpuEnabled = widget.settings['offlineGpuEnabled'] ?? true;
+    _offlineGpuEnabled = widget.settings['offlineGpuEnabled'] ?? false;
     chatFontSize = ((widget.settings['chatFontSize'] as num?)?.toDouble() ?? 16.0).clamp(13.0, 22.0);
     _checkApiKeys();
     _refreshModelStatus();
