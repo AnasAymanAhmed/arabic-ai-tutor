@@ -8,6 +8,7 @@ import 'package:flutter_edge_ai_mediapipe/flutter_edge_ai_mediapipe.dart';
 import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../utils/assistant_text.dart';
 
 class OfflineAiService {
   static const String modelFilename = 'gemma-3n-E2B-it-int4.task';
@@ -314,24 +315,16 @@ class OfflineAiService {
       fullResponse += chunk;
       if (_containsStopToken(fullResponse)) {
         final cleaned = _trimAtStopToken(fullResponse);
-        if (cleaned.isNotEmpty) yield _formatOfflineResponse(cleaned);
+        if (cleaned.isNotEmpty) yield AssistantText.formatOfflineResponse(cleaned);
         break;
       }
-      yield _formatOfflineResponse(fullResponse);
+      yield AssistantText.formatOfflineResponse(fullResponse);
     }
 
     if (!producedText) {
       await _releaseLoadedModel();
       yield '⚠️ النموذج المحلي لم يُرجع أي نص. جرّب إغلاق التطبيقات الأخرى لتفريغ الرام أو تقليل حجم الصورة.';
     }
-  }
-
-  static String _formatOfflineResponse(String text) {
-    return text
-        .split('\n')
-        .map((line) => line.trim())
-        .where((line) => line.isNotEmpty)
-        .join('\n');
   }
 
   static Stream<String> generate({
