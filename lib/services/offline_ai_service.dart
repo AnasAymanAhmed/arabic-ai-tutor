@@ -263,6 +263,69 @@ class OfflineAiService {
     return model;
   }
 
+  static Stream<String> _generateWithBackend({
+    required String modelPath,
+    required PreferredBackend backend,
+    required String systemPrompt,
+    required String userText,
+    required List<Uint8List> images,
+  }) async* {
+    final needsReload = _model == null ||
+        _loadedModelPath != modelPath ||
+        _model!.isClosed ||
+        !_loadedSupportImage ||
+        _loadedBackend != backend;
+    if (needsReload) {
+      yield '⏳ جاري تحميل النموذج في الذاكرة...';
+      await _releaseLoadedModel();
+      _model = await _loadModelWithBackend(modelPath, backend: backend);
+    }
+
+    final session = await _model!
+        .openSession(
+          systemInstruction: systemPrompt,
+          temperature: 0.1,
+          enableVisionModality: true,
+        )
+        .timeout(_opTimeout);
+    _session = session;
+
+    if (images.isNotEmpty) {
+      await session
+          .addQueryChunk(
+            Message.imagesOnly(
+              text: userText,
+              imageBytes: images,
+              isUser: true,
+            ),
+          )
+          .timeout(_opTimeout);
+    } else {
+      await session
+          .addQueryChunk(Message.text(text: userText, isUser: true))
+          .timeout(_opTimeout);
+    }
+
+    var producedText = false;
+    var fullResponse = '';
+    await for (final chunk in session.getResponseAsync()) {
+      if (chunk.isEmpty) continue;
+      producedText = true;
+      fullResponse += chunk;
+      if (_containsStopToken(fullResponse)) {
+        final cleaned = _trimAtStopToken(fullResponse);
+        if (cleaned.isNotEmpty) yield _formatOfflineResponse(cleaned);
+        break;
+      }
+      yield _formatOfflineResponse(fullResponse);
+    }
+
+    if (!producedText) {
+      await _releaseLoadedModel();
+      yield '⚠️ النموذج المحلي لم يُرجع أي نص. جرّب إغلاق التطبيقات الأخرى لتفريغ الرام أو تقليل حجم الصورة.';
+    }
+  }
+
   static String _formatOfflineResponse(String text) {
     if (text.isEmpty) return text;
     final lines = text.trim().split('\n');
@@ -286,7 +349,6 @@ class OfflineAiService {
   }) async* {
     if (_isGenerating) throw StateError('النموذج يعمل بالفعل.');
     _isGenerating = true;
-    var producedText = false;
     try {
       await _ensureInitialized();
       // Always close any previous session before starting a new one.
@@ -306,7 +368,7 @@ class OfflineAiService {
       }
 
       final prefs = await SharedPreferences.getInstance();
-      final useGpu = prefs.getBool('offline_gpu_enabled') ?? true;
+      final useGpu = prefs.getBool('offline_gpu_enabled') ?? false;
       if (_lastGpuPreference != useGpu) {
         if (useGpu) _gpuFallbackModelPath = null;
         _lastGpuPreference = useGpu;
@@ -314,75 +376,43 @@ class OfflineAiService {
       final preferredBackend = useGpu && _gpuFallbackModelPath != modelPath
           ? PreferredBackend.gpu
           : PreferredBackend.cpu;
-      final needsReload = _model == null ||
-          _loadedModelPath != modelPath ||
-          _model!.isClosed ||
-          _loadedSupportImage != true ||
-          _loadedBackend != preferredBackend;
-
-      if (needsReload) {
-        yield '⏳ جاري تحميل النموذج في الذاكرة...';
-        await _releaseLoadedModel();
-        if (preferredBackend == PreferredBackend.gpu) {
-          try {
-            _model = await _loadModelWithBackend(
-              modelPath,
-              backend: PreferredBackend.gpu,
-            );
-          } catch (_) {
-            _gpuFallbackModelPath = modelPath;
-            _model = await _loadModelWithBackend(
-              modelPath,
-              backend: PreferredBackend.cpu,
-            );
+      if (preferredBackend == PreferredBackend.gpu) {
+        try {
+          await for (final partial in _generateWithBackend(
+            modelPath: modelPath,
+            backend: PreferredBackend.gpu,
+            systemPrompt: systemPrompt,
+            userText: userText,
+            images: preparedImages,
+          )) {
+            yield partial;
           }
-        } else {
-          _model = await _loadModelWithBackend(
-            modelPath,
-            backend: PreferredBackend.cpu,
+        } catch (error) {
+          debugPrint(
+            'تعذر تشغيل النموذج المحلي على GPU، ستتم إعادة المحاولة على CPU: $error',
           );
-        }
-      }
-
-      final session = await _model!.openSession(
-        systemInstruction: systemPrompt,
-        temperature: 0.1,
-        enableVisionModality: true,
-      ).timeout(_opTimeout);
-      _session = session;
-
-      // Strictly stateless (single-turn): never replay previous chat history.
-      if (preparedImages.isNotEmpty) {
-        await session.addQueryChunk(
-          Message.imagesOnly(
-            text: userText,
-            imageBytes: preparedImages,
-            isUser: true,
-          ),
-        ).timeout(_opTimeout);
-      } else {
-        await session
-            .addQueryChunk(Message.text(text: userText, isUser: true))
-            .timeout(_opTimeout);
-      }
-
-      var fullResponse = '';
-      await for (final chunk in session.getResponseAsync()) {
-        if (chunk.isNotEmpty) {
-          producedText = true;
-          fullResponse += chunk;
-          if (_containsStopToken(fullResponse)) {
-            final cleaned = _trimAtStopToken(fullResponse);
-            if (cleaned.isNotEmpty) yield _formatOfflineResponse(cleaned);
-            break;
+          _gpuFallbackModelPath = modelPath;
+          await _releaseLoadedModel();
+          await for (final partial in _generateWithBackend(
+            modelPath: modelPath,
+            backend: PreferredBackend.cpu,
+            systemPrompt: systemPrompt,
+            userText: userText,
+            images: preparedImages,
+          )) {
+            yield partial;
           }
-          yield _formatOfflineResponse(fullResponse);
         }
-      }
-
-      if (!producedText) {
-        await _releaseLoadedModel();
-        yield '⚠️ النموذج المحلي لم يُرجع أي نص. جرّب إغلاق التطبيقات الأخرى لتفريغ الرام أو تقليل حجم الصورة.';
+      } else {
+        await for (final partial in _generateWithBackend(
+          modelPath: modelPath,
+          backend: PreferredBackend.cpu,
+          systemPrompt: systemPrompt,
+          userText: userText,
+          images: preparedImages,
+        )) {
+          yield partial;
+        }
       }
     } on TimeoutException {
       await _releaseLoadedModel();
@@ -390,7 +420,8 @@ class OfflineAiService {
     } catch (error) {
       await _releaseLoadedModel();
       debugPrint('تعذر تشغيل النموذج المحلي: $error');
-      yield '⚠️ تعذر تشغيل النموذج المحلي. تأكد من سلامة ملف النموذج وتوفر ذاكرة كافية ثم حاول مرة أخرى.';
+      yield '⚠️ تعذر تشغيل النموذج المحلي. تأكد من سلامة ملف النموذج وتوفر ذاكرة كافية ثم حاول مرة أخرى.\n'
+          'تفاصيل الخطأ: $error';
     } finally {
       await _closeCurrentSession();
       _isGenerating = false;

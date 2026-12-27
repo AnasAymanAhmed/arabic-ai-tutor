@@ -647,7 +647,7 @@ class AppStorage {
       'customInstruction': prefs.getString('customInstruction') ?? '',
       'isDark': prefs.getBool('isDark') ?? true,
       'chatFontSize': prefs.getDouble('chatFontSize') ?? 16.0,
-      'offlineGpuEnabled': prefs.getBool('offline_gpu_enabled') ?? true,
+      'offlineGpuEnabled': prefs.getBool('offline_gpu_enabled') ?? false,
       'usageCount': count,
       'usageDate': today,
       'curriculumLastUpdated': await _getMetadata(await _database, _curriculumUpdatedKey),
@@ -661,7 +661,7 @@ class AppStorage {
     await prefs.setString('geminiCurriculumKey2', settings['geminiCurriculumKey2'] ?? '');
     await prefs.setString('customInstruction', settings['customInstruction'] ?? '');
     await prefs.setBool('isDark', settings['isDark'] ?? true);
-    await prefs.setBool('offline_gpu_enabled', settings['offlineGpuEnabled'] ?? true);
+    await prefs.setBool('offline_gpu_enabled', settings['offlineGpuEnabled'] ?? false);
     await prefs.setDouble('chatFontSize', (settings['chatFontSize'] as num?)?.toDouble() ?? 16.0);
     await prefs.setInt('usageCount', settings['usageCount'] ?? 0);
     await prefs.setString('usageDate', settings['usageDate'] ?? '');

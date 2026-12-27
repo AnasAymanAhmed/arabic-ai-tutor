@@ -504,6 +504,7 @@ class _ChatScreenState extends State<ChatScreen> {
     List<ChatAttachment> attachments = const [],
   }) async {
     final text = (customText ?? _controller.text).trim();
+    final modelId = selectedModel;
     final selectedAttachments = attachments.take(4).toList(growable: false);
     if ((text.isEmpty && selectedAttachments.isEmpty) ||
         _isLoading ||
@@ -566,7 +567,7 @@ class _ChatScreenState extends State<ChatScreen> {
       msgs.add({'role': 'ai', 'text': ''});
       _isLoading = true;
       _controller.clear();
-      if (selectedModel != 'debate-mode') {
+      if (modelId != 'debate-mode') {
         _settings['usageCount'] = (_settings['usageCount'] ?? 0) + 1;
       }
 
@@ -580,7 +581,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final aiIdx = msgs.length - 1;
     final generation = ++_streamGeneration;
     _streamSub = AiService.streamResponse(
-      modelType: selectedModel,
+      modelId: modelId,
       geminiGeneralKey: _settings['geminiGeneralKey'] ?? '',
       geminiCurriculumKey1: _settings['geminiCurriculumKey1'] ?? '',
       geminiCurriculumKey2: _settings['geminiCurriculumKey2'] ?? '',
@@ -609,9 +610,13 @@ class _ChatScreenState extends State<ChatScreen> {
             aiIdx >= msgs.length) {
           return;
         }
-        final msgText = e is StateError && e.message.toString().contains('النموذج')
-            ? e.message.toString()
-            : _friendlyAiError(e);
+        final msgText = modelId == 'offline-model'
+            ? '⚠️ تعذر تشغيل النموذج المحلي بدون إنترنت.\n'
+                'تحقق من اختيار ملف النموذج ‎.task‎ من الإعدادات وسلامته، ثم حاول مجددًا.\n'
+                'تفاصيل الخطأ: $e'
+            : e is StateError && e.message.toString().contains('النموذج')
+                ? e.message.toString()
+                : _friendlyAiError(e);
         setState(() {
           msgs[aiIdx]['text'] = msgText;
           _isLoading = false;

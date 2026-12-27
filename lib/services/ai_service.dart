@@ -24,7 +24,7 @@ class AiService {
   static const Duration _curriculumPrimaryTimeout = Duration(seconds: 5);
 
   static Stream<String> streamResponse({
-    required String modelType,
+    required String modelId,
     required String geminiGeneralKey,
     required String geminiCurriculumKey1,
     required String geminiCurriculumKey2,
@@ -35,16 +35,8 @@ class AiService {
     Skill? activeSkill,
     List<ChatAttachment> attachments = const [],
   }) async* {
-    final extra = customInstruction.trim().isNotEmpty
-        ? '\nتعليمات إضافية: ${customInstruction.trim()}'
-        : '';
-
-    final generalKey = AppStorage.resolveGeminiKey(geminiGeneralKey).trim();
-    final curriculumKey1 = AppStorage.resolveGeminiKey(geminiCurriculumKey1).trim();
-    final curriculumKey2 = AppStorage.resolveGeminiKey(geminiCurriculumKey2).trim();
-
     // 4. Clean offline dictionary-only debate mode (no LLM, no Science paragraphs)
-    if (modelType == 'debate-mode') {
+    if (modelId == 'debate-mode') {
       final dictionaryResult = AppCurriculum.dictionaryLookup(userText);
       if (dictionaryResult != null && dictionaryResult.trim().isNotEmpty) {
         yield AppCurriculum.normalizeEscapedNewlines(dictionaryResult);
@@ -54,8 +46,15 @@ class AiService {
       return;
     }
 
+    final extra = customInstruction.trim().isNotEmpty
+        ? '\nتعليمات إضافية: ${customInstruction.trim()}'
+        : '';
+    final generalKey = AppStorage.resolveGeminiKey(geminiGeneralKey).trim();
+    final curriculumKey1 = AppStorage.resolveGeminiKey(geminiCurriculumKey1).trim();
+    final curriculumKey2 = AppStorage.resolveGeminiKey(geminiCurriculumKey2).trim();
+
     // 3. Standalone local AI mode with Gemma-3n multimodal vision (no OCR)
-    if (modelType == 'offline-model') {
+    if (modelId == 'offline-model') {
       final modelPath = await OfflineAiService.downloadedModelPath();
       if (modelPath == null) {
         yield '📴 لم يتم العثور على نموذج ذكاء اصطناعي بدون إنترنت (.task).\n'
@@ -142,7 +141,7 @@ class AiService {
     }
 
     // 2. Curriculum mode with strict 7-subject isolation & smart key failover
-    if (modelType == 'gemini-curriculum' || modelType == 'curriculum-mode') {
+    if (modelId == 'gemini-curriculum' || modelId == 'curriculum-mode') {
       final subject = CurriculumSubject.byId(subjectId);
       final isEnglishCurriculum =
           subject.id == 'english' || subject.id == 'math' || subject.id == 'science';
@@ -181,7 +180,7 @@ class AiService {
     }
 
     // 1. General mode with smart key priority & rate-limit fallback
-    if (modelType == 'general-mode') {
+    if (modelId == 'general-mode') {
       final generalPrompt =
           'أنت مدرس خبير لجميع مواد الصف الأول الثانوي في المنهج المصري. '
           'ادخل في الإجابة مباشرة بدون مقدمات أو خواتيم.\n'
