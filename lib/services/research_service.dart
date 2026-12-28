@@ -834,7 +834,10 @@ class ResearchService {
       },
     );
     for (var index = 0; index < codeBlocks.length; index++) {
-      result = result.replaceFirst('___RESEARCH_CODE_$index___', codeBlocks[index]);
+      result = result.replaceFirst(
+        '___RESEARCH_CODE_${index}___',
+        codeBlocks[index],
+      );
     }
     return result;
   }

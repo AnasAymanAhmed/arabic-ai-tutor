@@ -889,7 +889,7 @@ class ChatController extends ChangeNotifier {
     notifyListeners();
     streamSubscription =
         AiService.streamResponse(
-          modelId: modelId,
+          modelId: modelId ?? 'gemini-3.5-flash-lite',
           geminiGeneralKey: settings['geminiGeneralKey'] ?? '',
           geminiCurriculumKey1: settings['geminiCurriculumKey1'] ?? '',
           geminiCurriculumKey2: settings['geminiCurriculumKey2'] ?? '',
