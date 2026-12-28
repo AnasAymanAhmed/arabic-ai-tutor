@@ -1,0 +1,142 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:arabic_ai_tutor/widgets/message_bubble.dart';
+
+void main() {
+  testWidgets('shows plan approval actions only on research plans', (
+    tester,
+  ) async {
+    var started = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MessageBubble(
+            msg: {
+              'role': 'ai',
+              'modelId': 'research-mode',
+              'text': '1. مقدمة\n2. النتائج',
+              'researchPlanPending': true,
+            },
+            isLastAi: true,
+            isLoading: false,
+            onEdit: () {},
+            onRegenerate: () {},
+            onResearchAction: (action) => started = action == 'execute-plan',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('ابدأ تنفيذ البحث'), findsOneWidget);
+    expect(find.text('تعديل الخطة'), findsOneWidget);
+    await tester.tap(find.text('ابدأ تنفيذ البحث'));
+    expect(started, isTrue);
+  });
+
+  testWidgets('renders fenced research code in a copyable language card', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MessageBubble(
+            msg: {
+              'role': 'ai',
+              'modelId': 'research-mode',
+              'text': '```python\nprint("hello")\n```',
+            },
+            isLastAi: true,
+            isLoading: false,
+            onEdit: () {},
+            onRegenerate: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('python'), findsOneWidget);
+    expect(find.text('نسخ الكود'), findsOneWidget);
+    expect(find.text('نسخ البحث كاملاً نظيفاً'), findsOneWidget);
+  });
+
+  testWidgets('renders blockquotes as callouts and tables as horizontal content', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MessageBubble(
+            msg: {
+              'role': 'ai',
+              'modelId': 'research-mode',
+              'text': '> قانون مهم\n\n| العمود الأول | العمود الثاني |\n| --- | --- |\n| قيمة طويلة | قيمة ثانية |',
+            },
+            isLastAi: true,
+            isLoading: false,
+            onEdit: () {},
+            onRegenerate: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byIcon(Icons.format_quote_rounded), findsOneWidget);
+    expect(find.text('قانون مهم'), findsOneWidget);
+    expect(find.byType(Table), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(MessageBubble),
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is SingleChildScrollView &&
+              widget.scrollDirection == Axis.horizontal,
+        ),
+      ),
+      findsWidgets,
+    );
+  });
+
+  testWidgets('offers response modification only for online or research replies', (
+    tester,
+  ) async {
+    String? selectedAction;
+    Future<void> showMessage(String modelId) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MessageBubble(
+              msg: {'role': 'ai', 'modelId': modelId, 'text': 'إجابة'},
+              isLastAi: true,
+              isLoading: false,
+              onEdit: () {},
+              onRegenerate: () {},
+              onModifyResponse: (action) => selectedAction = action,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await showMessage('general-mode');
+    expect(find.byTooltip('تعديل الرد'), findsOneWidget);
+    await tester.tap(find.byTooltip('تعديل الرد'));
+    await tester.pumpAndSettle();
+    expect(find.text('لخّصه في نقاط'), findsOneWidget);
+    expect(find.text('اشرحه بتفصيل أكتر'), findsOneWidget);
+    expect(find.text('بسّطه أكتر'), findsOneWidget);
+    await tester.tap(find.text('بسّطه أكتر'));
+    await tester.pumpAndSettle();
+    expect(selectedAction, 'simplify');
+
+    await showMessage('research-mode');
+    expect(find.byTooltip('تعديل الرد'), findsOneWidget);
+    await showMessage('offline-model');
+    expect(find.byTooltip('تعديل الرد'), findsNothing);
+    await showMessage('debate-mode');
+    expect(find.byTooltip('تعديل الرد'), findsNothing);
+  });
+}

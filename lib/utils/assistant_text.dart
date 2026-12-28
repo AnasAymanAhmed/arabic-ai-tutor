@@ -4,6 +4,51 @@ class AssistantText {
   static String removeGeminiBranding(String text) =>
       text.replaceAll(RegExp(r'\bGemini\b', caseSensitive: false), '');
 
+  static String cleanResearchForCopy(
+    String markdown, {
+    List<Map>? sources,
+  }) {
+    final cleanText = cleanMarkdownForCopy(markdown);
+    if (sources == null || sources.isEmpty) return cleanText;
+    final sourceLines = <String>[];
+    for (var index = 0; index < sources.length; index++) {
+      final source = sources[index];
+      sourceLines.add(
+        '[${index + 1}] ${source['title'] ?? source['fileName'] ?? 'مصدر'}'
+        '${source['uri'] is String ? ' — ${source['uri']}' : ''}',
+      );
+    }
+    return '$cleanText\n\nالمصادر:\n${sourceLines.join('\n')}';
+  }
+
+  static String cleanMarkdownForCopy(String markdown) {
+    final normalized = markdown.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+    final codeBlocks = RegExp(r'```[\s\S]*?```|~~~[\s\S]*?~~~');
+    final output = StringBuffer();
+    var cursor = 0;
+    for (final match in codeBlocks.allMatches(normalized)) {
+      output.write(_cleanMarkdownText(normalized.substring(cursor, match.start)));
+      output.write(match.group(0));
+      cursor = match.end;
+    }
+    output.write(_cleanMarkdownText(normalized.substring(cursor)));
+    return output.toString().trim();
+  }
+
+  static String _cleanMarkdownText(String text) => text
+      .replaceAllMapped(
+        RegExp(r'^[ \t]{0,3}#{1,6}[ \t]+', multiLine: true),
+        (_) => '',
+      )
+      .replaceAll(RegExp(r'^[ \t]{0,3}>[ \t]?', multiLine: true), '')
+      .replaceAllMapped(
+        RegExp(r'\[([^\]]+)\]\((https?://[^)]+)\)'),
+        (match) => '${match.group(1)} (${match.group(2)})',
+      )
+      .replaceAll(RegExp(r'(\*\*|__)(.*?)\1'), r'$2')
+      .replaceAll(RegExp(r'(?<!\*)\*(?!\*)(.*?)\*(?!\*)'), r'$1')
+      .replaceAll(RegExp(r'(?<!`)`([^`\n]+)`(?!`)'), r'$1');
+
   static String formatOfflineResponse(String text) {
     final normalized = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
     final lines = normalized

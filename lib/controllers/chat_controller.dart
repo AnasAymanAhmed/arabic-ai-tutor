@@ -1,0 +1,1307 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart';
+import 'package:share_plus/share_plus.dart';
+
+import '../models/chat_attachment.dart';
+import '../utils/assistant_text.dart';
+import '../models/chat_session.dart';
+import '../models/curriculum_subject.dart';
+import '../models/skill.dart';
+import '../services/ai_service.dart';
+import '../services/offline_ai_service.dart';
+import '../services/research_service.dart';
+import '../services/research_export_service.dart';
+import '../storage/app_storage.dart';
+import '../storage/chat_image_storage.dart';
+import '../utils/chat_history.dart';
+
+class ChatController extends ChangeNotifier {
+  String selectedModel = 'curriculum-mode';
+  ResearchPath researchPath = ResearchPath.school;
+  ResearchDepth researchDepth = ResearchDepth.low;
+  CurriculumSubject selectedSubject = CurriculumSubject.arabic;
+  List<Skill> pinnedSkills = [];
+  List<Skill> allSkills = [];
+  final List<ChatSession> _sessions = [];
+  final Map<String, dynamic> settings = {};
+  ChatSession? activeSession;
+  bool isLoading = false;
+  bool isPreparingMessage = false;
+  int _sessionSelectionGeneration = 0;
+  int get sessionSelectionGeneration => _sessionSelectionGeneration;
+  StreamSubscription<String>? streamSubscription;
+  Timer? responseFlushTimer;
+  final StringBuffer streamResponseDeltas = StringBuffer();
+  String streamResponseSnapshot = '';
+  bool streamResponseIsDelta = false;
+  bool streamResponseRemoveBranding = true;
+  Map<String, dynamic>? streamTargetChat;
+  List? streamTargetMessages;
+  int? streamTargetMessageIndex;
+  int? streamTargetGeneration;
+  int streamGeneration = 0;
+  bool Function()? isNearBottom;
+  VoidCallback? onFollowOutput;
+  bool _disposed = false;
+  int _researchGeneration = 0;
+  final ResearchService _researchService = ResearchService();
+
+  List<ChatSession> get sessions => List.unmodifiable(_sessions);
+
+  List<Map<String, dynamic>> get sessionRecords =>
+      _sessions.map((session) => session.toMap()).toList(growable: false);
+
+  Map<String, dynamic>? get activeChat => activeSession?.toMap();
+
+  Future<String> initialize() async {
+    await AppStorage.loadCachedCurriculum();
+    await OfflineAiService.discoverModelOnStartup();
+    unawaited(
+      AppStorage.syncCurriculumIfDue().then((result) {
+        if (result != null && !result.succeeded) {
+          debugPrint('تعذر تحديث المنهج تلقائيًا: ${result.error}');
+        }
+      }),
+    );
+    final loadedSessions = await AppStorage.loadSessions();
+    final loadedSettings = await AppStorage.loadSettings();
+    final draft = await AppStorage.loadDraft();
+    final loadedPinnedSkills = await AppStorage.loadPinnedSkills();
+    final loadedSkills = await AppStorage.loadSkills();
+    if (_disposed) return draft;
+    _sessions
+      ..clear()
+      ..addAll(loadedSessions.map(ChatSession.new));
+    settings
+      ..clear()
+      ..addAll(loadedSettings);
+    pinnedSkills = loadedPinnedSkills;
+    allSkills = loadedSkills;
+    activeSession = ChatSession(_newEmptyChat());
+    notifyListeners();
+    return draft;
+  }
+
+  Future<void> refreshSkills() async {
+    final loadedPinnedSkills = await AppStorage.loadPinnedSkills();
+    final loadedSkills = await AppStorage.loadSkills();
+    if (_disposed) return;
+    pinnedSkills = loadedPinnedSkills;
+    allSkills = loadedSkills;
+    notifyListeners();
+  }
+
+  Future<void> saveDraft(String draft) async {
+    try {
+      await AppStorage.saveDraft(draft);
+    } catch (error) {
+      debugPrint('تعذر حفظ مسودة السؤال: $error');
+    }
+  }
+
+  Map<String, dynamic> createEmptyChat() => _newEmptyChat();
+
+  void setActiveChat(Map<String, dynamic>? chat) {
+    activeSession = chat == null ? null : ChatSession(chat);
+  }
+
+  void addSession(Map<String, dynamic> session) {
+    if (_sessions.any((item) => item.id == session['id'].toString())) return;
+    _sessions.insert(0, ChatSession(session));
+    sortSessions();
+  }
+
+  void removeSession(Map<String, dynamic> session) {
+    _sessions.removeWhere((item) => identical(item.toMap(), session));
+  }
+
+  void clearSessions() {
+    _sessions.clear();
+  }
+
+  void togglePinned(Map<String, dynamic> session) {
+    session['pinned'] = session['pinned'] != true;
+    sortSessions();
+    unawaited(AppStorage.saveSession(session, saveMessages: false));
+  }
+
+  Future<void> renameSession(Map<String, dynamic> session, String title) async {
+    session['title'] = title;
+    await AppStorage.saveSession(session, saveMessages: false);
+  }
+
+  Future<void> unloadSession(
+    Map<String, dynamic> session, {
+    required VoidCallback cancelResearch,
+  }) async {
+    if (session['messagesLoaded'] != true ||
+        !_sessions.any((item) => identical(item.toMap(), session))) {
+      return;
+    }
+    if (isLoading &&
+        selectedModel == 'research-mode' &&
+        identical(session, activeChat)) {
+      cancelResearch();
+    }
+    if (isLoading && identical(session, activeChat)) {
+      flushStreamResponse();
+      streamGeneration++;
+      await streamSubscription?.cancel();
+      streamSubscription = null;
+      responseFlushTimer?.cancel();
+      responseFlushTimer = null;
+      clearStreamTarget();
+      isLoading = false;
+      if (!_disposed) notifyListeners();
+    }
+    await AppStorage.saveSession(session);
+    session['messages'] = <Map<String, dynamic>>[];
+    session['messagesLoaded'] = false;
+  }
+
+  Future<void> stopGeneration() async {
+    if (selectedModel == 'research-mode' && activeChat != null) {
+      cancelResearch(activeChat!);
+    } else {
+      invalidateResearch();
+    }
+    flushStreamResponse();
+    streamGeneration++;
+    await streamSubscription?.cancel();
+    streamSubscription = null;
+    responseFlushTimer?.cancel();
+    responseFlushTimer = null;
+    clearStreamTarget();
+    isLoading = false;
+    final messages = activeChat?['messages'] as List?;
+    if (messages != null && messages.isNotEmpty) {
+      final last = messages.last;
+      if (last['role'] == 'ai' &&
+          (last['text'] == null || (last['text'] as String).trim().isEmpty)) {
+        messages.removeLast();
+      }
+    }
+    if (!_disposed) notifyListeners();
+    final chat = activeChat;
+    if (chat != null) await AppStorage.saveSession(chat);
+  }
+
+  Future<void> deleteSession(
+    Map<String, dynamic> session, {
+    required Future<void> Function(Iterable<dynamic>) cleanupImages,
+  }) async {
+    final sessionId = session['id'].toString();
+    final messages = session['messagesLoaded'] == true
+        ? (session['messages'] as List? ?? const <dynamic>[])
+        : await AppStorage.loadSessionMessages(sessionId);
+    if (identical(activeChat, session)) {
+      flushStreamResponse();
+      streamGeneration++;
+      await streamSubscription?.cancel();
+      streamSubscription = null;
+      responseFlushTimer?.cancel();
+      responseFlushTimer = null;
+      clearStreamTarget();
+      isLoading = false;
+    }
+    await cleanupImages(messages);
+    removeSession(session);
+    if (identical(activeChat, session))
+      activeSession = ChatSession(_newEmptyChat());
+    await AppStorage.deleteSession(sessionId);
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> clearAllSessions({
+    required Future<void> Function(Iterable<dynamic>) cleanupImages,
+  }) async {
+    streamGeneration++;
+    await streamSubscription?.cancel();
+    streamSubscription = null;
+    responseFlushTimer?.cancel();
+    responseFlushTimer = null;
+    clearStreamTarget();
+    isLoading = false;
+    final allMessages = <dynamic>[];
+    for (final session in _sessions) {
+      allMessages.addAll(
+        session.messagesLoaded
+            ? session.messages.map((message) => message.toMap()).toList()
+            : await AppStorage.loadSessionMessages(session.id),
+      );
+    }
+    await cleanupImages(allMessages);
+    _sessions.clear();
+    activeSession = ChatSession(_newEmptyChat());
+    await AppStorage.clearSessions();
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> sendMessage({
+    required String text,
+    int? editIndex,
+    List<ChatAttachment> attachments = const [],
+    required Future<void> Function(
+      String text,
+      int? editIndex,
+      List<ChatAttachment> attachments,
+    )
+    sendResearchMessage,
+    required VoidCallback clearComposer,
+    required VoidCallback scrollToBottom,
+    required ValueChanged<String> showMessage,
+  }) async {
+    final messageText = text.trim();
+    final modelId = selectedModel;
+    if (modelId == 'research-mode') {
+      await sendResearchMessage(messageText, editIndex, attachments);
+      return;
+    }
+    final hasPdfAttachment = attachments.any(
+      (attachment) => attachment.isPdfText || attachment.isPdfPage,
+    );
+    if (hasPdfAttachment &&
+        modelId != 'general-mode' &&
+        modelId != 'curriculum-mode') {
+      showMessage(
+        modelId == 'offline-model'
+            ? 'لا يمكن إرفاق ملفات PDF في وضع الأوفلاين.'
+            : 'إرفاق PDF متاح في نماذج الأونلاين فقط.',
+      );
+      return;
+    }
+    final selectedAttachments = attachments
+        .take(modelId == 'offline-model' ? 4 : 20)
+        .toList(growable: false);
+    final skillForThisMessage = _mentionedSkill(messageText, modelId);
+    final requestText = _textWithoutSkillMention(
+      messageText,
+      skillForThisMessage,
+    );
+    final modelText = textForModel(requestText, selectedAttachments);
+    final imageAttachments = selectedAttachments
+        .where((attachment) => attachment.isImage)
+        .toList(growable: false);
+    if ((messageText.isEmpty && selectedAttachments.isEmpty) ||
+        isLoading ||
+        isPreparingMessage ||
+        activeChat == null) {
+      return;
+    }
+    if (modelText.trim().isEmpty && imageAttachments.isEmpty) {
+      showMessage('اكتب سؤالك بعد اختصار المهارة أو أرفق صورة.');
+      return;
+    }
+
+    final chat = activeChat!;
+    final selectionGeneration = _sessionSelectionGeneration;
+    final messages = chat['messages'] as List;
+    final oldMessages = editIndex == null
+        ? const <dynamic>[]
+        : messages.sublist(editIndex).toList();
+    final savedImagePaths = <String>[];
+    final persistedImages = <Map<String, String>>[];
+    final persistedPdfs = <Map<String, String>>[
+      for (final attachment in selectedAttachments)
+        if (attachment.isPdfText)
+          {
+            'name': attachment.fileName ?? 'ملف PDF',
+            'text': attachment.textContent ?? '',
+          },
+    ];
+    isPreparingMessage = true;
+    notifyListeners();
+    try {
+      for (final attachment in imageAttachments) {
+        final imagePath = await ChatImageStorage.save(attachment.bytes);
+        savedImagePaths.add(imagePath);
+        persistedImages.add({
+          'imagePath': imagePath,
+          'imageMimeType': attachment.mimeType,
+          if (attachment.fileName != null) 'fileName': attachment.fileName!,
+          if (attachment.pdfName != null) 'pdfName': attachment.pdfName!,
+        });
+      }
+    } catch (error) {
+      debugPrint('تعذر حفظ الصور المرفقة: $error');
+      isPreparingMessage = false;
+      if (!_disposed) notifyListeners();
+      await _cleanupImages([
+        for (final imagePath in savedImagePaths)
+          {
+            'images': [
+              {'imagePath': imagePath},
+            ],
+          },
+      ], showMessage);
+      showMessage('تعذر حفظ الصور المرفقة. حاول اختيارها مرة أخرى.');
+      return;
+    }
+    if (_disposed ||
+        !identical(activeChat, chat) ||
+        selectionGeneration != _sessionSelectionGeneration) {
+      isPreparingMessage = false;
+      await _cleanupImages([
+        for (final imagePath in savedImagePaths)
+          {
+            'images': [
+              {'imagePath': imagePath},
+            ],
+          },
+      ], showMessage);
+      return;
+    }
+    if (oldMessages.isNotEmpty) await _cleanupImages(oldMessages, showMessage);
+    if (_disposed ||
+        !identical(activeChat, chat) ||
+        selectionGeneration != _sessionSelectionGeneration) {
+      isPreparingMessage = false;
+      if (!_disposed) notifyListeners();
+      await _cleanupImages([
+        for (final imagePath in savedImagePaths)
+          {
+            'images': [
+              {'imagePath': imagePath},
+            ],
+          },
+      ], showMessage);
+      return;
+    }
+    isPreparingMessage = false;
+    if (editIndex != null) messages.removeRange(editIndex, messages.length);
+    if (messages.isEmpty) {
+      chat['title'] = messageText.isEmpty
+          ? selectedAttachments.any((attachment) => attachment.isPdfText)
+                ? 'سؤال بملف PDF'
+                : 'سؤال بصورة'
+          : messageText.length > 26
+          ? '${messageText.substring(0, 26)}...'
+          : messageText;
+      if (!_sessions.any((session) => session.id == chat['id'].toString())) {
+        addSession(chat);
+      }
+    }
+    messages
+      ..add({
+        'role': 'user',
+        'text': messageText,
+        'modelText': modelText,
+        if (persistedImages.isNotEmpty) 'images': persistedImages,
+        if (persistedPdfs.isNotEmpty) 'pdfs': persistedPdfs,
+      })
+      ..add({'role': 'ai', 'text': '', 'modelId': modelId});
+    isLoading = true;
+    clearComposer();
+    settings['usageCount'] =
+        (settings['usageCount'] ?? 0) + (modelId == 'debate-mode' ? 0 : 1);
+    notifyListeners();
+    unawaited(AppStorage.saveSettings(settings));
+    unawaited(AppStorage.saveSession(chat));
+    unawaited(AppStorage.saveDraft(''));
+    scrollToBottom();
+
+    final aiIndex = messages.length - 1;
+    final generation = ++streamGeneration;
+    streamResponseDeltas.clear();
+    streamResponseSnapshot = '';
+    streamResponseIsDelta =
+        modelId == 'general-mode' || modelId == 'curriculum-mode';
+    streamResponseRemoveBranding = modelId != 'debate-mode';
+    streamTargetChat = chat;
+    streamTargetMessages = messages;
+    streamTargetMessageIndex = aiIndex;
+    streamTargetGeneration = generation;
+    final history =
+        ChatHistory.forModel(
+              messages: messages,
+              currentUserIndex: aiIndex - 1,
+              modelId: modelId,
+            )
+            .map((dynamic message) {
+              if (message is Map && message['modelText'] is String) {
+                return {...message, 'text': message['modelText']};
+              }
+              return message;
+            })
+            .toList(growable: false);
+    streamSubscription =
+        AiService.streamResponse(
+          modelId: modelId,
+          geminiGeneralKey: settings['geminiGeneralKey'] ?? '',
+          geminiCurriculumKey1: settings['geminiCurriculumKey1'] ?? '',
+          geminiCurriculumKey2: settings['geminiCurriculumKey2'] ?? '',
+          customInstruction: settings['customInstruction'] ?? '',
+          history: history,
+          userText: modelText,
+          subjectId: selectedSubject.id,
+          activeSkill: skillForThisMessage,
+          attachments: imageAttachments,
+        ).listen(
+          (partial) {
+            if (_disposed ||
+                generation != streamGeneration ||
+                !identical(activeChat, chat) ||
+                aiIndex >= messages.length) {
+              return;
+            }
+            queueStreamUpdate(partial);
+          },
+          onError: (error) {
+            if (_disposed ||
+                generation != streamGeneration ||
+                !identical(activeChat, chat) ||
+                aiIndex >= messages.length) {
+              return;
+            }
+            responseFlushTimer?.cancel();
+            responseFlushTimer = null;
+            final message = modelId == 'offline-model'
+                ? '⚠️ تعذر تشغيل النموذج المحلي بدون إنترنت.\n'
+                      '${error is TimeoutException ? error.message : error}\n'
+                      'تحقق من اختيار ملف النموذج ‎.task‎ من الإعدادات وسلامته، ثم حاول مجددًا.'
+                : error is StateError &&
+                      error.message.toString().contains('النموذج')
+                ? error.message.toString()
+                : _friendlyAiError(error);
+            messages[aiIndex]['text'] = streamResponseRemoveBranding
+                ? AssistantText.removeGeminiBranding(message)
+                : message;
+            messages[aiIndex]['isError'] = true;
+            isLoading = false;
+            streamSubscription = null;
+            clearStreamTarget();
+            notifyListeners();
+            unawaited(AppStorage.saveSession(chat));
+          },
+          onDone: () {
+            if (_disposed ||
+                generation != streamGeneration ||
+                !identical(activeChat, chat) ||
+                aiIndex >= messages.length) {
+              return;
+            }
+            flushStreamResponse(finish: true);
+            streamSubscription = null;
+            unawaited(AppStorage.saveSession(chat));
+          },
+        );
+  }
+
+  Future<void> sendResearchMessage({
+    required String text,
+    int? editIndex,
+    required List<ChatAttachment> attachments,
+    required VoidCallback clearComposer,
+    required VoidCallback scrollToBottom,
+    required ValueChanged<String> showMessage,
+    required Future<void> Function(String action, Map<String, dynamic> message)
+    onExportRequest,
+  }) async {
+    if (selectedModel == 'offline-model') {
+      showMessage('وضع البحوث يعمل أونلاين فقط.');
+      return;
+    }
+    if (isLoading || isPreparingMessage || activeChat == null) return;
+    final exportIntent = RegExp(
+      r'(?:صدّر|تصدير|احفظ|حوّل|حول|اعمل|export|save|convert)\s*.*(?:pdf|word|وورد|doc)',
+      caseSensitive: false,
+    ).hasMatch(text);
+    final messages = activeChat!['messages'] as List;
+    if (exportIntent && messages.isNotEmpty) {
+      final previous = messages.reversed.whereType<Map>().firstWhere(
+        (message) =>
+            message['role'] == 'ai' &&
+            message['modelId'] == 'research-mode' &&
+            message['researchPlanPending'] != true &&
+            (message['text'] as String? ?? '').isNotEmpty,
+        orElse: () => const {},
+      );
+      if (previous.isNotEmpty) {
+        clearComposer();
+        await AppStorage.saveDraft('');
+        final format =
+            RegExp(r'word|وورد|doc', caseSensitive: false).hasMatch(text)
+            ? 'export-word'
+            : 'export-pdf';
+        await onExportRequest(format, previous.cast<String, dynamic>());
+        return;
+      }
+    }
+    final selectedAttachments = attachments.take(20).toList(growable: false);
+    final prompt = textForModel(text, selectedAttachments);
+    if (prompt.trim().isEmpty && selectedAttachments.isEmpty) {
+      showMessage('اكتب موضوع البحث أو أرفق ملفًا.');
+      return;
+    }
+    final chat = activeChat!;
+    final messagesInChat = chat['messages'] as List;
+    final savedImages = <String>[];
+    final imageRecords = <Map<String, String>>[];
+    isPreparingMessage = true;
+    notifyListeners();
+    try {
+      for (final attachment in selectedAttachments.where(
+        (item) => item.isImage,
+      )) {
+        final imagePath = await ChatImageStorage.save(attachment.bytes);
+        savedImages.add(imagePath);
+        imageRecords.add({
+          'imagePath': imagePath,
+          'imageMimeType': attachment.mimeType,
+          if (attachment.fileName != null) 'fileName': attachment.fileName!,
+          if (attachment.pdfName != null) 'pdfName': attachment.pdfName!,
+        });
+      }
+    } catch (error) {
+      isPreparingMessage = false;
+      if (!_disposed) notifyListeners();
+      await _cleanupImages([
+        for (final imagePath in savedImages)
+          {
+            'images': [
+              {'imagePath': imagePath},
+            ],
+          },
+      ], showMessage);
+      showMessage('تعذر حفظ مرفقات البحث: $error');
+      return;
+    }
+    if (_disposed || !identical(activeChat, chat)) {
+      isPreparingMessage = false;
+      await _cleanupImages([
+        for (final imagePath in savedImages)
+          {
+            'images': [
+              {'imagePath': imagePath},
+            ],
+          },
+      ], showMessage);
+      return;
+    }
+    if (editIndex != null && editIndex < messagesInChat.length) {
+      await _cleanupImages(messagesInChat.sublist(editIndex), showMessage);
+      if (_disposed || !identical(activeChat, chat)) {
+        isPreparingMessage = false;
+        await _cleanupImages([
+          for (final imagePath in savedImages)
+            {
+              'images': [
+                {'imagePath': imagePath},
+              ],
+            },
+        ], showMessage);
+        return;
+      }
+      messagesInChat.removeRange(editIndex, messagesInChat.length);
+    }
+    final userMessage = <String, dynamic>{
+      'role': 'user',
+      'text': text,
+      'modelText': prompt,
+      if (imageRecords.isNotEmpty) 'images': imageRecords,
+      if (selectedAttachments.any((item) => item.isPdfText))
+        'pdfs': [
+          for (final attachment in selectedAttachments)
+            if (attachment.isPdfText)
+              {
+                'name': attachment.fileName ?? 'ملف PDF',
+                'text': attachment.textContent ?? '',
+              },
+        ],
+    };
+    final aiMessage = <String, dynamic>{
+      'role': 'ai',
+      'text': '',
+      'modelId': 'research-mode',
+      'researchPath': researchPath.name,
+      'researchDepth': researchDepth.name,
+      'researchPrompt': prompt,
+      'researchStatus': researchDepth == ResearchDepth.low
+          ? 'جاري البحث وصياغة الرد...'
+          : 'جاري جمع المصادر وإعداد الخطة...',
+    };
+    if (messagesInChat.isEmpty) {
+      chat['title'] = text.isEmpty
+          ? 'بحث بملف مرفق'
+          : text.length > 26
+          ? '${text.substring(0, 26)}...'
+          : text;
+      if (!_sessions.any((session) => session.id == chat['id'].toString())) {
+        addSession(chat);
+      }
+    }
+    messagesInChat
+      ..add(userMessage)
+      ..add(aiMessage);
+    clearComposer();
+    isPreparingMessage = false;
+    isLoading = true;
+    final generation = ++_researchGeneration;
+    notifyListeners();
+    await AppStorage.saveDraft('');
+    if (_disposed) return;
+    unawaited(AppStorage.saveSession(chat));
+    scrollToBottom();
+
+    final keys = ResearchKeys.fromSettings(settings);
+    try {
+      final result = researchDepth == ResearchDepth.low
+          ? await _researchService.answer(
+              prompt: prompt,
+              path: researchPath,
+              depth: researchDepth,
+              keys: keys,
+              attachments: selectedAttachments,
+              onProgress: (stage) =>
+                  _setResearchStage(aiMessage, stage, generation),
+            )
+          : await _researchService.createPlan(
+              prompt: prompt,
+              path: researchPath,
+              depth: researchDepth,
+              keys: keys,
+              attachments: selectedAttachments,
+              onProgress: (stage) =>
+                  _setResearchStage(aiMessage, stage, generation),
+            );
+      if (!_isCurrentResearch(chat, aiMessage, generation)) return;
+      aiMessage['text'] = result.text;
+      aiMessage['researchStatus'] = null;
+      aiMessage.addAll(result.toMetadata());
+      if (researchDepth != ResearchDepth.low) {
+        aiMessage['researchPlanPending'] = true;
+        aiMessage['researchPlan'] = result.text;
+      }
+      isLoading = false;
+      notifyListeners();
+      await AppStorage.saveSession(chat);
+      scrollToBottom();
+    } catch (error) {
+      if (!_isCurrentResearch(chat, aiMessage, generation)) return;
+      aiMessage
+        ..['isError'] = true
+        ..['text'] = 'تعذر إكمال وضع البحوث: $error'
+        ..['researchStatus'] = null;
+      isLoading = false;
+      notifyListeners();
+      await AppStorage.saveSession(chat);
+    }
+  }
+
+  bool _isCurrentResearch(
+    Map<String, dynamic> chat,
+    Map<String, dynamic> message,
+    int generation,
+  ) =>
+      !_disposed &&
+      generation == _researchGeneration &&
+      identical(activeChat, chat) &&
+      (chat['messages'] as List).contains(message);
+
+  void _setResearchStage(
+    Map<String, dynamic> message,
+    String stage,
+    int generation,
+  ) {
+    final activeMessages = activeChat?['messages'] as List?;
+    if (_disposed ||
+        generation != _researchGeneration ||
+        activeMessages == null ||
+        !activeMessages.contains(message)) {
+      return;
+    }
+    message['researchStatus'] = stage;
+    notifyListeners();
+  }
+
+  void cancelResearch(Map<String, dynamic> chat) {
+    _researchGeneration++;
+    final messages = chat['messages'] as List? ?? const [];
+    final last = messages.isNotEmpty ? messages.last : null;
+    if (last is Map && last['modelId'] == 'research-mode') {
+      last['researchStatus'] = null;
+      final response = last['text'] as String? ?? '';
+      if (response.isEmpty) last['text'] = 'تم إيقاف البحث.';
+      unawaited(AppStorage.saveSession(chat));
+    }
+  }
+
+  void invalidateResearch() {
+    _researchGeneration++;
+  }
+
+  Future<void> updateResearchPlan(Map<String, dynamic> message) async {
+    message['researchPlan'] = message['text'];
+    final chat = activeChat;
+    if (chat != null) await AppStorage.saveSession(chat);
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> executeResearchPlan(
+    Map<String, dynamic> message, {
+    required ValueChanged<String> showMessage,
+  }) async {
+    if (isLoading || activeChat == null) return;
+    final chat = activeChat!;
+    final prompt = message['researchPrompt'] as String? ?? '';
+    final plan =
+        message['researchPlan'] as String? ?? message['text'] as String? ?? '';
+    final path = message['researchPath'] == ResearchPath.academic.name
+        ? ResearchPath.academic
+        : ResearchPath.school;
+    final depth = message['researchDepth'] == ResearchDepth.high.name
+        ? ResearchDepth.high
+        : ResearchDepth.medium;
+    final rawSources = message['researchSources'];
+    final sources = rawSources is List
+        ? rawSources.whereType<Map>().map(ResearchSource.fromJson).toList()
+        : <ResearchSource>[];
+    final generation = ++_researchGeneration;
+    isLoading = true;
+    message
+      ..['researchPlanPending'] = false
+      ..['researchStatus'] = 'جاري بدء التنفيذ...';
+    notifyListeners();
+    try {
+      final result = await _researchService.executePlan(
+        prompt: prompt,
+        plan: plan,
+        path: path,
+        depth: depth,
+        keys: ResearchKeys.fromSettings(settings),
+        sources: sources,
+        evidence: message['researchEvidence'] as String?,
+        onProgress: (stage) => _setResearchStage(message, stage, generation),
+      );
+      if (!_isCurrentResearch(chat, message, generation)) return;
+      message
+        ..['text'] = result.text
+        ..['researchStatus'] = null
+        ..addAll(result.toMetadata());
+      isLoading = false;
+      notifyListeners();
+      await AppStorage.saveSession(chat);
+    } catch (error) {
+      if (!_isCurrentResearch(chat, message, generation)) return;
+      message
+        ..['isError'] = true
+        ..['text'] = 'تعذر تنفيذ خطة البحث: $error'
+        ..['researchStatus'] = null;
+      isLoading = false;
+      notifyListeners();
+      await AppStorage.saveSession(chat);
+      showMessage('تعذر تنفيذ خطة البحث: $error');
+    }
+  }
+
+  Future<void> modifyResponse(
+    Map<String, dynamic> message,
+    String action, {
+    required ValueChanged<String> showMessage,
+  }) async {
+    if (isLoading || activeChat == null) return;
+    final chat = activeChat!;
+    final oldText = message['text'] as String? ?? '';
+    final instruction = switch (action) {
+      'summarize' =>
+        'لخّص الرد التالي في نقاط مركزة ومختصرة مع الحفاظ على أهم الحقائق.',
+      'expand' => 'اشرح الرد التالي بتفصيل أكبر، مع أمثلة وتوضيحات مفيدة.',
+      'simplify' => 'بسّط الرد التالي بلغة سهلة وواضحة تناسب طالبًا مبتدئًا.',
+      _ => null,
+    };
+    if (instruction == null || oldText.trim().isEmpty) return;
+    final sources = message['researchSources'];
+    final sourceContext = sources is List
+        ? sources
+              .whereType<Map>()
+              .map((source) {
+                final title = source['title'] ?? source['fileName'] ?? 'مصدر';
+                final uri = source['uri'];
+                return uri is String ? '- $title: $uri' : '- $title';
+              })
+              .join('\n')
+        : '';
+    final prompt =
+        '$instruction\n\nالرد:\n$oldText'
+        '${sourceContext.isEmpty ? '' : '\n\nمصادر الرد:\n$sourceContext'}';
+
+    if (message['modelId'] == 'research-mode') {
+      final generation = ++_researchGeneration;
+      final path = message['researchPath'] == ResearchPath.academic.name
+          ? ResearchPath.academic
+          : ResearchPath.school;
+      message['researchStatus'] = 'جاري تعديل الرد...';
+      isLoading = true;
+      notifyListeners();
+      try {
+        final result = await _researchService.answer(
+          prompt: prompt,
+          path: path,
+          depth: ResearchDepth.low,
+          keys: ResearchKeys.fromSettings(settings),
+          onProgress: (stage) => _setResearchStage(message, stage, generation),
+        );
+        if (!_isCurrentResearch(chat, message, generation)) return;
+        message
+          ..['text'] = result.text
+          ..['researchStatus'] = null
+          ..addAll(result.toMetadata());
+        isLoading = false;
+        notifyListeners();
+        await AppStorage.saveSession(chat);
+      } catch (error) {
+        if (!_isCurrentResearch(chat, message, generation)) return;
+        message
+          ..['text'] = oldText
+          ..['researchStatus'] = null;
+        isLoading = false;
+        notifyListeners();
+        await AppStorage.saveSession(chat);
+        showMessage('تعذر تعديل الرد: $error');
+      }
+      return;
+    }
+
+    final modelId = message['modelId'] as String?;
+    if (modelId != 'general-mode' &&
+        modelId != 'curriculum-mode' &&
+        modelId != 'gemini-curriculum') {
+      return;
+    }
+    final generation = ++streamGeneration;
+    final messages = chat['messages'] as List;
+    final index = messages.indexOf(message);
+    if (index < 0) return;
+    message['text'] = '';
+    isLoading = true;
+    streamResponseDeltas.clear();
+    streamResponseSnapshot = '';
+    streamResponseIsDelta = true;
+    streamResponseRemoveBranding = true;
+    streamTargetChat = chat;
+    streamTargetMessages = messages;
+    streamTargetMessageIndex = index;
+    streamTargetGeneration = generation;
+    notifyListeners();
+    streamSubscription =
+        AiService.streamResponse(
+          modelId: modelId,
+          geminiGeneralKey: settings['geminiGeneralKey'] ?? '',
+          geminiCurriculumKey1: settings['geminiCurriculumKey1'] ?? '',
+          geminiCurriculumKey2: settings['geminiCurriculumKey2'] ?? '',
+          customInstruction: settings['customInstruction'] ?? '',
+          history: const [],
+          userText: prompt,
+          subjectId: selectedSubject.id,
+        ).listen(
+          queueStreamUpdate,
+          onError: (error) {
+            if (_disposed ||
+                generation != streamGeneration ||
+                !identical(activeChat, chat)) {
+              return;
+            }
+            responseFlushTimer?.cancel();
+            message
+              ..['text'] = oldText
+              ..['isError'] = true;
+            isLoading = false;
+            streamSubscription = null;
+            clearStreamTarget();
+            notifyListeners();
+            unawaited(AppStorage.saveSession(chat));
+            showMessage('تعذر تعديل الرد: ${_friendlyAiError(error)}');
+          },
+          onDone: () {
+            if (_disposed ||
+                generation != streamGeneration ||
+                !identical(activeChat, chat)) {
+              return;
+            }
+            flushStreamResponse(finish: true);
+            streamSubscription = null;
+            unawaited(AppStorage.saveSession(chat));
+          },
+        );
+  }
+
+  Future<void> handleResearchExportAction(
+    String action,
+    Map<String, dynamic> message, {
+    required String title,
+    required ValueChanged<String> showMessage,
+  }) async {
+    if (action == 'export-word') {
+      try {
+        final file = await ResearchExportService.exportWord(
+          title: title,
+          markdown: _researchExportMarkdown(
+            message['text'] as String? ?? '',
+            message['researchSources'],
+          ),
+        );
+        message['researchExport'] = {
+          'path': file.path,
+          'name': file.uri.pathSegments.last,
+          'format': 'doc',
+        };
+        final chat = activeChat;
+        if (chat != null) await AppStorage.saveSession(chat);
+        if (!_disposed) notifyListeners();
+      } catch (error) {
+        showMessage('تعذر إنشاء ملف Word: $error');
+      }
+    } else if (action == 'share-file') {
+      final export = message['researchExport'];
+      final filePath = export is Map ? export['path'] as String? : null;
+      if (filePath == null || !await File(filePath).exists()) {
+        showMessage('ملف التصدير غير موجود؛ أعد إنشاءه.');
+        return;
+      }
+      try {
+        await Share.shareXFiles([XFile(filePath)]);
+      } catch (error) {
+        showMessage('تعذرت مشاركة الملف: $error');
+      }
+    } else if (action == 'export-pdf') {
+      try {
+        final markdown = _researchExportMarkdown(
+          message['text'] as String? ?? '',
+          message['researchSources'],
+        );
+        final isPresentation =
+            message['researchPath'] == ResearchPath.school.name &&
+            ResearchExportService.containsSlides(markdown);
+        final file = await ResearchExportService.exportPdf(
+          title: title,
+          markdown: markdown,
+          landscapeSlides: isPresentation,
+        );
+        message['researchExport'] = {
+          'path': file.path,
+          'name': file.uri.pathSegments.last,
+          'format': 'pdf',
+        };
+        final chat = activeChat;
+        if (chat != null) await AppStorage.saveSession(chat);
+        if (!_disposed) notifyListeners();
+      } catch (error) {
+        showMessage('تعذر إنشاء ملف PDF: $error');
+      }
+    }
+  }
+
+  String _researchExportMarkdown(String text, Object? rawSources) {
+    final cleanText = text.trim();
+    if (rawSources is! List) return cleanText;
+    final lines = <String>[];
+    for (final source in rawSources.whereType<Map>()) {
+      final title = (source['title'] ?? source['fileName'] ?? 'مصدر')
+          .toString();
+      final uri = source['uri'];
+      lines.add(uri is String ? '- [$title]($uri)' : '- $title');
+    }
+    return lines.isEmpty
+        ? cleanText
+        : '$cleanText\n\n## المصادر\n${lines.join('\n')}';
+  }
+
+  Future<List<ChatAttachment>> attachmentsFromMessage(
+    Map<String, dynamic> message,
+  ) async {
+    final attachments = <ChatAttachment>[];
+    final images = message['images'];
+    if (images is List) {
+      for (final image in images) {
+        if (image is Map && attachments.length < 20) {
+          final bytes = image['imagePath'] is String
+              ? await File(image['imagePath'] as String).readAsBytes()
+              : image['imageBase64'] is String
+              ? base64Decode(image['imageBase64'] as String)
+              : null;
+          if (bytes != null) {
+            attachments.add(
+              ChatAttachment(
+                bytes: bytes,
+                mimeType: image['imageMimeType'] as String? ?? 'image/jpeg',
+                sourcePath: image['imagePath'] as String?,
+                fileName: image['fileName'] as String?,
+                pdfName: image['pdfName'] as String?,
+              ),
+            );
+          }
+        }
+      }
+    }
+    if (attachments.isEmpty &&
+        (message['imagePath'] is String || message['imageBase64'] is String)) {
+      attachments.add(
+        ChatAttachment(
+          bytes: message['imagePath'] is String
+              ? await File(message['imagePath'] as String).readAsBytes()
+              : base64Decode(message['imageBase64'] as String),
+          mimeType: message['imageMimeType'] as String? ?? 'image/jpeg',
+          sourcePath: message['imagePath'] as String?,
+        ),
+      );
+    }
+    final pdfs = message['pdfs'];
+    if (pdfs is List) {
+      for (final pdf in pdfs) {
+        if (pdf is Map) {
+          attachments.add(
+            ChatAttachment(
+              bytes: Uint8List(0),
+              mimeType: 'application/pdf',
+              fileName: pdf['name'] as String? ?? 'ملف PDF',
+              textContent: pdf['text'] as String? ?? '',
+            ),
+          );
+        }
+      }
+    }
+    return attachments;
+  }
+
+  Future<void> cleanupImages(
+    Iterable<dynamic> messages, {
+    required ValueChanged<String> onError,
+  }) => _cleanupImages(messages, onError);
+
+  Future<void> _cleanupImages(
+    Iterable<dynamic> messages,
+    ValueChanged<String> onError,
+  ) async {
+    try {
+      await ChatImageStorage.deleteFromMessages(messages);
+    } catch (error) {
+      debugPrint('تعذر حذف بعض ملفات الصور المحفوظة: $error');
+      onError('تعذر حذف بعض ملفات الصور من الجهاز.');
+    }
+  }
+
+  Skill? _mentionedSkill(String text, String modelId) {
+    if (modelId == 'debate-mode') return null;
+    final mentions = RegExp(
+      r'(?<![A-Za-z0-9_])@([A-Za-z][A-Za-z0-9_]{0,11})(?![A-Za-z0-9_])',
+      caseSensitive: false,
+    ).allMatches(text);
+    for (final mention in mentions) {
+      final code = mention.group(1)!.toLowerCase();
+      for (final skill in allSkills) {
+        if (skill.code.toLowerCase() != code) continue;
+        if (modelId == 'general-mode' ||
+            skill.subjectId == selectedSubject.id) {
+          return skill;
+        }
+      }
+    }
+    return null;
+  }
+
+  String _textWithoutSkillMention(String text, Skill? skill) {
+    if (skill == null) return text;
+    return text
+        .replaceAll(
+          RegExp(
+            r'(?<![A-Za-z0-9_])@' +
+                RegExp.escape(skill.code) +
+                r'(?![A-Za-z0-9_])',
+            caseSensitive: false,
+          ),
+          ' ',
+        )
+        .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
+        .trim();
+  }
+
+  String textForModel(String text, List<ChatAttachment> attachments) {
+    final question = text.trim();
+    final boundedQuestion =
+        question.length <= ChatHistory.maxCurrentQuestionCharacters
+        ? question
+        : '${question.substring(0, ChatHistory.maxCurrentQuestionCharacters - 1).trimRight()}…';
+    final sections = <String>[boundedQuestion];
+    var remaining =
+        ChatHistory.maxCurrentPromptCharacters - boundedQuestion.length;
+    for (final attachment in attachments) {
+      final extractedText = attachment.textContent?.trim() ?? '';
+      if (extractedText.isEmpty) continue;
+      if (remaining <= 0) break;
+      final header = 'نص الملف المرفق (${attachment.fileName ?? 'PDF'}):\n';
+      final separatorLength = sections.length == 1 ? 0 : 2;
+      final available = remaining - separatorLength - header.length;
+      if (available <= 0) break;
+      final boundedText = extractedText.length <= available
+          ? extractedText
+          : '${extractedText.substring(0, available - 1).trimRight()}…';
+      sections.add('$header$boundedText');
+      remaining -= separatorLength + header.length + boundedText.length;
+    }
+    return sections.where((section) => section.isNotEmpty).join('\n\n');
+  }
+
+  String _friendlyAiError(Object error) {
+    if (error is TimeoutException) return 'انتهت مهلة الاتصال. حاول مرة أخرى.';
+    if (error is StateError && error.message.toString().contains('مفتاح API')) {
+      return error.message.toString();
+    }
+    final message = error.toString().toLowerCase();
+    if (message.contains('socket') ||
+        message.contains('network') ||
+        message.contains('connection') ||
+        message.contains('unreachable')) {
+      return 'تعذر الاتصال بالإنترنت. تحقق من اتصالك ثم حاول مرة أخرى.';
+    }
+    if (message.contains('api key') ||
+        message.contains('apikey') ||
+        message.contains('unauthenticated') ||
+        message.contains('permission_denied') ||
+        message.contains('401') ||
+        message.contains('403')) {
+      return 'مفتاح Gemini غير صالح أو لا يملك صلاحية الاستخدام. راجعه من الإعدادات.';
+    }
+    return 'تعذر الحصول على إجابة الآن. تحقق من اتصال الإنترنت ومفتاح Gemini ثم حاول مرة أخرى.';
+  }
+
+  void sortSessions() {
+    final records = _sessions.map((session) => session.toMap()).toList();
+    AppStorage.sortSessions(records);
+    _sessions
+      ..clear()
+      ..addAll(records.map(ChatSession.new));
+  }
+
+  Future<void> selectSession(
+    Map<String, dynamic> session, {
+    required Future<void> Function(Map<String, dynamic>) beforeSwitch,
+    required VoidCallback onSelected,
+  }) async {
+    if (_disposed) return;
+    if (activeChat?['id'] == session['id']) return;
+    final generation = ++_sessionSelectionGeneration;
+    final previous = activeChat;
+    if (previous != null) await beforeSwitch(previous);
+    if (_disposed || generation != _sessionSelectionGeneration) return;
+    if (session['messagesLoaded'] != true) {
+      final messages = await AppStorage.loadSessionMessages(
+        session['id'].toString(),
+      );
+      if (_disposed || generation != _sessionSelectionGeneration) return;
+      session['messages'] = messages;
+      session['messagesLoaded'] = true;
+    }
+    activeSession = ChatSession(session);
+    notifyListeners();
+    onSelected();
+  }
+
+  void startNewChat({
+    required Future<void> Function(Map<String, dynamic>) beforeSwitch,
+  }) {
+    _sessionSelectionGeneration++;
+    final previous = activeChat;
+    if (previous != null) unawaited(beforeSwitch(previous));
+    activeSession = ChatSession(_newEmptyChat());
+    notifyListeners();
+  }
+
+  void invalidateSessionSelection() {
+    _sessionSelectionGeneration++;
+  }
+
+  void queueStreamUpdate(String partial) {
+    if (streamResponseIsDelta) {
+      streamResponseDeltas.write(partial);
+    } else {
+      streamResponseSnapshot = partial;
+    }
+    if (!streamResponseRemoveBranding) {
+      flushStreamResponse();
+      return;
+    }
+    if (responseFlushTimer?.isActive == true) return;
+    responseFlushTimer = Timer(
+      const Duration(milliseconds: 70),
+      flushStreamResponse,
+    );
+  }
+
+  void flushStreamResponse({bool finish = false}) {
+    responseFlushTimer?.cancel();
+    responseFlushTimer = null;
+    final chat = streamTargetChat;
+    final messages = streamTargetMessages;
+    final index = streamTargetMessageIndex;
+    if (_disposed ||
+        chat == null ||
+        messages == null ||
+        index == null ||
+        streamTargetGeneration != streamGeneration ||
+        !identical(activeChat, chat) ||
+        index >= messages.length) {
+      if (finish) clearStreamTarget();
+      return;
+    }
+
+    final response = streamResponseIsDelta
+        ? streamResponseDeltas.toString()
+        : streamResponseSnapshot;
+    final displayedResponse = streamResponseRemoveBranding
+        ? AssistantText.removeGeminiBranding(response)
+        : response;
+    final followOutput = isNearBottom?.call() ?? false;
+    messages[index]['text'] = displayedResponse;
+    if (finish) isLoading = false;
+    notifyListeners();
+    if (followOutput) onFollowOutput?.call();
+    if (finish) clearStreamTarget();
+  }
+
+  void clearStreamTarget() {
+    streamTargetChat = null;
+    streamTargetMessages = null;
+    streamTargetMessageIndex = null;
+    streamTargetGeneration = null;
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    responseFlushTimer?.cancel();
+    responseFlushTimer = null;
+    streamGeneration++;
+    final chat = streamTargetChat;
+    final messages = streamTargetMessages;
+    final index = streamTargetMessageIndex;
+    if (chat != null &&
+        messages != null &&
+        index != null &&
+        index < messages.length) {
+      final response = streamResponseIsDelta
+          ? streamResponseDeltas.toString()
+          : streamResponseSnapshot;
+      messages[index]['text'] = streamResponseRemoveBranding
+          ? AssistantText.removeGeminiBranding(response)
+          : response;
+      unawaited(AppStorage.saveSession(chat));
+    }
+    unawaited(streamSubscription?.cancel());
+    streamSubscription = null;
+    clearStreamTarget();
+    _researchService.close();
+    super.dispose();
+  }
+
+  Map<String, dynamic> _newEmptyChat() => {
+    'id': DateTime.now().millisecondsSinceEpoch.toString(),
+    'title': 'محادثة جديدة',
+    'pinned': false,
+    'messages': <Map<String, dynamic>>[],
+    'messagesLoaded': true,
+  };
+}
