@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -66,16 +68,18 @@ class _ArabicTutorAppState extends State<ArabicTutorApp> {
   Widget build(BuildContext context) {
     final brightness = isDark ? Brightness.dark : Brightness.light;
     final bgColor = isDark ? const Color(0xFF131314) : const Color(0xFFFFFFFF);
-    final surfaceColor = isDark ? const Color(0xFF1E1F20) : const Color(0xFFF0F4F9);
+    final surfaceColor = isDark
+        ? const Color(0xFF1E1F20)
+        : const Color(0xFFF0F4F9);
     final colorScheme = ColorScheme.fromSeed(
       seedColor: const Color(0xFF38BDF8),
       brightness: brightness,
       surface: surfaceColor,
     );
-    final baseTextTheme =
-        ThemeData(brightness: brightness, colorScheme: colorScheme).textTheme.apply(
-              fontFamily: 'Cairo',
-            );
+    final baseTextTheme = ThemeData(
+      brightness: brightness,
+      colorScheme: colorScheme,
+    ).textTheme.apply(fontFamily: 'Cairo');
     final textTheme = baseTextTheme;
     return MaterialApp(
       debugShowCheckedModeBanner: false,
@@ -89,9 +93,10 @@ class _ArabicTutorAppState extends State<ArabicTutorApp> {
         fontFamily: 'Cairo',
         colorScheme: colorScheme,
         textTheme: textTheme,
-        primaryTextTheme: ThemeData(brightness: brightness, colorScheme: colorScheme)
-            .primaryTextTheme
-            .apply(fontFamily: 'Cairo'),
+        primaryTextTheme: ThemeData(
+          brightness: brightness,
+          colorScheme: colorScheme,
+        ).primaryTextTheme.apply(fontFamily: 'Cairo'),
         scaffoldBackgroundColor: bgColor,
         appBarTheme: AppBarTheme(
           backgroundColor: bgColor,
@@ -99,9 +104,7 @@ class _ArabicTutorAppState extends State<ArabicTutorApp> {
           surfaceTintColor: Colors.transparent,
           elevation: 0,
         ),
-        drawerTheme: DrawerThemeData(
-          backgroundColor: surfaceColor,
-        ),
+        drawerTheme: DrawerThemeData(backgroundColor: surfaceColor),
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
           fillColor: surfaceColor,
@@ -109,18 +112,24 @@ class _ArabicTutorAppState extends State<ArabicTutorApp> {
           hintStyle: TextStyle(color: colorScheme.onSurfaceVariant),
           border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(14),
-            borderSide: BorderSide(color: colorScheme.outlineVariant.withValues(alpha: 0.45)),
+            borderSide: BorderSide(
+              color: colorScheme.outlineVariant.withValues(alpha: 0.45),
+            ),
           ),
           enabledBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(14),
-            borderSide: BorderSide(color: colorScheme.outlineVariant.withValues(alpha: 0.45)),
+            borderSide: BorderSide(
+              color: colorScheme.outlineVariant.withValues(alpha: 0.45),
+            ),
           ),
           focusedBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(14),
             borderSide: BorderSide(color: colorScheme.primary, width: 1.8),
           ),
         ),
-        dividerColor: colorScheme.outlineVariant.withValues(alpha: isDark ? 0.25 : 0.45),
+        dividerColor: colorScheme.outlineVariant.withValues(
+          alpha: isDark ? 0.25 : 0.45,
+        ),
       ),
       home: ChatScreen(onThemeChanged: updateTheme),
     );
@@ -137,8 +146,8 @@ class ChatScreen extends StatefulWidget {
 class _ChatScreenState extends State<ChatScreen> {
   String selectedModel = 'curriculum-mode';
   CurriculumSubject _selectedSubject = CurriculumSubject.arabic;
-  Skill? _activeSkill;
   List<Skill> _pinnedSkills = [];
+  List<Skill> _allSkills = [];
   final GlobalKey _modePillKey = GlobalKey();
   final TextEditingController _controller = TextEditingController();
   final ScrollController _scrollController = ScrollController();
@@ -178,7 +187,9 @@ class _ChatScreenState extends State<ChatScreen> {
         });
       }
     });
-    _sharingSubscription = ReceiveSharingIntent.instance.getMediaStream().listen(
+    _sharingSubscription = ReceiveSharingIntent.instance
+        .getMediaStream()
+        .listen(
       (media) {
         if (!_initialShareHandled) {
           _queuedShareEvents.add(media);
@@ -186,7 +197,8 @@ class _ChatScreenState extends State<ChatScreen> {
           unawaited(_handleSharedMedia(media));
         }
       },
-      onError: (Object error) => debugPrint('تعذر استقبال المشاركة: $error'),
+          onError: (Object error) =>
+              debugPrint('تعذر استقبال المشاركة: $error'),
     );
     unawaited(_loadInitialSharedMedia());
   }
@@ -194,15 +206,18 @@ class _ChatScreenState extends State<ChatScreen> {
   Future<void> _initData() async {
     await AppStorage.loadCachedCurriculum();
     await OfflineAiService.discoverModelOnStartup();
-    unawaited(AppStorage.syncCurriculumIfDue().then((result) {
+    unawaited(
+      AppStorage.syncCurriculumIfDue().then((result) {
       if (result != null && !result.succeeded) {
         debugPrint('تعذر تحديث المنهج تلقائيًا: ${result.error}');
       }
-    }));
+      }),
+    );
     final s = await AppStorage.loadSessions();
     final cfg = await AppStorage.loadSettings();
     final draft = await AppStorage.loadDraft();
     final pinned = await AppStorage.loadPinnedSkills();
+    final skills = await AppStorage.loadSkills();
     if (!mounted) return;
     _controller.value = TextEditingValue(
       text: draft,
@@ -212,6 +227,7 @@ class _ChatScreenState extends State<ChatScreen> {
       _sessions = s;
       _settings = cfg;
       _pinnedSkills = pinned;
+      _allSkills = skills;
       _activeChat = _newEmptyChat();
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -219,10 +235,14 @@ class _ChatScreenState extends State<ChatScreen> {
     });
   }
 
-  Future<void> _refreshPinnedSkills() async {
+  Future<void> _refreshSkills() async {
     final pinned = await AppStorage.loadPinnedSkills();
+    final skills = await AppStorage.loadSkills();
     if (!mounted) return;
-    setState(() => _pinnedSkills = pinned);
+    setState(() {
+      _pinnedSkills = pinned;
+      _allSkills = skills;
+    });
   }
 
   @override
@@ -239,7 +259,10 @@ class _ChatScreenState extends State<ChatScreen> {
 
   void _scheduleDraftSave() {
     _draftTimer?.cancel();
-    _draftTimer = Timer(const Duration(milliseconds: 300), () => _saveDraft(_controller.text));
+    _draftTimer = Timer(
+      const Duration(milliseconds: 300),
+      () => _saveDraft(_controller.text),
+    );
   }
 
   void _saveDraft(String draft) {
@@ -264,18 +287,23 @@ class _ChatScreenState extends State<ChatScreen> {
       final queuedEvents = List<List<SharedMediaFile>>.from(_queuedShareEvents);
       _queuedShareEvents.clear();
       for (final event in queuedEvents) {
-        final unique = event.where((item) => !initialKeys.remove(_shareKey(item))).toList();
+        final unique = event
+            .where((item) => !initialKeys.remove(_shareKey(item)))
+            .toList();
         if (unique.isNotEmpty) await _handleSharedMedia(unique);
       }
     }
   }
 
-  String _shareKey(SharedMediaFile item) => '${item.type.value}:${item.mimeType}:${item.path}';
+  String _shareKey(SharedMediaFile item) =>
+      '${item.type.value}:${item.mimeType}:${item.path}';
 
   Future<void> _handleSharedMedia(List<SharedMediaFile> media) async {
     final sharedTexts = <String>[];
     for (final item in media) {
-      final isImage = item.type == SharedMediaType.image || (item.mimeType?.startsWith('image/') ?? false);
+      final isImage =
+          item.type == SharedMediaType.image ||
+          (item.mimeType?.startsWith('image/') ?? false);
       if (isImage) {
         final input = _chatInputKey.currentState;
         if (input == null) {
@@ -301,7 +329,9 @@ class _ChatScreenState extends State<ChatScreen> {
     if (sharedTexts.isNotEmpty) {
       final sharedText = sharedTexts.join('\n');
       final currentText = _controller.text.trim();
-      final text = currentText.isEmpty ? sharedText : '$currentText\n$sharedText';
+      final text = currentText.isEmpty
+          ? sharedText
+          : '$currentText\n$sharedText';
       _controller.value = TextEditingValue(
         text: text,
         selection: TextSelection.collapsed(offset: text.length),
@@ -344,7 +374,9 @@ class _ChatScreenState extends State<ChatScreen> {
     if (previousChat != null) await _unloadSession(previousChat);
     if (!mounted || generation != _sessionSelectionGeneration) return;
     if (session['messagesLoaded'] != true) {
-      final messages = await AppStorage.loadSessionMessages(session['id'].toString());
+      final messages = await AppStorage.loadSessionMessages(
+        session['id'].toString(),
+      );
       if (!mounted || generation != _sessionSelectionGeneration) return;
       session['messages'] = messages;
       session['messagesLoaded'] = true;
@@ -366,7 +398,8 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _unloadSession(Map<String, dynamic> session) async {
-    if (session['messagesLoaded'] != true || !_sessions.contains(session)) return;
+    if (session['messagesLoaded'] != true || !_sessions.contains(session))
+      return;
     if (_isLoading && identical(session, _activeChat)) {
       _streamGeneration++;
       await _streamSub?.cancel();
@@ -389,7 +422,9 @@ class _ChatScreenState extends State<ChatScreen> {
         final msgs = _activeChat!['messages'] as List?;
         if (msgs != null && msgs.isNotEmpty) {
           final last = msgs.last;
-          if (last['role'] == 'ai' && (last['text'] == null || (last['text'] as String).trim().isEmpty)) {
+          if (last['role'] == 'ai' &&
+              (last['text'] == null ||
+                  (last['text'] as String).trim().isEmpty)) {
             msgs.removeLast();
           }
         }
@@ -401,15 +436,20 @@ class _ChatScreenState extends State<ChatScreen> {
   void _scrollToBottom() {
     Future.delayed(const Duration(milliseconds: 80), () {
       if (_scrollController.hasClients) {
-        _scrollController.animateTo(_scrollController.position.maxScrollExtent,
-            duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
+        _scrollController.animateTo(
+          _scrollController.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeOut,
+        );
       }
     });
   }
 
   bool _isNearBottom() {
     if (!_scrollController.hasClients) return true;
-    return _scrollController.position.maxScrollExtent - _scrollController.position.pixels < 100;
+    return _scrollController.position.maxScrollExtent -
+            _scrollController.position.pixels <
+        100;
   }
 
   String _friendlyAiError(Object error) {
@@ -432,25 +472,30 @@ class _ChatScreenState extends State<ChatScreen> {
     return 'تعذر الحصول على إجابة الآن. تحقق من اتصال الإنترنت ومفتاح Gemini ثم حاول مرة أخرى.';
   }
 
-  Future<List<ChatAttachment>> _attachmentsFromMessage(Map<String, dynamic> message) async {
+  Future<List<ChatAttachment>> _attachmentsFromMessage(
+    Map<String, dynamic> message,
+  ) async {
     final attachments = <ChatAttachment>[];
     final images = message['images'];
     if (images is List) {
       for (final image in images) {
-        if (image is Map) {
+        if (image is Map && attachments.length < 20) {
           final bytes = image['imagePath'] is String
               ? await File(image['imagePath'] as String).readAsBytes()
               : image['imageBase64'] is String
                   ? base64Decode(image['imageBase64'] as String)
                   : null;
           if (bytes != null) {
-            attachments.add(ChatAttachment(
+            attachments.add(
+              ChatAttachment(
               bytes: bytes,
               mimeType: image['imageMimeType'] as String? ?? 'image/jpeg',
               sourcePath: image['imagePath'] as String?,
-            ));
+                fileName: image['fileName'] as String?,
+                pdfName: image['pdfName'] as String?,
+              ),
+            );
           }
-          if (attachments.length == 4) break;
         }
       }
     }
@@ -465,6 +510,21 @@ class _ChatScreenState extends State<ChatScreen> {
           sourcePath: message['imagePath'] as String?,
         ),
       );
+    }
+    final pdfs = message['pdfs'];
+    if (pdfs is List) {
+      for (final pdf in pdfs) {
+        if (pdf is Map) {
+          attachments.add(
+            ChatAttachment(
+              bytes: Uint8List(0),
+              mimeType: 'application/pdf',
+              fileName: pdf['name'] as String? ?? 'ملف PDF',
+              textContent: pdf['text'] as String? ?? '',
+            ),
+          );
+        }
+      }
     }
     return attachments;
   }
@@ -482,7 +542,10 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  Future<void> _regenerateMessage(Map<String, dynamic> userMessage, int editIndex) async {
+  Future<void> _regenerateMessage(
+    Map<String, dynamic> userMessage,
+    int editIndex,
+  ) async {
     try {
       final attachments = await _attachmentsFromMessage(userMessage);
       await _sendMessage(
@@ -493,7 +556,9 @@ class _ChatScreenState extends State<ChatScreen> {
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('تعذر فتح الصور المحفوظة لإعادة الإجابة.')),
+          const SnackBar(
+            content: Text('تعذر فتح المرفقات المحفوظة لإعادة الإجابة.'),
+          ),
         );
       }
     }
@@ -506,44 +571,104 @@ class _ChatScreenState extends State<ChatScreen> {
   }) async {
     final text = (customText ?? _controller.text).trim();
     final modelId = selectedModel;
-    final selectedAttachments = attachments.take(4).toList(growable: false);
+    final hasPdfAttachment = attachments.any(
+      (attachment) => attachment.isPdfText || attachment.isPdfPage,
+    );
+    if (hasPdfAttachment &&
+        modelId != 'general-mode' &&
+        modelId != 'curriculum-mode') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            modelId == 'offline-model'
+                ? 'لا يمكن إرفاق ملفات PDF في وضع الأوفلاين.'
+                : 'إرفاق PDF متاح في نماذج الأونلاين فقط.',
+          ),
+        ),
+      );
+      return;
+    }
+    final selectedAttachments = attachments
+        .take(modelId == 'offline-model' ? 4 : 20)
+        .toList(growable: false);
+    final skillForThisMessage = _mentionedSkill(text, modelId);
+    final requestText = _textWithoutSkillMention(text, skillForThisMessage);
+    final modelText = _textForModel(requestText, selectedAttachments);
+    final imageAttachments = selectedAttachments
+        .where((attachment) => attachment.isImage)
+        .toList(growable: false);
     if ((text.isEmpty && selectedAttachments.isEmpty) ||
         _isLoading ||
         _isPreparingMessage ||
         _activeChat == null) {
       return;
     }
+    if (modelText.trim().isEmpty && imageAttachments.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('اكتب سؤالك بعد اختصار المهارة أو أرفق صورة.'),
+        ),
+      );
+      return;
+    }
     final chat = _activeChat!;
     final selectionGeneration = _sessionSelectionGeneration;
     final msgs = chat['messages'] as List;
-    final oldMessages = editIndex == null ? const <dynamic>[] : msgs.sublist(editIndex).toList();
+    final oldMessages = editIndex == null
+        ? const <dynamic>[]
+        : msgs.sublist(editIndex).toList();
     final savedImagePaths = <String>[];
     final persistedImages = <Map<String, String>>[];
+    final persistedPdfs = <Map<String, String>>[
+      for (final attachment in selectedAttachments)
+        if (attachment.isPdfText)
+          {
+            'name': attachment.fileName ?? 'ملف PDF',
+            'text': attachment.textContent ?? '',
+          },
+    ];
     _isPreparingMessage = true;
     try {
-      for (final attachment in selectedAttachments) {
+      for (final attachment in imageAttachments) {
         final imagePath = await ChatImageStorage.save(attachment.bytes);
         savedImagePaths.add(imagePath);
-        persistedImages.add({'imagePath': imagePath, 'imageMimeType': attachment.mimeType});
+        persistedImages.add({
+          'imagePath': imagePath,
+          'imageMimeType': attachment.mimeType,
+          if (attachment.fileName != null) 'fileName': attachment.fileName!,
+          if (attachment.pdfName != null) 'pdfName': attachment.pdfName!,
+        });
       }
     } catch (_) {
       _isPreparingMessage = false;
       await _cleanupImages([
         for (final imagePath in savedImagePaths)
-          {'images': [{'imagePath': imagePath}]},
+          {
+            'images': [
+              {'imagePath': imagePath},
+            ],
+          },
       ]);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('تعذر حفظ الصور المرفقة. حاول اختيارها مرة أخرى.')),
+          const SnackBar(
+            content: Text('تعذر حفظ الصور المرفقة. حاول اختيارها مرة أخرى.'),
+          ),
         );
       }
       return;
     }
-    if (!mounted || !identical(_activeChat, chat) || selectionGeneration != _sessionSelectionGeneration) {
+    if (!mounted ||
+        !identical(_activeChat, chat) ||
+        selectionGeneration != _sessionSelectionGeneration) {
       _isPreparingMessage = false;
       await _cleanupImages([
         for (final imagePath in savedImagePaths)
-          {'images': [{'imagePath': imagePath}]},
+          {
+            'images': [
+              {'imagePath': imagePath},
+            ],
+          },
       ]);
       return;
     }
@@ -554,18 +679,23 @@ class _ChatScreenState extends State<ChatScreen> {
       if (editIndex != null) msgs.removeRange(editIndex, msgs.length);
       if (msgs.isEmpty) {
         chat['title'] = text.isEmpty
-            ? 'سؤال بصورة'
+            ? selectedAttachments.any((attachment) => attachment.isPdfText)
+                  ? 'سؤال بملف PDF'
+                  : 'سؤال بصورة'
             : text.length > 26
                 ? '${text.substring(0, 26)}...'
                 : text;
-        if (!_sessions.any((s) => s['id'] == chat['id'])) _sessions.insert(0, chat);
+        if (!_sessions.any((s) => s['id'] == chat['id']))
+          _sessions.insert(0, chat);
       }
       msgs.add({
         'role': 'user',
         'text': text,
+        'modelText': modelText,
         if (persistedImages.isNotEmpty) 'images': persistedImages,
+        if (persistedPdfs.isNotEmpty) 'pdfs': persistedPdfs,
       });
-      msgs.add({'role': 'ai', 'text': ''});
+      msgs.add({'role': 'ai', 'text': '', 'modelId': modelId});
       _isLoading = true;
       _controller.clear();
       if (modelId != 'debate-mode') {
@@ -581,17 +711,27 @@ class _ChatScreenState extends State<ChatScreen> {
 
     final aiIdx = msgs.length - 1;
     final generation = ++_streamGeneration;
-    _streamSub = AiService.streamResponse(
+    final history = msgs
+        .sublist(0, aiIdx)
+        .map((dynamic message) {
+          if (message is Map && message['modelText'] is String) {
+            return {...message, 'text': message['modelText']};
+          }
+          return message;
+        })
+        .toList(growable: false);
+    _streamSub =
+        AiService.streamResponse(
       modelId: modelId,
       geminiGeneralKey: _settings['geminiGeneralKey'] ?? '',
       geminiCurriculumKey1: _settings['geminiCurriculumKey1'] ?? '',
       geminiCurriculumKey2: _settings['geminiCurriculumKey2'] ?? '',
       customInstruction: _settings['customInstruction'] ?? '',
-      history: msgs.sublist(0, aiIdx),
-      userText: text,
+          history: history,
+          userText: modelText,
       subjectId: _selectedSubject.id,
-      activeSkill: _activeSkill,
-      attachments: selectedAttachments,
+          activeSkill: skillForThisMessage,
+          attachments: imageAttachments,
     ).listen(
       (partial) {
         if (!mounted ||
@@ -643,6 +783,53 @@ class _ChatScreenState extends State<ChatScreen> {
         AppStorage.saveSessions(_sessions);
       },
     );
+  }
+
+  Skill? _mentionedSkill(String text, String modelId) {
+    if (modelId == 'debate-mode') return null;
+    final mentions = RegExp(
+      r'(?<![A-Za-z0-9_])@([A-Za-z][A-Za-z0-9_]{0,11})(?![A-Za-z0-9_])',
+      caseSensitive: false,
+    ).allMatches(text);
+    for (final mention in mentions) {
+      final code = mention.group(1)!.toLowerCase();
+      for (final skill in _allSkills) {
+        if (skill.code.toLowerCase() != code) continue;
+        if (modelId == 'general-mode' ||
+            skill.subjectId == _selectedSubject.id) {
+          return skill;
+        }
+      }
+    }
+    return null;
+  }
+
+  String _textWithoutSkillMention(String text, Skill? skill) {
+    if (skill == null) return text;
+    return text
+        .replaceAll(
+          RegExp(
+            r'(?<![A-Za-z0-9_])@' +
+                RegExp.escape(skill.code) +
+                r'(?![A-Za-z0-9_])',
+            caseSensitive: false,
+          ),
+          ' ',
+        )
+        .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
+        .trim();
+  }
+
+  String _textForModel(String text, List<ChatAttachment> attachments) {
+    final sections = <String>[text.trim()];
+    for (final attachment in attachments) {
+      final extractedText = attachment.textContent?.trim() ?? '';
+      if (extractedText.isEmpty) continue;
+      sections.add(
+        'نص الملف المرفق (${attachment.fileName ?? 'PDF'}):\n$extractedText',
+      );
+    }
+    return sections.where((section) => section.isNotEmpty).join('\n\n');
   }
 
   Future<void> _deleteSession(Map<String, dynamic> session) async {
@@ -697,7 +884,10 @@ class _ChatScreenState extends State<ChatScreen> {
           title: Text(title),
           content: TextField(controller: ctrl, maxLines: 2, autofocus: true),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('إلغاء'),
+            ),
             FilledButton(
               onPressed: () {
                 Navigator.pop(ctx);
@@ -717,16 +907,17 @@ class _ChatScreenState extends State<ChatScreen> {
     final previousChat = _activeChat;
     if (previousChat != null) unawaited(_unloadSession(previousChat));
     setState(() {
-      _activeSkill = skill;
       selectedModel = 'general-mode';
       _activeChat = _newEmptyChat();
     });
+    final mention = '@${skill.code} ';
+    _controller.value = TextEditingValue(
+      text: mention,
+      selection: TextSelection.collapsed(offset: mention.length),
+    );
   }
 
   String _currentModePillTitle() {
-    if (_activeSkill != null) {
-      return '✨ ${_activeSkill!.name}';
-    }
     return switch (selectedModel) {
       'curriculum-mode' => _selectedSubject.pillTitle,
       'general-mode' => '🌐 العام',
@@ -744,7 +935,10 @@ class _ChatScreenState extends State<ChatScreen> {
     final position = RelativeRect.fromRect(
       Rect.fromPoints(
         box.localToGlobal(Offset(0, box.size.height + 6), ancestor: overlay),
-        box.localToGlobal(box.size.bottomRight(const Offset(0, 6)), ancestor: overlay),
+        box.localToGlobal(
+          box.size.bottomRight(const Offset(0, 6)),
+          ancestor: overlay,
+        ),
       ),
       Offset.zero & overlay.size,
     );
@@ -786,9 +980,13 @@ class _ChatScreenState extends State<ChatScreen> {
             child: Row(
               children: [
                 Text('🌐 العام', style: textStyle),
-                if (_activeSkill == null && selectedModel == 'general-mode') ...[
+                if (selectedModel == 'general-mode') ...[
                   const Spacer(),
-                  Icon(Icons.check_rounded, size: 18, color: colorScheme.primary),
+                  Icon(
+                    Icons.check_rounded,
+                    size: 18,
+                    color: colorScheme.primary,
+                  ),
                 ],
               ],
             ),
@@ -801,9 +999,13 @@ class _ChatScreenState extends State<ChatScreen> {
             child: Row(
               children: [
                 Text('📖 القاموس السريع', style: textStyle),
-                if (_activeSkill == null && selectedModel == 'debate-mode') ...[
+                if (selectedModel == 'debate-mode') ...[
                   const Spacer(),
-                  Icon(Icons.check_rounded, size: 18, color: colorScheme.primary),
+                  Icon(
+                    Icons.check_rounded,
+                    size: 18,
+                    color: colorScheme.primary,
+                  ),
                 ],
               ],
             ),
@@ -816,9 +1018,13 @@ class _ChatScreenState extends State<ChatScreen> {
             child: Row(
               children: [
                 Text('🧠 ذاكرلي بدون نت', style: textStyle),
-                if (_activeSkill == null && selectedModel == 'offline-model') ...[
+                if (selectedModel == 'offline-model') ...[
                   const Spacer(),
-                  Icon(Icons.check_rounded, size: 18, color: colorScheme.primary),
+                  Icon(
+                    Icons.check_rounded,
+                    size: 18,
+                    color: colorScheme.primary,
+                  ),
                 ],
               ],
             ),
@@ -833,7 +1039,10 @@ class _ChatScreenState extends State<ChatScreen> {
                 textDirection: TextDirection.rtl,
                 child: Row(
                   children: [
-                    Icon(skill.iconData, size: 17, color: colorScheme.primary),
+                    Text(
+                      skill.subject.emoji,
+                      style: const TextStyle(fontSize: 16),
+                    ),
                     const SizedBox(width: 8),
                     Flexible(
                       child: Text(
@@ -843,10 +1052,6 @@ class _ChatScreenState extends State<ChatScreen> {
                         style: textStyle,
                       ),
                     ),
-                    if (_activeSkill?.id == skill.id) ...[
-                      const Spacer(),
-                      Icon(Icons.check_rounded, size: 18, color: colorScheme.primary),
-                    ],
                   ],
                 ),
               ),
@@ -869,15 +1074,11 @@ class _ChatScreenState extends State<ChatScreen> {
         (s) => s.id == skillId,
         orElse: () => _pinnedSkills.first,
       );
-      setState(() {
-        _activeSkill = skill;
-        selectedModel = 'general-mode';
-      });
+      _launchSkill(skill);
       return;
     }
 
     setState(() {
-      _activeSkill = null;
       selectedModel = selection;
     });
   }
@@ -890,7 +1091,10 @@ class _ChatScreenState extends State<ChatScreen> {
     final position = RelativeRect.fromRect(
       Rect.fromPoints(
         box.localToGlobal(Offset(0, box.size.height + 6), ancestor: overlay),
-        box.localToGlobal(box.size.bottomRight(const Offset(0, 6)), ancestor: overlay),
+        box.localToGlobal(
+          box.size.bottomRight(const Offset(0, 6)),
+          ancestor: overlay,
+        ),
       ),
       Offset.zero & overlay.size,
     );
@@ -908,7 +1112,9 @@ class _ChatScreenState extends State<ChatScreen> {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
       color: colorScheme.surface,
       items: [
-        for (final subject in {for (final s in CurriculumSubject.all) s.id: s}.values)
+        for (final subject in {
+          for (final s in CurriculumSubject.all) s.id: s,
+        }.values)
           PopupMenuItem<String>(
             value: subject.id,
             child: Directionality(
@@ -916,11 +1122,14 @@ class _ChatScreenState extends State<ChatScreen> {
               child: Row(
                 children: [
                   Text(subject.displayName, style: textStyle),
-                  if (_activeSkill == null &&
-                      selectedModel == 'curriculum-mode' &&
+                  if (selectedModel == 'curriculum-mode' &&
                       _selectedSubject.id == subject.id) ...[
                     const Spacer(),
-                    Icon(Icons.check_rounded, size: 18, color: colorScheme.primary),
+                    Icon(
+                      Icons.check_rounded,
+                      size: 18,
+                      color: colorScheme.primary,
+                    ),
                   ],
                 ],
               ),
@@ -932,7 +1141,6 @@ class _ChatScreenState extends State<ChatScreen> {
     if (!mounted || chosenSubjectId == null) return;
     HapticFeedback.selectionClick();
     setState(() {
-      _activeSkill = null;
       selectedModel = 'curriculum-mode';
       _selectedSubject = CurriculumSubject.byId(chosenSubjectId);
     });
@@ -953,13 +1161,14 @@ class _ChatScreenState extends State<ChatScreen> {
       ),
     );
     widget.onThemeChanged(_settings['isDark'] ?? true);
-    await _refreshPinnedSkills();
+    await _refreshSkills();
     if (mounted) setState(() {});
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_activeChat == null) return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    if (_activeChat == null)
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
     final messages = _activeChat!['messages'] as List;
     final colorScheme = Theme.of(context).colorScheme;
 
@@ -982,14 +1191,17 @@ class _ChatScreenState extends State<ChatScreen> {
           onTap: _showModeMenu,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 220),
-            padding: const EdgeInsetsDirectional.only(start: 14, end: 10, top: 6, bottom: 6),
+            padding: const EdgeInsetsDirectional.only(
+              start: 14,
+              end: 10,
+              top: 6,
+              bottom: 6,
+            ),
             decoration: BoxDecoration(
               color: colorScheme.surfaceContainerHigh,
               borderRadius: BorderRadius.circular(24),
               border: Border.all(
-                color: _activeSkill != null
-                    ? colorScheme.primary.withValues(alpha: 0.55)
-                    : colorScheme.outlineVariant.withValues(alpha: 0.4),
+                color: colorScheme.outlineVariant.withValues(alpha: 0.4),
               ),
             ),
             child: Row(
@@ -1038,7 +1250,8 @@ class _ChatScreenState extends State<ChatScreen> {
           });
           AppStorage.saveSessions(_sessions);
         },
-        onRename: (session) => _showEditDialog('تعديل اسم المحادثة', session['title'], (val) {
+        onRename: (session) =>
+            _showEditDialog('تعديل اسم المحادثة', session['title'], (val) {
           setState(() => session['title'] = val);
           AppStorage.saveSessions(_sessions);
         }),
@@ -1063,10 +1276,13 @@ class _ChatScreenState extends State<ChatScreen> {
               switchOutCurve: Curves.easeInCubic,
               child: messages.isEmpty
                   ? WelcomeView(
-                      key: ValueKey('welcome-${_activeChat!['id']}-$selectedModel-${_selectedSubject.id}'),
+                      key: ValueKey(
+                        'welcome-${_activeChat!['id']}-$selectedModel-${_selectedSubject.id}',
+                      ),
                       modelType: selectedModel,
                       subject: _selectedSubject,
-                      onQuestionSelected: (question) => _sendMessage(customText: question),
+                      onQuestionSelected: (question) =>
+                          _sendMessage(customText: question),
                     )
                   : ListView.builder(
                       key: ValueKey('chat-${_activeChat!['id']}'),
@@ -1074,21 +1290,34 @@ class _ChatScreenState extends State<ChatScreen> {
                       padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
                       itemCount: messages.length,
                       itemBuilder: (context, idx) => MessageBubble(
-                        key: ValueKey('msg-${_activeChat!['id']}-$idx-${messages[idx]['role']}'),
+                        key: ValueKey(
+                          'msg-${_activeChat!['id']}-$idx-${messages[idx]['role']}',
+                        ),
                         msg: messages[idx],
-                        isLastAi: messages[idx]['role'] == 'ai' && idx == messages.length - 1,
+                        isLastAi:
+                            messages[idx]['role'] == 'ai' &&
+                            idx == messages.length - 1,
                         isLoading: _isLoading,
-                        fontSize: ((_settings['chatFontSize'] as num?)?.toDouble() ?? 16.0).clamp(13.0, 22.0),
+                        fontSize:
+                            ((_settings['chatFontSize'] as num?)?.toDouble() ??
+                                    16.0)
+                                .clamp(13.0, 22.0),
                         onEdit: () {
-                          final userIndex = messages[idx]['role'] == 'ai' ? idx - 1 : idx;
-                          if (userIndex < 0 || messages[userIndex]['role'] != 'user') return;
+                          final userIndex = messages[idx]['role'] == 'ai'
+                              ? idx - 1
+                              : idx;
+                          if (userIndex < 0 ||
+                              messages[userIndex]['role'] != 'user')
+                            return;
                           _showEditDialog(
                             'تعديل السؤال',
                             messages[userIndex]['text'] as String? ?? '',
                             (val) async {
                               try {
                                 final oldAttachments =
-                                    await _attachmentsFromMessage(messages[userIndex]);
+                                    await _attachmentsFromMessage(
+                                      messages[userIndex],
+                                    );
                                 await _sendMessage(
                                   customText: val,
                                   editIndex: userIndex,
@@ -1098,7 +1327,9 @@ class _ChatScreenState extends State<ChatScreen> {
                                 if (mounted) {
                                   ScaffoldMessenger.of(context).showSnackBar(
                                     const SnackBar(
-                                      content: Text('تعذر فتح الصور المحفوظة لتعديل السؤال.'),
+                                      content: Text(
+                                        'تعذر فتح المرفقات المحفوظة لتعديل السؤال.',
+                                      ),
                                     ),
                                   );
                                 }
@@ -1109,7 +1340,12 @@ class _ChatScreenState extends State<ChatScreen> {
                         onRegenerate: () {
                           if (messages.length >= 2) {
                             final userMessage = messages[messages.length - 2];
-                            unawaited(_regenerateMessage(userMessage, messages.length - 2));
+                            unawaited(
+                              _regenerateMessage(
+                                userMessage,
+                                messages.length - 2,
+                              ),
+                            );
                           }
                         },
                       ),
@@ -1121,6 +1357,13 @@ class _ChatScreenState extends State<ChatScreen> {
             controller: _controller,
             isLoading: _isLoading,
             isDebateMode: selectedModel == 'debate-mode',
+            isOfflineMode: selectedModel == 'offline-model',
+            isOnlineModel:
+                selectedModel == 'general-mode' ||
+                selectedModel == 'curriculum-mode',
+            isGeneralMode: selectedModel == 'general-mode',
+            subjectId: _selectedSubject.id,
+            skills: _allSkills,
             onSuggestionSelected: (word) => _sendMessage(customText: word),
             onSend: (attachments) => _sendMessage(attachments: attachments),
             onStop: _stopGeneration,

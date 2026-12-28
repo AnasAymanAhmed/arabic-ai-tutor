@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
+import '../models/curriculum_subject.dart';
 import '../models/skill.dart';
 import '../storage/app_storage.dart';
 
@@ -156,7 +158,9 @@ class _SkillsPageState extends State<SkillsPage> {
           actions: [
             IconButton(
               tooltip: _isSearching ? 'إغلاق البحث' : 'بحث',
-              icon: Icon(_isSearching ? Icons.close_rounded : Icons.search_rounded),
+              icon: Icon(
+                _isSearching ? Icons.close_rounded : Icons.search_rounded,
+              ),
               onPressed: () {
                 setState(() {
                   if (_isSearching) {
@@ -298,10 +302,11 @@ class _SkillRow extends StatelessWidget {
                       alpha: isDark ? 0.55 : 0.85,
                     ),
                   ),
-                  child: Icon(
-                    skill.iconData,
-                    size: 22,
-                    color: colorScheme.onPrimaryContainer,
+                  child: Center(
+                    child: Text(
+                      skill.subject.emoji,
+                      style: const TextStyle(fontSize: 21),
+                    ),
                   ),
                 ),
                 const SizedBox(width: 14),
@@ -335,9 +340,8 @@ class _SkillRow extends StatelessWidget {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        skill.description.isNotEmpty
-                            ? skill.description
-                            : skill.instructions,
+                        '${skill.subject.label} · @${skill.code} · '
+                        '${skill.description.isNotEmpty ? skill.description : skill.instructions}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -389,9 +393,16 @@ class _SkillRow extends StatelessWidget {
                       value: 'delete',
                       child: Row(
                         children: [
-                          Icon(Icons.delete_outline, size: 18, color: colorScheme.error),
+                          Icon(
+                            Icons.delete_outline,
+                            size: 18,
+                            color: colorScheme.error,
+                          ),
                           const SizedBox(width: 10),
-                          Text('حذف', style: TextStyle(color: colorScheme.error)),
+                          Text(
+                            'حذف',
+                            style: TextStyle(color: colorScheme.error),
+                          ),
                         ],
                       ),
                     ),
@@ -410,10 +421,7 @@ class _EmptySkillsState extends StatelessWidget {
   final bool isDark;
   final VoidCallback onCreate;
 
-  const _EmptySkillsState({
-    required this.isDark,
-    required this.onCreate,
-  });
+  const _EmptySkillsState({required this.isDark, required this.onCreate});
 
   @override
   Widget build(BuildContext context) {
@@ -435,23 +443,23 @@ class _EmptySkillsState extends StatelessWidget {
               shape: BoxShape.circle,
               color: colorScheme.primary.withValues(alpha: 0.12),
             ),
-            child: Icon(Icons.auto_awesome_rounded, size: 30, color: colorScheme.primary),
+            child: Icon(
+              Icons.auto_awesome_rounded,
+              size: 30,
+              color: colorScheme.primary,
+            ),
           ),
           const SizedBox(height: 14),
           Text(
             'لا توجد مهارات مخصصة بعد',
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
+            style: Theme.of(context).textTheme.titleMedium
+                ?.copyWith(fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 6),
           Text(
             'أنشئ مهارتك الأولى لتحديد أسلوب ذاكرلي في الشرح، التلخيص، أو حل الأسئلة.',
             textAlign: TextAlign.center,
-            style: TextStyle(
-              color: colorScheme.onSurfaceVariant,
-              height: 1.55,
-            ),
+            style: TextStyle(color: colorScheme.onSurfaceVariant, height: 1.55),
           ),
           const SizedBox(height: 18),
           FilledButton.icon(
@@ -476,9 +484,10 @@ class SkillEditorPage extends StatefulWidget {
 
 class _SkillEditorPageState extends State<SkillEditorPage> {
   late final TextEditingController _nameCtrl;
+  late final TextEditingController _codeCtrl;
   late final TextEditingController _descriptionCtrl;
   late final TextEditingController _instructionsCtrl;
-  late String _selectedIcon;
+  late String _selectedSubjectId;
   bool _isSaving = false;
   bool _savedFeedback = false;
 
@@ -487,10 +496,12 @@ class _SkillEditorPageState extends State<SkillEditorPage> {
     super.initState();
     final skill = widget.existingSkill;
     _nameCtrl = TextEditingController(text: skill?.name ?? '');
+    _codeCtrl = TextEditingController(text: skill?.code ?? '');
     _descriptionCtrl = TextEditingController(text: skill?.description ?? '');
     _instructionsCtrl = TextEditingController(text: skill?.instructions ?? '');
-    _selectedIcon = skill?.icon ?? 'auto_awesome';
+    _selectedSubjectId = CurriculumSubject.byId(skill?.subjectId).id;
     _nameCtrl.addListener(_onInputChanged);
+    _codeCtrl.addListener(_onInputChanged);
     _descriptionCtrl.addListener(_onInputChanged);
     _instructionsCtrl.addListener(_onInputChanged);
   }
@@ -506,28 +517,54 @@ class _SkillEditorPageState extends State<SkillEditorPage> {
   @override
   void dispose() {
     _nameCtrl.dispose();
+    _codeCtrl.dispose();
     _descriptionCtrl.dispose();
     _instructionsCtrl.dispose();
     super.dispose();
   }
 
   bool get _canSave =>
-      _nameCtrl.text.trim().isNotEmpty && _instructionsCtrl.text.trim().isNotEmpty;
+      _nameCtrl.text.trim().isNotEmpty &&
+      RegExp(
+        r'^[a-z][a-z0-9_]{0,11}$',
+        caseSensitive: false,
+      ).hasMatch(_codeCtrl.text.trim()) &&
+      _instructionsCtrl.text.trim().isNotEmpty;
 
   Future<void> _save() async {
     if (!_canSave || _isSaving) return;
     setState(() => _isSaving = true);
     HapticFeedback.lightImpact();
 
+    final code = _codeCtrl.text.trim().toLowerCase();
+    try {
+      final skills = await AppStorage.loadSkills();
+      if (skills.any(
+        (skill) =>
+            skill.id != widget.existingSkill?.id &&
+            skill.code.toLowerCase() == code,
+      )) {
+        if (!mounted) return;
+        setState(() => _isSaving = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('هذا الاختصار مستخدم بالفعل؛ اختر اختصاراً آخر.'),
+          ),
+        );
+        return;
+      }
     final skill = Skill(
-      id: widget.existingSkill?.id ?? DateTime.now().millisecondsSinceEpoch.toString(),
+        id:
+            widget.existingSkill?.id ??
+            DateTime.now().millisecondsSinceEpoch.toString(),
       name: _nameCtrl.text.trim(),
       description: _descriptionCtrl.text.trim(),
       instructions: _instructionsCtrl.text.trim(),
+        subjectId: _selectedSubjectId,
+        code: code,
       isPinned: widget.existingSkill?.isPinned ?? false,
-      icon: _selectedIcon,
+        icon: widget.existingSkill?.icon ?? 'auto_awesome',
     );
-
     await AppStorage.saveSkill(skill);
     if (!mounted) return;
     setState(() {
@@ -536,13 +573,22 @@ class _SkillEditorPageState extends State<SkillEditorPage> {
     });
     await Future.delayed(const Duration(milliseconds: 450));
     if (mounted) Navigator.pop(context, skill);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _isSaving = false);
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('تعذر حفظ المهارة: $error')));
+      return;
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final fieldFill = isDark ? const Color(0xFF172033) : const Color(0xFFF1F5F9);
+    final fieldFill = isDark
+        ? const Color(0xFF172033)
+        : const Color(0xFFF1F5F9);
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -560,7 +606,10 @@ class _SkillEditorPageState extends State<SkillEditorPage> {
                 onPressed: _canSave && !_isSaving ? _save : null,
                 style: FilledButton.styleFrom(
                   shape: const StadiumBorder(),
-                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 8,
+                  ),
                   minimumSize: const Size(0, 36),
                 ),
                 child: _isSaving
@@ -579,58 +628,60 @@ class _SkillEditorPageState extends State<SkillEditorPage> {
           children: [
             Text(
               widget.existingSkill == null ? 'مهارة جديدة' : 'تعديل المهارة',
-              style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
+              style: Theme.of(context).textTheme.headlineSmall
+                  ?.copyWith(fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 16),
-            SizedBox(
-              height: 50,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: Skill.iconOptions.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 8),
-                itemBuilder: (context, index) {
-                  final entry = Skill.iconOptions.entries.elementAt(index);
-                  final selected = entry.key == _selectedIcon;
-                  return InkWell(
-                    borderRadius: BorderRadius.circular(25),
-                    onTap: () {
-                      HapticFeedback.selectionClick();
+            _EditorFieldLabel('المادة الدراسية'),
+            const SizedBox(height: 8),
+            DropdownButtonFormField<String>(
+              value: _selectedSubjectId,
+              decoration: InputDecoration(
+                filled: true,
+                fillColor: fieldFill,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(18),
+                  borderSide: BorderSide.none,
+                ),
+              ),
+              items: [
+                for (final subject in CurriculumSubject.all)
+                  DropdownMenuItem(
+                    value: subject.id,
+                    child: Text(subject.displayName),
+                  ),
+              ],
+              onChanged: (value) {
+                if (value == null) return;
                       setState(() {
-                        _selectedIcon = entry.key;
+                  _selectedSubjectId = value;
                         _savedFeedback = false;
                       });
                     },
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 180),
-                      width: 46,
-                      height: 46,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: selected
-                            ? colorScheme.primaryContainer
-                            : fieldFill,
-                        border: Border.all(
-                          color: selected
-                              ? colorScheme.primary
-                              : Colors.transparent,
-                          width: 1.6,
-                        ),
                       ),
-                      child: Icon(
-                        entry.value,
-                        size: 21,
-                        color: selected
-                            ? colorScheme.onPrimaryContainer
-                            : colorScheme.onSurfaceVariant,
-                      ),
+            const SizedBox(height: 18),
+            _EditorFieldLabel('الاختصار بعد @'),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _codeCtrl,
+              maxLength: 12,
+              textCapitalization: TextCapitalization.none,
+              inputFormatters: [
+                FilteringTextInputFormatter.allow(RegExp(r'[a-zA-Z0-9_]')),
+              ],
+              decoration: InputDecoration(
+                hintText: 'مثال: a',
+                prefixText: '@',
+                counterText: '',
+                filled: true,
+                fillColor: fieldFill,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(18),
+                  borderSide: BorderSide.none,
                     ),
-                  );
-                },
               ),
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 18),
             _EditorFieldLabel('الاسم'),
             const SizedBox(height: 8),
             TextField(
@@ -651,7 +702,10 @@ class _SkillEditorPageState extends State<SkillEditorPage> {
                 ),
                 focusedBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(18),
-                  borderSide: BorderSide(color: colorScheme.primary, width: 1.5),
+                  borderSide: BorderSide(
+                    color: colorScheme.primary,
+                    width: 1.5,
+                  ),
                 ),
               ),
             ),
@@ -676,7 +730,10 @@ class _SkillEditorPageState extends State<SkillEditorPage> {
                 ),
                 focusedBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(18),
-                  borderSide: BorderSide(color: colorScheme.primary, width: 1.5),
+                  borderSide: BorderSide(
+                    color: colorScheme.primary,
+                    width: 1.5,
+                  ),
                 ),
               ),
             ),
@@ -688,8 +745,7 @@ class _SkillEditorPageState extends State<SkillEditorPage> {
               minLines: 8,
               maxLines: 16,
               decoration: InputDecoration(
-                hintText:
-                    'اكتب التعليمات التفصيلية التي يجب أن يلتزم بها ذاكرلي عند استخدام هذه المهارة...',
+                hintText: 'اكتب التعليمات التفصيلية التي يجب أن يلتزم بها ذاكرلي عند استخدام هذه المهارة...',
                 alignLabelWithHint: true,
                 filled: true,
                 fillColor: fieldFill,
@@ -703,7 +759,10 @@ class _SkillEditorPageState extends State<SkillEditorPage> {
                 ),
                 focusedBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(18),
-                  borderSide: BorderSide(color: colorScheme.primary, width: 1.5),
+                  borderSide: BorderSide(
+                    color: colorScheme.primary,
+                    width: 1.5,
+                  ),
                 ),
               ),
             ),

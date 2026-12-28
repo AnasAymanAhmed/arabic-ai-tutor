@@ -11,16 +11,21 @@ import '../models/curriculum_subject.dart';
 import '../models/skill.dart';
 
 class AppStorage {
-  static const String geminiKeyDefault = String.fromEnvironment('GEMINI_API_KEY');
+  static const String geminiKeyDefault = String.fromEnvironment(
+    'GEMINI_API_KEY',
+  );
   static const String _curriculumCacheKey = 'curriculum_json';
   static const String _curriculumUpdatedKey = 'curriculum_updated_at';
-  static const String _curriculumAutoSyncAttemptKey = 'curriculum_auto_sync_attempt_at';
+  static const String _curriculumAutoSyncAttemptKey =
+      'curriculum_auto_sync_attempt_at';
   static const String _curriculumFilesKey = 'curriculum_synced_files';
   static const String _migrationKey = 'storage_migration_v1';
   static const String _dictionaryIndexVersion = '3';
   static const String _repositoryRawBase =
       'https://raw.githubusercontent.com/AnasAymanAhmed/arabic-ai-tutor/main/';
-  static final Uri _curriculumUrl = Uri.parse('${_repositoryRawBase}curriculum.json');
+  static final Uri _curriculumUrl = Uri.parse(
+    '${_repositoryRawBase}curriculum.json',
+  );
   static Future<Database>? _databaseFuture;
   static Future<void>? _migrationFuture;
   static Future<CurriculumSyncResult?>? _automaticSyncFuture;
@@ -30,10 +35,13 @@ class AppStorage {
   }
 
   static Future<Database> _openDatabase() async {
-    final databasePath = path.join(await getDatabasesPath(), 'arabic_ai_tutor.db');
+    final databasePath = path.join(
+      await getDatabasesPath(),
+      'arabic_ai_tutor.db',
+    );
     return openDatabase(
       databasePath,
-      version: 2,
+      version: 3,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE app_metadata (
@@ -90,11 +98,18 @@ class AppStorage {
             name TEXT NOT NULL,
             description TEXT NOT NULL,
             instructions TEXT NOT NULL,
+            subject_id TEXT NOT NULL DEFAULT 'arabic',
+            code TEXT NOT NULL,
             is_pinned INTEGER NOT NULL DEFAULT 0,
             icon TEXT NOT NULL DEFAULT 'auto_awesome'
           )
         ''');
-        await db.execute('CREATE INDEX chat_sessions_pinned ON chat_sessions(pinned DESC)');
+        await db.execute(
+          'CREATE UNIQUE INDEX skills_code_unique ON skills(code COLLATE NOCASE)',
+        );
+        await db.execute(
+          'CREATE INDEX chat_sessions_pinned ON chat_sessions(pinned DESC)',
+        );
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -108,6 +123,31 @@ class AppStorage {
               icon TEXT NOT NULL DEFAULT 'auto_awesome'
             )
           ''');
+        }
+        if (oldVersion < 3) {
+          await db.execute(
+            "ALTER TABLE skills ADD COLUMN subject_id TEXT NOT NULL DEFAULT 'arabic'",
+          );
+          await db.execute(
+            "ALTER TABLE skills ADD COLUMN code TEXT NOT NULL DEFAULT ''",
+          );
+          final existingSkills = await db.query(
+            'skills',
+            columns: ['id'],
+            orderBy: 'rowid',
+          );
+          for (var index = 0; index < existingSkills.length; index++) {
+            final skillId = existingSkills[index]['id'];
+            await db.update(
+              'skills',
+              {'code': 'legacy_${(index + 1).toRadixString(36)}'},
+              where: 'id = ?',
+              whereArgs: [skillId],
+            );
+          }
+          await db.execute(
+            'CREATE UNIQUE INDEX skills_code_unique ON skills(code COLLATE NOCASE)',
+          );
         }
       },
     );
@@ -146,10 +186,14 @@ class AppStorage {
               final content = CurriculumContent.fromJson(cachedJson);
               final books = Map<String, dynamic>.from(content.books);
               if (content.englishContent.isEmpty) {
-                books['English.md'] = await rootBundle.loadString('books/English.md');
+                books['English.md'] = await rootBundle.loadString(
+                  'books/English.md',
+                );
               }
               if (content.scienceContent.isEmpty) {
-                books['science.md'] = await rootBundle.loadString('books/science.md');
+                books['science.md'] = await rootBundle.loadString(
+                  'books/science.md',
+                );
               }
               decoded['books'] = books;
             }
@@ -173,9 +217,14 @@ class AppStorage {
         }
       }
 
-      if (updatedAt != null) await _setMetadata(transaction, _curriculumUpdatedKey, updatedAt);
+      if (updatedAt != null)
+        await _setMetadata(transaction, _curriculumUpdatedKey, updatedAt);
       if (syncedFiles != null) {
-        await _setMetadata(transaction, _curriculumFilesKey, jsonEncode(syncedFiles));
+        await _setMetadata(
+          transaction,
+          _curriculumFilesKey,
+          jsonEncode(syncedFiles),
+        );
       }
       await _setMetadata(transaction, _migrationKey, '1');
     });
@@ -190,7 +239,8 @@ class AppStorage {
     await prefs.remove('chat_sessions');
   }
 
-  static String resolveGeminiKey(Object? storedKey) => _resolveApiKey(storedKey, geminiKeyDefault);
+  static String resolveGeminiKey(Object? storedKey) =>
+      _resolveApiKey(storedKey, geminiKeyDefault);
 
   static Future<DateTime?> loadCachedCurriculum() async {
     await _ensureLegacyMigration();
@@ -207,14 +257,21 @@ class AppStorage {
                 columns: ['normalized_key', 'payload'],
               )
             : <Map<String, Object?>>[];
-        AppCurriculum.activate(content, dictionaryIndex: [
+        AppCurriculum.activate(
+          content,
+          dictionaryIndex: [
           for (final row in dictionaryRows)
             {'key': row['normalized_key'], 'payload': row['payload']},
-        ]);
+          ],
+        );
         if (dictionaryRows.isEmpty) {
           await db.transaction((transaction) async {
             await _storeDictionaryIndex(transaction);
-            await _setMetadata(transaction, 'dictionary_index_version', _dictionaryIndexVersion);
+            await _setMetadata(
+              transaction,
+              'dictionary_index_version',
+              _dictionaryIndexVersion,
+            );
           });
         }
       }
@@ -225,8 +282,16 @@ class AppStorage {
         await transaction.delete('curriculum_lessons');
         await transaction.delete('curriculum_books');
         await transaction.delete('dictionary_index');
-        await transaction.delete('app_metadata', where: 'key = ?', whereArgs: [_curriculumUpdatedKey]);
-        await transaction.delete('app_metadata', where: 'key = ?', whereArgs: [_curriculumFilesKey]);
+        await transaction.delete(
+          'app_metadata',
+          where: 'key = ?',
+          whereArgs: [_curriculumUpdatedKey],
+        );
+        await transaction.delete(
+          'app_metadata',
+          where: 'key = ?',
+          whereArgs: [_curriculumFilesKey],
+        );
       });
       await _loadBundledCurriculum(db);
     }
@@ -251,13 +316,19 @@ class AppStorage {
     AppCurriculum.activate(content);
     await db.transaction((transaction) async {
       await _storeDictionaryIndex(transaction);
-      await _setMetadata(transaction, 'dictionary_index_version', _dictionaryIndexVersion);
+      await _setMetadata(
+        transaction,
+        'dictionary_index_version',
+        _dictionaryIndexVersion,
+      );
     });
   }
 
   static Future<DateTime?> curriculumLastUpdated() async {
     await _ensureLegacyMigration();
-    return DateTime.tryParse(await _getMetadata(await _database, _curriculumUpdatedKey) ?? '');
+    return DateTime.tryParse(
+      await _getMetadata(await _database, _curriculumUpdatedKey) ?? '',
+    );
   }
 
   static Future<List<String>> curriculumSyncedFiles() async {
@@ -265,7 +336,9 @@ class AppStorage {
     final encoded = await _getMetadata(await _database, _curriculumFilesKey);
     if (encoded == null) return AppCurriculum.bookNames;
     final decoded = jsonDecode(encoded);
-    return decoded is List ? decoded.whereType<String>().toList(growable: false) : AppCurriculum.bookNames;
+    return decoded is List
+        ? decoded.whereType<String>().toList(growable: false)
+        : AppCurriculum.bookNames;
   }
 
   static Future<CurriculumSyncResult> syncCurriculum() async {
@@ -288,22 +361,34 @@ class AppStorage {
       final cachedJson = jsonEncode(decoded);
       final content = CurriculumContent.fromJson(cachedJson);
       final updatedAt = DateTime.now().toUtc();
-      final files = remoteFiles.map((file) => file.relativePath).toList(growable: false);
+      final files = remoteFiles
+          .map((file) => file.relativePath)
+          .toList(growable: false);
       await db.transaction((transaction) async {
         await _storeCurriculum(transaction, decoded);
         await _setMetadata(transaction, _curriculumFilesKey, jsonEncode(files));
-        await _setMetadata(transaction, _curriculumUpdatedKey, updatedAt.toIso8601String());
+        await _setMetadata(
+          transaction,
+          _curriculumUpdatedKey,
+          updatedAt.toIso8601String(),
+        );
       });
       AppCurriculum.activate(content);
       await db.transaction((transaction) async {
         await _storeDictionaryIndex(transaction);
-        await _setMetadata(transaction, 'dictionary_index_version', _dictionaryIndexVersion);
+        await _setMetadata(
+          transaction,
+          'dictionary_index_version',
+          _dictionaryIndexVersion,
+        );
       });
       return CurriculumSyncResult(updatedAt: updatedAt, files: files);
     } on _CurriculumSyncException catch (error) {
       return CurriculumSyncResult(error: error.message);
     } on TimeoutException {
-      return const CurriculumSyncResult(error: 'انتهت مهلة الاتصال أثناء تحديث المنهج.');
+      return const CurriculumSyncResult(
+        error: 'انتهت مهلة الاتصال أثناء تحديث المنهج.',
+      );
     } on http.ClientException catch (error) {
       return CurriculumSyncResult(error: 'تعذر الاتصال لتحديث المنهج: $error');
     } on FormatException catch (error) {
@@ -328,18 +413,28 @@ class AppStorage {
   static Future<CurriculumSyncResult?> _syncCurriculumIfDue() async {
     await _ensureLegacyMigration();
     final db = await _database;
-    final lastAttemptText = await _getMetadata(db, _curriculumAutoSyncAttemptKey);
+    final lastAttemptText = await _getMetadata(
+      db,
+      _curriculumAutoSyncAttemptKey,
+    );
     final lastAttempt = DateTime.tryParse(lastAttemptText ?? '');
     final now = DateTime.now().toUtc();
-    if (lastAttempt != null && now.difference(lastAttempt) < const Duration(hours: 24)) {
+    if (lastAttempt != null &&
+        now.difference(lastAttempt) < const Duration(hours: 24)) {
       return null;
     }
 
-    await _setMetadata(db, _curriculumAutoSyncAttemptKey, now.toIso8601String());
+    await _setMetadata(
+      db,
+      _curriculumAutoSyncAttemptKey,
+      now.toIso8601String(),
+    );
     return syncCurriculum();
   }
 
-  static Future<List<_CurriculumFile>> _listCurriculumFiles(String initialPath) async {
+  static Future<List<_CurriculumFile>> _listCurriculumFiles(
+    String initialPath,
+  ) async {
     final files = <_CurriculumFile>[];
 
     Future<void> visitDirectory(String path) async {
@@ -348,22 +443,27 @@ class AppStorage {
         '/repos/AnasAymanAhmed/arabic-ai-tutor/contents/$path',
         const {'ref': 'main'},
       );
-      final response = await http.get(
+      final response = await http
+          .get(
         uri,
         headers: const {
           'Accept': 'application/vnd.github+json',
           'X-GitHub-Api-Version': '2022-11-28',
         },
-      ).timeout(const Duration(seconds: 15));
+          )
+          .timeout(const Duration(seconds: 15));
       if (response.statusCode != 200) {
-        throw _CurriculumSyncException('تعذر استعراض ملفات المنهج (HTTP ${response.statusCode}).');
+        throw _CurriculumSyncException(
+          'تعذر استعراض ملفات المنهج (HTTP ${response.statusCode}).',
+        );
       }
       final entries = jsonDecode(response.body);
       if (entries is! List) {
         throw const FormatException('استجابة GitHub لمجلد الكتب غير صالحة.');
       }
       for (final entry in entries) {
-        if (entry is! Map<String, dynamic> || entry['path'] is! String) continue;
+        if (entry is! Map<String, dynamic> || entry['path'] is! String)
+          continue;
         final entryPath = entry['path'] as String;
         if (!entryPath.startsWith('$initialPath/')) {
           throw const FormatException('مسار ملف المنهج المستلم غير صالح.');
@@ -373,23 +473,31 @@ class AppStorage {
           continue;
         }
         final lowerPath = entryPath.toLowerCase();
-        if (entry['type'] != 'file' || !(lowerPath.endsWith('.md') || lowerPath.endsWith('.json'))) continue;
+        if (entry['type'] != 'file' ||
+            !(lowerPath.endsWith('.md') || lowerPath.endsWith('.json')))
+          continue;
         final rawUrl = entry['download_url'];
         if (rawUrl is! String) {
-          throw _CurriculumSyncException('لا يتوفر رابط تنزيل للملف ${entryPath.split('/').last}.');
+          throw _CurriculumSyncException(
+            'لا يتوفر رابط تنزيل للملف ${entryPath.split('/').last}.',
+          );
         }
         final downloadUrl = Uri.tryParse(rawUrl);
         if (downloadUrl == null ||
             downloadUrl.scheme != 'https' ||
             downloadUrl.host != 'raw.githubusercontent.com' ||
             !downloadUrl.path.startsWith('/AnasAymanAhmed/arabic-ai-tutor/')) {
-          throw const _CurriculumSyncException('رابط تنزيل أحد ملفات المنهج غير موثوق.');
+          throw const _CurriculumSyncException(
+            'رابط تنزيل أحد ملفات المنهج غير موثوق.',
+          );
         }
-        files.add(_CurriculumFile(
+        files.add(
+          _CurriculumFile(
           path: entryPath,
           relativePath: entryPath.substring(initialPath.length + 1),
           downloadUrl: downloadUrl,
-        ));
+          ),
+        );
       }
     }
 
@@ -401,7 +509,9 @@ class AppStorage {
   static Future<String> _getText(Uri uri, String label) async {
     final response = await http.get(uri).timeout(const Duration(seconds: 15));
     if (response.statusCode != 200) {
-      throw _CurriculumSyncException('تعذر تنزيل $label (HTTP ${response.statusCode}).');
+      throw _CurriculumSyncException(
+        'تعذر تنزيل $label (HTTP ${response.statusCode}).',
+      );
     }
     return response.body;
   }
@@ -421,22 +531,20 @@ class AppStorage {
     await executor.delete('curriculum_lessons');
     await executor.delete('curriculum_books');
     await executor.delete('dictionary_index');
-    await executor.insert(
-      'curriculum',
-      {
+    await executor.insert('curriculum', {
         'id': 1,
         'grade': source['grade'] as String,
         'tutor_prompt': instructions['tutor'] as String,
         'debate_prompt': instructions['debate'] as String,
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
     final lessonBatch = executor.batch();
     for (final lesson in content.lessons) {
       lessonBatch.insert('curriculum_lessons', {
         'subject': lesson['subject'] as String,
         'title': lesson['title'] as String,
-        'content': AppCurriculum.normalizeEscapedNewlines(lesson['content'] as String),
+        'content': AppCurriculum.normalizeEscapedNewlines(
+          lesson['content'] as String,
+        ),
       });
     }
     if (content.lessons.isNotEmpty) await lessonBatch.commit(noResult: true);
@@ -447,18 +555,28 @@ class AppStorage {
         if (entry.key is String && entry.value is String) {
           bookBatch.insert('curriculum_books', {
             'path': entry.key as String,
-            'content': AppCurriculum.normalizeEscapedNewlines(entry.value as String),
+            'content': AppCurriculum.normalizeEscapedNewlines(
+              entry.value as String,
+            ),
           });
           hasBooks = true;
         }
       }
       if (hasBooks) await bookBatch.commit(noResult: true);
     }
-    if (content.lessons.isEmpty) throw const FormatException('لا يحتوي المنهج على دروس.');
+    if (content.lessons.isEmpty)
+      throw const FormatException('لا يحتوي المنهج على دروس.');
   }
 
-  static Future<CurriculumContent?> _readCurriculum(DatabaseExecutor executor) async {
-    final curriculum = await executor.query('curriculum', where: 'id = ?', whereArgs: [1], limit: 1);
+  static Future<CurriculumContent?> _readCurriculum(
+    DatabaseExecutor executor,
+  ) async {
+    final curriculum = await executor.query(
+      'curriculum',
+      where: 'id = ?',
+      whereArgs: [1],
+      limit: 1,
+    );
     if (curriculum.isEmpty) return null;
     final lessons = await executor.query('curriculum_lessons', orderBy: 'id');
     final books = await executor.query('curriculum_books', orderBy: 'path');
@@ -471,12 +589,16 @@ class AppStorage {
           {
             'subject': lesson['subject'] as String,
             'title': lesson['title'] as String,
-            'content': AppCurriculum.normalizeEscapedNewlines(lesson['content'] as String),
+            'content': AppCurriculum.normalizeEscapedNewlines(
+              lesson['content'] as String,
+            ),
           },
       ],
       books: {
         for (final book in books)
-          book['path'] as String: AppCurriculum.normalizeEscapedNewlines(book['content'] as String),
+          book['path'] as String: AppCurriculum.normalizeEscapedNewlines(
+            book['content'] as String,
+          ),
       },
     );
   }
@@ -494,14 +616,19 @@ class AppStorage {
     if (entries.isNotEmpty) await batch.commit(noResult: true);
   }
 
-  static Future<void> _setMetadata(DatabaseExecutor executor, String key, String value) =>
-      executor.insert(
-        'app_metadata',
-        {'key': key, 'value': value},
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+  static Future<void> _setMetadata(
+    DatabaseExecutor executor,
+    String key,
+    String value,
+  ) => executor.insert('app_metadata', {
+    'key': key,
+    'value': value,
+  }, conflictAlgorithm: ConflictAlgorithm.replace);
 
-  static Future<String?> _getMetadata(DatabaseExecutor executor, String key) async {
+  static Future<String?> _getMetadata(
+    DatabaseExecutor executor,
+    String key,
+  ) async {
     final rows = await executor.query(
       'app_metadata',
       columns: ['value'],
@@ -512,22 +639,25 @@ class AppStorage {
     return rows.isEmpty ? null : rows.first['value'] as String?;
   }
 
-  static Future<void> _insertSession(DatabaseExecutor executor, Map<String, dynamic> session) async {
+  static Future<void> _insertSession(
+    DatabaseExecutor executor,
+    Map<String, dynamic> session,
+  ) async {
     final id = session['id'];
     final title = session['title'];
     final messages = session['messages'];
     if (id == null || title is! String || messages is! List) return;
     final sessionId = id.toString();
-    await executor.insert(
-      'chat_sessions',
-      {
+    await executor.insert('chat_sessions', {
         'id': sessionId,
         'title': title,
         'pinned': session['pinned'] == true ? 1 : 0,
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    await executor.delete(
+      'chat_messages',
+      where: 'session_id = ?',
+      whereArgs: [sessionId],
     );
-    await executor.delete('chat_messages', where: 'session_id = ?', whereArgs: [sessionId]);
     for (var index = 0; index < messages.length; index++) {
       await executor.insert('chat_messages', {
         'session_id': sessionId,
@@ -539,7 +669,10 @@ class AppStorage {
 
   static Future<List<Map<String, dynamic>>> loadSessions() async {
     await _ensureLegacyMigration();
-    final rows = await (await _database).query('chat_sessions', orderBy: 'pinned DESC, rowid ASC');
+    final rows = await (await _database).query(
+      'chat_sessions',
+      orderBy: 'pinned DESC, rowid ASC',
+    );
     final list = <Map<String, dynamic>>[
       for (final row in rows)
         {
@@ -554,7 +687,9 @@ class AppStorage {
     return list;
   }
 
-  static Future<List<Map<String, dynamic>>> loadSessionMessages(String sessionId) async {
+  static Future<List<Map<String, dynamic>>> loadSessionMessages(
+    String sessionId,
+  ) async {
     await _ensureLegacyMigration();
     final rows = await (await _database).query(
       'chat_messages',
@@ -582,13 +717,27 @@ class AppStorage {
     await _ensureLegacyMigration();
     final db = await _database;
     await db.transaction((transaction) async {
-      final existing = await transaction.query('chat_sessions', columns: ['id']);
-      final retainedIds = list.map((session) => session['id']?.toString()).whereType<String>().toSet();
+      final existing = await transaction.query(
+        'chat_sessions',
+        columns: ['id'],
+      );
+      final retainedIds = list
+          .map((session) => session['id']?.toString())
+          .whereType<String>()
+          .toSet();
       for (final row in existing) {
         final id = row['id'] as String;
         if (!retainedIds.contains(id)) {
-          await transaction.delete('chat_messages', where: 'session_id = ?', whereArgs: [id]);
-          await transaction.delete('chat_sessions', where: 'id = ?', whereArgs: [id]);
+          await transaction.delete(
+            'chat_messages',
+            where: 'session_id = ?',
+            whereArgs: [id],
+          );
+          await transaction.delete(
+            'chat_sessions',
+            where: 'id = ?',
+            whereArgs: [id],
+          );
         }
       }
       for (final session in list) {
@@ -596,18 +745,18 @@ class AppStorage {
         final title = session['title'];
         if (id == null || title is! String) continue;
         final sessionId = id.toString();
-        await transaction.insert(
-          'chat_sessions',
-          {
+        await transaction.insert('chat_sessions', {
             'id': sessionId,
             'title': title,
             'pinned': session['pinned'] == true ? 1 : 0,
-          },
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
         final messages = session['messages'];
         if (session['messagesLoaded'] == true && messages is List) {
-          await transaction.delete('chat_messages', where: 'session_id = ?', whereArgs: [sessionId]);
+          await transaction.delete(
+            'chat_messages',
+            where: 'session_id = ?',
+            whereArgs: [sessionId],
+          );
           for (var index = 0; index < messages.length; index++) {
             await transaction.insert('chat_messages', {
               'session_id': sessionId,
@@ -647,22 +796,43 @@ class AppStorage {
       'customInstruction': prefs.getString('customInstruction') ?? '',
       'isDark': prefs.getBool('isDark') ?? true,
       'chatFontSize': prefs.getDouble('chatFontSize') ?? 16.0,
-      'offlineGpuEnabled': prefs.getBool('offline_gpu_enabled') ?? false,
+      'offlineGpuEnabled': prefs.getBool('offline_gpu_enabled') ?? true,
       'usageCount': count,
       'usageDate': today,
-      'curriculumLastUpdated': await _getMetadata(await _database, _curriculumUpdatedKey),
+      'curriculumLastUpdated': await _getMetadata(
+        await _database,
+        _curriculumUpdatedKey,
+      ),
     };
   }
 
   static Future<void> saveSettings(Map<String, dynamic> settings) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('geminiGeneralKey', settings['geminiGeneralKey'] ?? '');
-    await prefs.setString('geminiCurriculumKey1', settings['geminiCurriculumKey1'] ?? '');
-    await prefs.setString('geminiCurriculumKey2', settings['geminiCurriculumKey2'] ?? '');
-    await prefs.setString('customInstruction', settings['customInstruction'] ?? '');
+    await prefs.setString(
+      'geminiGeneralKey',
+      settings['geminiGeneralKey'] ?? '',
+    );
+    await prefs.setString(
+      'geminiCurriculumKey1',
+      settings['geminiCurriculumKey1'] ?? '',
+    );
+    await prefs.setString(
+      'geminiCurriculumKey2',
+      settings['geminiCurriculumKey2'] ?? '',
+    );
+    await prefs.setString(
+      'customInstruction',
+      settings['customInstruction'] ?? '',
+    );
     await prefs.setBool('isDark', settings['isDark'] ?? true);
-    await prefs.setBool('offline_gpu_enabled', settings['offlineGpuEnabled'] ?? false);
-    await prefs.setDouble('chatFontSize', (settings['chatFontSize'] as num?)?.toDouble() ?? 16.0);
+    await prefs.setBool(
+      'offline_gpu_enabled',
+      settings['offlineGpuEnabled'] ?? true,
+    );
+    await prefs.setDouble(
+      'chatFontSize',
+      (settings['chatFontSize'] as num?)?.toDouble() ?? 16.0,
+    );
     await prefs.setInt('usageCount', settings['usageCount'] ?? 0);
     await prefs.setString('usageDate', settings['usageDate'] ?? '');
   }
@@ -671,7 +841,11 @@ class AppStorage {
     await _ensureLegacyMigration();
     final subject = CurriculumSubject.byId(subjectId);
     final db = await _database;
-    final rows = await db.query('curriculum_books', columns: ['path', 'content'], orderBy: 'path');
+    final rows = await db.query(
+      'curriculum_books',
+      columns: ['path', 'content'],
+      orderBy: 'path',
+    );
     final matched = <String>[];
     for (final row in rows) {
       final bookPath = row['path'] as String? ?? '';
@@ -681,6 +855,42 @@ class AppStorage {
           matched.add(AppCurriculum.normalizeEscapedNewlines(content));
         }
       }
+    }
+    return matched.join('\n\n');
+  }
+
+  static Future<String> getCourseContentForSubject(String subjectId) async {
+    await _ensureLegacyMigration();
+    final subject = CurriculumSubject.byId(subjectId);
+    final db = await _database;
+    final lessons = await db.query(
+      'curriculum_lessons',
+      columns: ['subject', 'title', 'content'],
+      orderBy: 'id',
+    );
+    final books = await db.query(
+      'curriculum_books',
+      columns: ['path', 'content'],
+      orderBy: 'path',
+    );
+    final matched = <String>[];
+    for (final lesson in lessons) {
+      final lessonSubject = lesson['subject'] as String? ?? '';
+      if (!subject.matchesLessonSubject(lessonSubject)) continue;
+      final title = (lesson['title'] as String? ?? '').trim();
+      final content = AppCurriculum.normalizeEscapedNewlines(
+        (lesson['content'] as String? ?? '').trim(),
+      );
+      if (content.isNotEmpty)
+        matched.add(title.isEmpty ? content : '$title\n$content');
+    }
+    for (final book in books) {
+      final bookPath = book['path'] as String? ?? '';
+      if (!subject.matchesPath(bookPath)) continue;
+      final content = AppCurriculum.normalizeEscapedNewlines(
+        (book['content'] as String? ?? '').trim(),
+      );
+      if (content.isNotEmpty) matched.add(content);
     }
     return matched.join('\n\n');
   }
@@ -726,7 +936,10 @@ class AppStorage {
   static Future<List<Skill>> loadSkills() async {
     await _ensureLegacyMigration();
     final db = await _database;
-    final rows = await db.query('skills', orderBy: 'is_pinned DESC, rowid DESC');
+    final rows = await db.query(
+      'skills',
+      orderBy: 'is_pinned DESC, rowid DESC',
+    );
     return rows.map(Skill.fromMap).toList();
   }
 
@@ -745,11 +958,30 @@ class AppStorage {
   static Future<void> saveSkill(Skill skill) async {
     await _ensureLegacyMigration();
     final db = await _database;
-    await db.insert(
-      'skills',
-      skill.toMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await db.transaction((transaction) async {
+      final existing = await transaction.query(
+        'skills',
+        columns: ['id'],
+        where: 'id = ?',
+        whereArgs: [skill.id],
+        limit: 1,
+      );
+      if (existing.isEmpty) {
+        await transaction.insert(
+          'skills',
+          skill.toMap(),
+          conflictAlgorithm: ConflictAlgorithm.abort,
+        );
+      } else {
+        await transaction.update(
+          'skills',
+          skill.toMap(),
+          where: 'id = ?',
+          whereArgs: [skill.id],
+          conflictAlgorithm: ConflictAlgorithm.abort,
+        );
+      }
+    });
   }
 
   static Future<void> deleteSkill(String id) async {
@@ -775,7 +1007,11 @@ class CurriculumSyncResult {
   final String? error;
   final List<String> files;
 
-  const CurriculumSyncResult({this.updatedAt, this.error, this.files = const []});
+  const CurriculumSyncResult({
+    this.updatedAt,
+    this.error,
+    this.files = const [],
+  });
 
   bool get succeeded => updatedAt != null;
 }

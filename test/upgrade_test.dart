@@ -1,9 +1,12 @@
 import 'dart:convert';
 
+import 'package:flutter/material.dart' show TextDirection;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:arabic_ai_tutor/models/curriculum.dart';
+import 'package:arabic_ai_tutor/models/curriculum_questions.dart';
 import 'package:arabic_ai_tutor/models/curriculum_subject.dart';
 import 'package:arabic_ai_tutor/models/skill.dart';
+import 'package:arabic_ai_tutor/utils/assistant_text.dart';
 
 void main() {
   test('lists all 7 curriculum subjects with proper pill titles', () {
@@ -24,7 +27,11 @@ void main() {
         'grade': 'الصف الأول الثانوي',
         'system_instructions': {'tutor': 'تعليمات', 'debate': 'حوار'},
         'lessons': [
-          {'subject': 'النحو', 'title': 'كان وأخواتها', 'content': 'ترفع المبتدأ.'},
+          {
+            'subject': 'النحو',
+            'title': 'كان وأخواتها',
+            'content': 'ترفع المبتدأ.',
+          },
         ],
         'books': {
           'English.md': '# Unit 1\n| English | Arabic |\n| --- | --- |\n| heritage | تراث |',
@@ -55,7 +62,12 @@ void main() {
         'grade': 'الصف الأول الثانوي',
         'system_instructions': {'tutor': 'تعليمات', 'debate': 'حوار'},
         'lessons': [
-          {'subject': 'العلوم المتكاملة', 'title': 'Water', 'content': '| Question | Answer |\n| --- | --- |\n| hydration | إماهة |'},
+          {
+            'subject': 'العلوم المتكاملة',
+            'title': 'Water',
+            'content':
+                '| Question | Answer |\n| --- | --- |\n| hydration | إماهة |',
+          },
         ],
         'books': {
           'English.md': '# Vocabulary\n| English | Arabic |\n| --- | --- |\n| heritage | تراث |',
@@ -83,6 +95,8 @@ void main() {
       name: 'مدرس رياضيات',
       description: 'يشرح خطوة بخطوة',
       instructions: 'حل المسائل بدقة.',
+      subjectId: 'math',
+      code: 'calc',
       isPinned: true,
       icon: 'calculate',
     );
@@ -92,7 +106,44 @@ void main() {
     expect(restored.name, 'مدرس رياضيات');
     expect(restored.description, 'يشرح خطوة بخطوة');
     expect(restored.instructions, 'حل المسائل بدقة.');
+    expect(restored.subjectId, 'math');
+    expect(restored.code, 'calc');
     expect(restored.isPinned, isTrue);
     expect(restored.icon, 'calculate');
+  });
+
+  test(
+    'removes offline standalone periods and detects the first letter direction',
+    () {
+      expect(
+        AssistantText.formatOfflineResponse('1. a) revolves\n.\n2. b) rotates'),
+        '1. a) revolves\n2. b) rotates',
+      );
+      expect(
+        AssistantText.offlineDirectionFor('1. a) revolves'),
+        TextDirection.ltr,
+      );
+      expect(
+        AssistantText.offlineDirectionFor('2. الإجابة'),
+        TextDirection.rtl,
+      );
+    },
+  );
+
+  test('builds four welcome questions from loaded curriculum terms only', () {
+    final questions = CurriculumQuestions.fromContent('''
+# UNIT 1: Egypt's Heritage
+| English | Arabic |
+| --- | --- |
+| heritage (n) | تراث |
+| identity (n) | هوية |
+| merchant (n) | تاجر |
+| monument (n) | أثر |
+''');
+
+    expect(questions, hasLength(4));
+    expect(questions, contains('What does "heritage" mean in Arabic?'));
+    expect(questions, contains('What does "identity" mean in Arabic?'));
+    expect(CurriculumQuestions.fromContent('  '), isEmpty);
   });
 }

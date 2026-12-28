@@ -36,7 +36,9 @@ class MessageBubble extends StatelessWidget {
     final rawText = msg['text'] as String? ?? '';
     final text = isUser ? rawText : AppCurriculum.normalizeEscapedNewlines(rawText);
     final imageData = _imageData();
+    final pdfNames = _pdfNames();
     final isStreamingThis = isLastAi && isLoading;
+    final isOfflineResponse = !isUser && msg['modelId'] == 'offline-model';
 
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0, end: 1),
@@ -50,13 +52,21 @@ class MessageBubble extends StatelessWidget {
         ),
       ),
       child: isUser
-          ? _buildUserBubble(context, text, imageData, colorScheme, isDark)
+          ? _buildUserBubble(
+              context,
+              text,
+              imageData,
+              pdfNames,
+              colorScheme,
+              isDark,
+            )
           : _buildAiResponseContainer(
               context,
               text,
               colorScheme,
               isDark,
               isStreamingThis,
+              isOfflineResponse,
             ),
     );
   }
@@ -65,6 +75,7 @@ class MessageBubble extends StatelessWidget {
     BuildContext context,
     String text,
     List<String> imageData,
+    List<String> pdfNames,
     ColorScheme colorScheme,
     bool isDark,
   ) {
@@ -121,6 +132,51 @@ class MessageBubble extends StatelessWidget {
                         ],
                       ),
                     ),
+                  if (pdfNames.isNotEmpty)
+                    Padding(
+                      padding: EdgeInsets.only(bottom: text.isNotEmpty ? 8 : 4),
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final name in pdfNames)
+                            Container(
+                              constraints: const BoxConstraints(maxWidth: 220),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 7,
+                              ),
+                              decoration: BoxDecoration(
+                                color: bubbleColor,
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.picture_as_pdf_outlined,
+                                    size: 17,
+                                    color: colorScheme.error,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Flexible(
+                                    child: Text(
+                                      name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontFamily: 'Cairo',
+                                        color: colorScheme.onSurface,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
                   if (text.isNotEmpty)
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
@@ -164,6 +220,7 @@ class MessageBubble extends StatelessWidget {
     ColorScheme colorScheme,
     bool isDark,
     bool isStreamingThis,
+    bool isOfflineResponse,
   ) {
     final muted = colorScheme.onSurfaceVariant.withValues(alpha: 0.78);
     final accent = isDark ? const Color(0xFF38BDF8) : const Color(0xFF0284C7);
@@ -299,6 +356,7 @@ class MessageBubble extends StatelessWidget {
                       text.isEmpty ? '...' : text,
                       colorScheme,
                       isDark,
+                      isOfflineResponse: isOfflineResponse,
                     ),
                   ),
                 );
@@ -346,10 +404,21 @@ class MessageBubble extends StatelessWidget {
         return image['imageBase64'] as String? ?? '';
       }).where((value) => value.isNotEmpty).toList();
     }
+
     if (msg['imagePath'] is String) return ['file:${msg['imagePath']}'];
     return msg['imageBase64'] is String
         ? [msg['imageBase64'] as String]
         : const [];
+  }
+
+  List<String> _pdfNames() {
+    final pdfs = msg['pdfs'];
+    if (pdfs is! List) return const [];
+    return pdfs
+        .whereType<Map>()
+        .map((pdf) => pdf['name'] as String? ?? '')
+        .where((name) => name.isNotEmpty)
+        .toList(growable: false);
   }
 
   Widget _imageWidget(
@@ -395,8 +464,9 @@ class MessageBubble extends StatelessWidget {
     BuildContext context,
     String text,
     ColorScheme colorScheme,
-    bool isDark,
-  ) {
+    bool isDark, {
+    bool isOfflineResponse = false,
+  }) {
     final accent = isDark ? const Color(0xFF38BDF8) : const Color(0xFF0284C7);
     if (text.contains('**الكلمة / Word:**')) {
       return Container(
@@ -607,7 +677,11 @@ class MessageBubble extends StatelessWidget {
     };
 
     final paragraphs = _splitParagraphsPreservingBlocks(normalizedLatex)
-        .expand(_splitParagraphsByDirection)
+        .expand(
+          (paragraph) => isOfflineResponse
+              ? _splitOfflineParagraphsByDirection(paragraph)
+              : _splitParagraphsByDirection(paragraph),
+        )
         .toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -616,17 +690,50 @@ class MessageBubble extends StatelessWidget {
           if (paragraphs[i].trim().isNotEmpty)
             Padding(
               padding: EdgeInsets.only(bottom: i == paragraphs.length - 1 ? 0 : 12),
-              child: Directionality(
-                textDirection: _directionFor(paragraphs[i].trim()),
-                child: MarkdownBody(
-                  data: paragraphs[i].trim(),
-                  selectable: true,
-                  styleSheet: styleSheet,
-                  extensionSet: extensionSet,
-                  builders: builders,
-                ),
-              ),
+              child: isOfflineResponse
+                  ? _buildOfflineParagraph(
+                      paragraphs[i].trim(),
+                      styleSheet,
+                      extensionSet,
+                      builders,
+                    )
+                  : Directionality(
+                      textDirection: _directionFor(paragraphs[i].trim()),
+                      child: MarkdownBody(
+                        data: paragraphs[i].trim(),
+                        selectable: true,
+                        styleSheet: styleSheet,
+                        extensionSet: extensionSet,
+                        builders: builders,
+                      ),
+                    ),
             ),
+      ],
+    );
+  }
+
+  Widget _buildOfflineParagraph(
+    String text,
+    MarkdownStyleSheet styleSheet,
+    md.ExtensionSet extensionSet,
+    Map<String, MarkdownElementBuilder> builders,
+  ) {
+    final direction = AssistantText.offlineDirectionFor(text);
+    return Row(
+      textDirection: direction,
+      children: [
+        Expanded(
+          child: Directionality(
+            textDirection: direction,
+            child: MarkdownBody(
+              data: text,
+              selectable: true,
+              styleSheet: styleSheet,
+              extensionSet: extensionSet,
+              builders: builders,
+            ),
+          ),
+        ),
       ],
     );
   }
@@ -723,6 +830,31 @@ class MessageBubble extends StatelessWidget {
 
     for (final line in lines) {
       final lineDirection = _directionFor(line);
+      if (direction != null && direction != lineDirection) flush();
+      if (buffer.isNotEmpty) buffer.writeln();
+      buffer.write(line);
+      direction = lineDirection;
+    }
+    flush();
+    return result;
+  }
+
+  List<String> _splitOfflineParagraphsByDirection(String paragraph) {
+    if (paragraph.startsWith('```') || paragraph.startsWith(r'$$')) {
+      return [paragraph];
+    }
+    final result = <String>[];
+    final buffer = StringBuffer();
+    TextDirection? direction;
+
+    void flush() {
+      final content = buffer.toString().trim();
+      if (content.isNotEmpty) result.add(content);
+      buffer.clear();
+    }
+
+    for (final line in paragraph.split('\n')) {
+      final lineDirection = AssistantText.offlineDirectionFor(line);
       if (direction != null && direction != lineDirection) flush();
       if (buffer.isNotEmpty) buffer.writeln();
       buffer.write(line);

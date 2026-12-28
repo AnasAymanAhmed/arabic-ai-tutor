@@ -1,10 +1,14 @@
 import 'package:flutter/material.dart';
 
+import 'curriculum_subject.dart';
+
 class Skill {
   final String id;
   final String name;
   final String description;
   final String instructions;
+  final String subjectId;
+  final String code;
   final bool isPinned;
   final String icon;
 
@@ -13,6 +17,8 @@ class Skill {
     required this.name,
     required this.description,
     required this.instructions,
+    this.subjectId = 'arabic',
+    this.code = '',
     this.isPinned = false,
     this.icon = 'auto_awesome',
   });
@@ -22,6 +28,8 @@ class Skill {
     String? name,
     String? description,
     String? instructions,
+    String? subjectId,
+    String? code,
     bool? isPinned,
     String? icon,
   }) {
@@ -30,6 +38,8 @@ class Skill {
       name: name ?? this.name,
       description: description ?? this.description,
       instructions: instructions ?? this.instructions,
+      subjectId: subjectId ?? this.subjectId,
+      code: code ?? this.code,
       isPinned: isPinned ?? this.isPinned,
       icon: icon ?? this.icon,
     );
@@ -40,6 +50,8 @@ class Skill {
         'name': name,
         'description': description,
         'instructions': instructions,
+        'subject_id': subjectId,
+        'code': code,
         'is_pinned': isPinned ? 1 : 0,
         'icon': icon,
       };
@@ -49,6 +61,8 @@ class Skill {
         name: map['name']?.toString() ?? '',
         description: map['description']?.toString() ?? '',
         instructions: map['instructions']?.toString() ?? '',
+        subjectId: map['subject_id']?.toString() ?? 'arabic',
+        code: map['code']?.toString() ?? '',
         isPinned: (map['is_pinned'] as int? ?? 0) == 1,
         icon: map['icon']?.toString() ?? 'auto_awesome',
       );
@@ -69,4 +83,6 @@ class Skill {
   };
 
   IconData get iconData => iconOptions[icon] ?? Icons.auto_awesome_rounded;
+
+  CurriculumSubject get subject => CurriculumSubject.byId(subjectId);
 }

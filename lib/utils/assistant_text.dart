@@ -6,7 +6,10 @@ class AssistantText {
 
   static String formatOfflineResponse(String text) {
     final normalized = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
-    final lines = normalized.split('\n');
+    final lines = normalized
+        .split('\n')
+        .where((line) => !RegExp(r'^\s*\.\s*$').hasMatch(line))
+        .toList(growable: false);
     var first = 0;
     var last = lines.length;
     while (first < last && lines[first].trim().isEmpty) {
@@ -16,6 +19,18 @@ class AssistantText {
       last--;
     }
     return lines.sublist(first, last).join('\n');
+  }
+
+  static TextDirection offlineDirectionFor(String text) {
+    final firstLetter = RegExp(
+      r'\p{L}',
+      unicode: true,
+    ).firstMatch(text)?.group(0);
+    if (firstLetter == null) return TextDirection.rtl;
+    return RegExp(r'[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]')
+            .hasMatch(firstLetter)
+        ? TextDirection.rtl
+        : TextDirection.ltr;
   }
 
   static TextDirection directionFor(String text) {
