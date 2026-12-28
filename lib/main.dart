@@ -1,7 +1,5 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -9,12 +7,10 @@ import 'package:flutter/services.dart';
 import 'models/chat_attachment.dart';
 import 'models/curriculum_subject.dart';
 import 'models/skill.dart';
-import 'services/ai_service.dart';
-import 'services/offline_ai_service.dart';
+import 'controllers/chat_controller.dart';
+import 'services/research_service.dart';
 import 'storage/app_storage.dart';
-import 'storage/chat_image_storage.dart';
 import 'utils/assistant_text.dart';
-import 'utils/chat_history.dart';
 import 'screens/settings_page.dart';
 import 'widgets/message_bubble.dart';
 import 'widgets/chat_drawer.dart';
@@ -145,42 +141,47 @@ class ChatScreen extends StatefulWidget {
 }
 
 class _ChatScreenState extends State<ChatScreen> {
-  String selectedModel = 'curriculum-mode';
-  CurriculumSubject _selectedSubject = CurriculumSubject.arabic;
-  List<Skill> _pinnedSkills = [];
-  List<Skill> _allSkills = [];
+  final ChatController _chatController = ChatController();
+  String get selectedModel => _chatController.selectedModel;
+  set selectedModel(String value) => _chatController.selectedModel = value;
+  ResearchPath get _researchPath => _chatController.researchPath;
+  set _researchPath(ResearchPath value) => _chatController.researchPath = value;
+  ResearchDepth get _researchDepth => _chatController.researchDepth;
+  set _researchDepth(ResearchDepth value) =>
+      _chatController.researchDepth = value;
+  CurriculumSubject get _selectedSubject => _chatController.selectedSubject;
+  set _selectedSubject(CurriculumSubject value) =>
+      _chatController.selectedSubject = value;
+  List<Skill> get _pinnedSkills => _chatController.pinnedSkills;
+  List<Skill> get _allSkills => _chatController.allSkills;
   final GlobalKey _modePillKey = GlobalKey();
   final TextEditingController _controller = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   final GlobalKey<ChatInputState> _chatInputKey = GlobalKey<ChatInputState>();
-  List<Map<String, dynamic>> _sessions = [];
-  Map<String, dynamic> _settings = {};
-  Map<String, dynamic>? _activeChat;
-  bool _isLoading = false;
-  bool _isPreparingMessage = false;
+  List<Map<String, dynamic>> get _sessions => _chatController.sessionRecords;
+  Map<String, dynamic> get _settings => _chatController.settings;
+  Map<String, dynamic>? get _activeChat => _chatController.activeChat;
+  set _activeChat(Map<String, dynamic>? value) =>
+      _chatController.setActiveChat(value);
+  bool get _isLoading => _chatController.isLoading;
+  set _isLoading(bool value) => _chatController.isLoading = value;
+  bool get _isPreparingMessage => _chatController.isPreparingMessage;
+  set _isPreparingMessage(bool value) =>
+      _chatController.isPreparingMessage = value;
   bool _showScrollBtn = false;
   bool _isScrolled = false;
-  StreamSubscription<String>? _streamSub;
-  Timer? _responseFlushTimer;
-  final StringBuffer _streamResponseDeltas = StringBuffer();
-  String _streamResponseSnapshot = '';
-  bool _streamResponseIsDelta = false;
-  bool _streamResponseRemoveBranding = true;
-  Map<String, dynamic>? _streamTargetChat;
-  List? _streamTargetMessages;
-  int? _streamTargetMessageIndex;
-  int? _streamTargetGeneration;
   StreamSubscription<List<SharedMediaFile>>? _sharingSubscription;
   bool _initialShareHandled = false;
   final List<List<SharedMediaFile>> _queuedShareEvents = [];
   final List<SharedMediaFile> _pendingSharedImages = [];
   Timer? _draftTimer;
-  int _sessionSelectionGeneration = 0;
-  int _streamGeneration = 0;
-
   @override
   void initState() {
     super.initState();
+    _chatController.addListener(_onChatControllerChanged);
+    _chatController
+      ..isNearBottom = _isNearBottom
+      ..onFollowOutput = _scrollToBottom;
     _controller.addListener(_scheduleDraftSave);
     _initData();
     _scrollController.addListener(() {
@@ -214,77 +215,37 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _initData() async {
-    await AppStorage.loadCachedCurriculum();
-    await OfflineAiService.discoverModelOnStartup();
-    unawaited(
-      AppStorage.syncCurriculumIfDue().then((result) {
-      if (result != null && !result.succeeded) {
-        debugPrint('تعذر تحديث المنهج تلقائيًا: ${result.error}');
-      }
-      }),
-    );
-    final s = await AppStorage.loadSessions();
-    final cfg = await AppStorage.loadSettings();
-    final draft = await AppStorage.loadDraft();
-    final pinned = await AppStorage.loadPinnedSkills();
-    final skills = await AppStorage.loadSkills();
+    final draft = await _chatController.initialize();
     if (!mounted) return;
     _controller.value = TextEditingValue(
       text: draft,
       selection: TextSelection.collapsed(offset: draft.length),
     );
-    setState(() {
-      _sessions = s;
-      _settings = cfg;
-      _pinnedSkills = pinned;
-      _allSkills = skills;
-      _activeChat = _newEmptyChat();
-    });
+    setState(() {});
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_processPendingSharedImages());
     });
   }
 
   Future<void> _refreshSkills() async {
-    final pinned = await AppStorage.loadPinnedSkills();
-    final skills = await AppStorage.loadSkills();
-    if (!mounted) return;
-    setState(() {
-      _pinnedSkills = pinned;
-      _allSkills = skills;
-    });
+    await _chatController.refreshSkills();
+  }
+
+  void _onChatControllerChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
     _draftTimer?.cancel();
-    _responseFlushTimer?.cancel();
     _saveDraft(_controller.text);
     _sharingSubscription?.cancel();
-    _responseFlushTimer?.cancel();
-    _responseFlushTimer = null;
-    _streamGeneration++;
-    final streamChat = _streamTargetChat;
-    final streamMessages = _streamTargetMessages;
-    final streamIndex = _streamTargetMessageIndex;
-    if (streamChat != null &&
-        streamMessages != null &&
-        streamIndex != null &&
-        streamIndex < streamMessages.length) {
-      final response = _streamResponseIsDelta
-          ? _streamResponseDeltas.toString()
-          : _streamResponseSnapshot;
-      streamMessages[streamIndex]['text'] = _streamResponseRemoveBranding
-          ? AssistantText.removeGeminiBranding(response)
-          : response;
-      unawaited(AppStorage.saveSession(streamChat));
-    }
-    unawaited(_streamSub?.cancel());
-    _streamSub = null;
-    _clearStreamTarget();
     _controller.removeListener(_scheduleDraftSave);
     _controller.dispose();
     _scrollController.dispose();
+    _chatController
+      ..removeListener(_onChatControllerChanged)
+      ..dispose();
     super.dispose();
   }
 
@@ -297,11 +258,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   void _saveDraft(String draft) {
-    unawaited(
-      AppStorage.saveDraft(draft).catchError((Object error) {
-        debugPrint('تعذر حفظ مسودة السؤال: $error');
-      }),
-    );
+    unawaited(_chatController.saveDraft(draft));
   }
 
   Future<void> _loadInitialSharedMedia() async {
@@ -390,159 +347,34 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  Map<String, dynamic> _newEmptyChat() => {
-        'id': DateTime.now().millisecondsSinceEpoch.toString(),
-        'title': 'محادثة جديدة',
-        'pinned': false,
-        'messages': <Map<String, dynamic>>[],
-        'messagesLoaded': true,
-      };
+  Map<String, dynamic> _newEmptyChat() => _chatController.createEmptyChat();
 
-  Future<void> _selectSession(Map<String, dynamic> session) async {
-    if (_activeChat?['id'] == session['id']) return;
-    final generation = ++_sessionSelectionGeneration;
-    final previousChat = _activeChat;
-    if (previousChat != null) await _unloadSession(previousChat);
-    if (!mounted || generation != _sessionSelectionGeneration) return;
-    if (session['messagesLoaded'] != true) {
-      final messages = await AppStorage.loadSessionMessages(
-        session['id'].toString(),
+  Future<void> _selectSession(Map<String, dynamic> session) =>
+      _chatController.selectSession(
+        session,
+        beforeSwitch: _unloadSession,
+        onSelected: _scrollToBottom,
       );
-      if (!mounted || generation != _sessionSelectionGeneration) return;
-      session['messages'] = messages;
-      session['messagesLoaded'] = true;
-    }
-    if (mounted) {
-      setState(() => _activeChat = session);
-      _scrollToBottom();
-    }
-  }
 
   void _startNewChat() {
-    _sessionSelectionGeneration++;
-    final previousChat = _activeChat;
-    if (previousChat != null) unawaited(_unloadSession(previousChat));
+    _chatController.startNewChat(beforeSwitch: _unloadSession);
     setState(() {
-      _activeChat = _newEmptyChat();
       _showScrollBtn = false;
     });
   }
 
   Future<void> _unloadSession(Map<String, dynamic> session) async {
-    if (session['messagesLoaded'] != true || !_sessions.contains(session))
-      return;
-    if (_isLoading && identical(session, _activeChat)) {
-      _flushStreamResponse();
-      _streamGeneration++;
-      await _streamSub?.cancel();
-      _streamSub = null;
-      _responseFlushTimer?.cancel();
-      _responseFlushTimer = null;
-      _clearStreamTarget();
-      _isLoading = false;
-      if (mounted) setState(() {});
-    }
-    await AppStorage.saveSession(session);
-    session['messages'] = <Map<String, dynamic>>[];
-    session['messagesLoaded'] = false;
-  }
-
-  void _stopGeneration() {
-    _flushStreamResponse();
-    _streamGeneration++;
-    _streamSub?.cancel();
-    _streamSub = null;
-    _responseFlushTimer?.cancel();
-    _responseFlushTimer = null;
-    _clearStreamTarget();
-    setState(() {
-      _isLoading = false;
-      if (_activeChat != null) {
-        final msgs = _activeChat!['messages'] as List?;
-        if (msgs != null && msgs.isNotEmpty) {
-          final last = msgs.last;
-          if (last['role'] == 'ai' &&
-              (last['text'] == null ||
-                  (last['text'] as String).trim().isEmpty)) {
-            msgs.removeLast();
-          }
-        }
-      }
-    });
-    final chat = _activeChat;
-    if (chat != null) unawaited(AppStorage.saveSession(chat));
-  }
-
-  void _clearStreamTarget() {
-    _streamTargetChat = null;
-    _streamTargetMessages = null;
-    _streamTargetMessageIndex = null;
-    _streamTargetGeneration = null;
-  }
-
-  void _queueStreamUpdate(String partial) {
-    if (_streamResponseIsDelta) {
-      _streamResponseDeltas.write(partial);
-    } else {
-      _streamResponseSnapshot = partial;
-    }
-    if (!_streamResponseRemoveBranding) {
-      _flushStreamResponse();
-      return;
-    }
-    if (_responseFlushTimer?.isActive == true) return;
-    _responseFlushTimer = Timer(
-      const Duration(milliseconds: 70),
-      () => _flushStreamResponse(),
+    await _chatController.unloadSession(
+      session,
+      cancelResearch: () => _cancelActiveResearch(session),
     );
   }
 
-  void _flushStreamResponse({bool finish = false}) {
-    _responseFlushTimer?.cancel();
-    _responseFlushTimer = null;
+  void _stopGeneration() =>
+      unawaited(_chatController.stopGeneration());
 
-    final chat = _streamTargetChat;
-    final messages = _streamTargetMessages;
-    final index = _streamTargetMessageIndex;
-    final generation = _streamTargetGeneration;
-    if (!mounted ||
-        chat == null ||
-        messages == null ||
-        index == null ||
-        generation != _streamGeneration ||
-        !identical(_activeChat, chat) ||
-        index >= messages.length) {
-      if (finish) _clearStreamTarget();
-      return;
-    }
-
-    final response = _streamResponseIsDelta
-        ? _streamResponseDeltas.toString()
-        : _streamResponseSnapshot;
-    final displayedResponse = _streamResponseRemoveBranding
-        ? AssistantText.removeGeminiBranding(response)
-        : response;
-    final followOutput = _isNearBottom();
-    final previousPixels = _scrollController.hasClients
-        ? _scrollController.position.pixels
-        : null;
-    setState(() {
-      messages[index]['text'] = displayedResponse;
-      if (finish) _isLoading = false;
-    });
-    if (followOutput) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_scrollController.hasClients &&
-            previousPixels != null &&
-            (_scrollController.position.pixels - previousPixels).abs() < 2) {
-          _scrollController.jumpTo(
-            _scrollController.position.maxScrollExtent,
-          );
-        }
-      });
-    }
-    if (finish) _clearStreamTarget();
-  }
+  void _cancelActiveResearch(Map<String, dynamic> chat) =>
+      _chatController.cancelResearch(chat);
 
   void _scrollToBottom() {
     Future.delayed(const Duration(milliseconds: 80), () {
@@ -563,99 +395,22 @@ class _ChatScreenState extends State<ChatScreen> {
         100;
   }
 
-  String _friendlyAiError(Object error) {
-    if (error is TimeoutException) return 'انتهت مهلة الاتصال. حاول مرة أخرى.';
-    if (error is StateError &&
-        error.message.toString().contains('مفتاح API')) {
-      return error.message.toString();
-    }
-    final message = error.toString().toLowerCase();
-    if (message.contains('socket') ||
-        message.contains('network') ||
-        message.contains('connection') ||
-        message.contains('unreachable')) {
-      return 'تعذر الاتصال بالإنترنت. تحقق من اتصالك ثم حاول مرة أخرى.';
-    }
-    if (message.contains('api key') ||
-        message.contains('apikey') ||
-        message.contains('unauthenticated') ||
-        message.contains('permission_denied') ||
-        message.contains('401') ||
-        message.contains('403')) {
-      return 'مفتاح Gemini غير صالح أو لا يملك صلاحية الاستخدام. راجعه من الإعدادات.';
-    }
-    return 'تعذر الحصول على إجابة الآن. تحقق من اتصال الإنترنت ومفتاح Gemini ثم حاول مرة أخرى.';
-  }
-
   Future<List<ChatAttachment>> _attachmentsFromMessage(
     Map<String, dynamic> message,
-  ) async {
-    final attachments = <ChatAttachment>[];
-    final images = message['images'];
-    if (images is List) {
-      for (final image in images) {
-        if (image is Map && attachments.length < 20) {
-          final bytes = image['imagePath'] is String
-              ? await File(image['imagePath'] as String).readAsBytes()
-              : image['imageBase64'] is String
-                  ? base64Decode(image['imageBase64'] as String)
-                  : null;
-          if (bytes != null) {
-            attachments.add(
-              ChatAttachment(
-              bytes: bytes,
-              mimeType: image['imageMimeType'] as String? ?? 'image/jpeg',
-              sourcePath: image['imagePath'] as String?,
-                fileName: image['fileName'] as String?,
-                pdfName: image['pdfName'] as String?,
-              ),
+  ) =>
+      _chatController.attachmentsFromMessage(message);
+
+  Future<void> _cleanupImages(Iterable<dynamic> messages) =>
+      _chatController.cleanupImages(
+        messages,
+        onError: (message) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(message)),
             );
           }
-        }
-      }
-    }
-    if (attachments.isEmpty &&
-        (message['imagePath'] is String || message['imageBase64'] is String)) {
-      attachments.add(
-        ChatAttachment(
-          bytes: message['imagePath'] is String
-              ? await File(message['imagePath'] as String).readAsBytes()
-              : base64Decode(message['imageBase64'] as String),
-          mimeType: message['imageMimeType'] as String? ?? 'image/jpeg',
-          sourcePath: message['imagePath'] as String?,
-        ),
+        },
       );
-    }
-    final pdfs = message['pdfs'];
-    if (pdfs is List) {
-      for (final pdf in pdfs) {
-        if (pdf is Map) {
-          attachments.add(
-            ChatAttachment(
-              bytes: Uint8List(0),
-              mimeType: 'application/pdf',
-              fileName: pdf['name'] as String? ?? 'ملف PDF',
-              textContent: pdf['text'] as String? ?? '',
-            ),
-          );
-        }
-      }
-    }
-    return attachments;
-  }
-
-  Future<void> _cleanupImages(Iterable<dynamic> messages) async {
-    try {
-      await ChatImageStorage.deleteFromMessages(messages);
-    } catch (error) {
-      debugPrint('تعذر حذف بعض ملفات الصور المحفوظة: $error');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('تعذر حذف بعض ملفات الصور من الجهاز.')),
-        );
-      }
-    }
-  }
 
   Future<void> _regenerateMessage(
     Map<String, dynamic> userMessage,
@@ -679,359 +434,140 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  Future<void> _sendResearchMessage({
+    required String text,
+    int? editIndex,
+    required List<ChatAttachment> attachments,
+  }) =>
+      _chatController.sendResearchMessage(
+        text: text,
+        editIndex: editIndex,
+        attachments: attachments,
+        clearComposer: () {
+          _draftTimer?.cancel();
+          _controller.clear();
+        },
+        scrollToBottom: _scrollToBottom,
+        showMessage: (message) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(message)),
+            );
+          }
+        },
+        onExportRequest: _handleResearchAction,
+      );
+
+  Future<void> _editResearchPlan(Map<String, dynamic> message) async {
+    final controller = TextEditingController(
+      text: message['researchPlan'] as String? ?? message['text'] as String? ?? '',
+    );
+    final edited = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('تعديل خطة البحث'),
+        content: TextField(
+          controller: controller,
+          minLines: 5,
+          maxLines: 12,
+          decoration: const InputDecoration(
+            hintText: 'عدّل المحاور قبل بدء التنفيذ',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, controller.text.trim()),
+            child: const Text('حفظ الخطة'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (edited == null || edited.isEmpty || !mounted) return;
+    setState(() {
+      message['text'] = edited;
+    });
+    await _chatController.updateResearchPlan(message);
+  }
+
+  Future<void> _executeResearchPlan(Map<String, dynamic> message) =>
+      _chatController.executeResearchPlan(
+        message,
+        showMessage: (message) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(message)),
+            );
+          }
+        },
+      );
+
+  Future<void> _handleResearchAction(
+    String action,
+    Map<String, dynamic> message,
+  ) async {
+    if (action == 'edit-plan') {
+      unawaited(_editResearchPlan(message));
+    } else if (action == 'execute-plan') {
+      unawaited(_executeResearchPlan(message));
+    }
+    await _chatController.handleResearchExportAction(
+      action,
+      message,
+      title: _activeChat?['title'] as String? ?? 'بحث ذاكرلي',
+      showMessage: (message) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(message)),
+          );
+        }
+      },
+    );
+  }
+
   Future<void> _sendMessage({
     String? customText,
     int? editIndex,
     List<ChatAttachment> attachments = const [],
-  }) async {
-    final text = (customText ?? _controller.text).trim();
-    final modelId = selectedModel;
-    final hasPdfAttachment = attachments.any(
-      (attachment) => attachment.isPdfText || attachment.isPdfPage,
-    );
-    if (hasPdfAttachment &&
-        modelId != 'general-mode' &&
-        modelId != 'curriculum-mode') {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            modelId == 'offline-model'
-                ? 'لا يمكن إرفاق ملفات PDF في وضع الأوفلاين.'
-                : 'إرفاق PDF متاح في نماذج الأونلاين فقط.',
-          ),
+  }) =>
+      _chatController.sendMessage(
+        text: customText ?? _controller.text,
+        editIndex: editIndex,
+        attachments: attachments,
+        sendResearchMessage: (text, editIndex, attachments) =>
+            _sendResearchMessage(
+          text: text,
+          editIndex: editIndex,
+          attachments: attachments,
         ),
-      );
-      return;
-    }
-    final selectedAttachments = attachments
-        .take(modelId == 'offline-model' ? 4 : 20)
-        .toList(growable: false);
-    final skillForThisMessage = _mentionedSkill(text, modelId);
-    final requestText = _textWithoutSkillMention(text, skillForThisMessage);
-    final modelText = _textForModel(requestText, selectedAttachments);
-    final imageAttachments = selectedAttachments
-        .where((attachment) => attachment.isImage)
-        .toList(growable: false);
-    if ((text.isEmpty && selectedAttachments.isEmpty) ||
-        _isLoading ||
-        _isPreparingMessage ||
-        _activeChat == null) {
-      return;
-    }
-    if (modelText.trim().isEmpty && imageAttachments.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('اكتب سؤالك بعد اختصار المهارة أو أرفق صورة.'),
-        ),
-      );
-      return;
-    }
-    final chat = _activeChat!;
-    final selectionGeneration = _sessionSelectionGeneration;
-    final msgs = chat['messages'] as List;
-    final oldMessages = editIndex == null
-        ? const <dynamic>[]
-        : msgs.sublist(editIndex).toList();
-    final savedImagePaths = <String>[];
-    final persistedImages = <Map<String, String>>[];
-    final persistedPdfs = <Map<String, String>>[
-      for (final attachment in selectedAttachments)
-        if (attachment.isPdfText)
-          {
-            'name': attachment.fileName ?? 'ملف PDF',
-            'text': attachment.textContent ?? '',
-          },
-    ];
-    _isPreparingMessage = true;
-    setState(() {});
-    try {
-      for (final attachment in imageAttachments) {
-        final imagePath = await ChatImageStorage.save(attachment.bytes);
-        savedImagePaths.add(imagePath);
-        persistedImages.add({
-          'imagePath': imagePath,
-          'imageMimeType': attachment.mimeType,
-          if (attachment.fileName != null) 'fileName': attachment.fileName!,
-          if (attachment.pdfName != null) 'pdfName': attachment.pdfName!,
-        });
-      }
-    } catch (_) {
-      _isPreparingMessage = false;
-      if (mounted) setState(() {});
-      await _cleanupImages([
-        for (final imagePath in savedImagePaths)
-          {
-            'images': [
-              {'imagePath': imagePath},
-            ],
-          },
-      ]);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('تعذر حفظ الصور المرفقة. حاول اختيارها مرة أخرى.'),
-          ),
-        );
-      }
-      return;
-    }
-    if (!mounted ||
-        !identical(_activeChat, chat) ||
-        selectionGeneration != _sessionSelectionGeneration) {
-      _isPreparingMessage = false;
-      if (mounted) setState(() {});
-      await _cleanupImages([
-        for (final imagePath in savedImagePaths)
-          {
-            'images': [
-              {'imagePath': imagePath},
-            ],
-          },
-      ]);
-      return;
-    }
-    if (oldMessages.isNotEmpty) await _cleanupImages(oldMessages);
-    _isPreparingMessage = false;
-
-    setState(() {
-      if (editIndex != null) msgs.removeRange(editIndex, msgs.length);
-      if (msgs.isEmpty) {
-        chat['title'] = text.isEmpty
-            ? selectedAttachments.any((attachment) => attachment.isPdfText)
-                  ? 'سؤال بملف PDF'
-                  : 'سؤال بصورة'
-            : text.length > 26
-                ? '${text.substring(0, 26)}...'
-                : text;
-        if (!_sessions.any((s) => s['id'] == chat['id'])) {
-          _sessions.insert(0, chat);
-          AppStorage.sortSessions(_sessions);
-        }
-      }
-      msgs.add({
-        'role': 'user',
-        'text': text,
-        'modelText': modelText,
-        if (persistedImages.isNotEmpty) 'images': persistedImages,
-        if (persistedPdfs.isNotEmpty) 'pdfs': persistedPdfs,
-      });
-      msgs.add({'role': 'ai', 'text': '', 'modelId': modelId});
-      _isLoading = true;
-      _controller.clear();
-      if (modelId != 'debate-mode') {
-        _settings['usageCount'] = (_settings['usageCount'] ?? 0) + 1;
-      }
-    });
-    _draftTimer?.cancel();
-    _saveDraft('');
-    AppStorage.saveSettings(_settings);
-    AppStorage.saveSession(chat);
-    _scrollToBottom();
-
-    final aiIdx = msgs.length - 1;
-    final generation = ++_streamGeneration;
-    _streamResponseDeltas.clear();
-    _streamResponseSnapshot = '';
-    _streamResponseIsDelta =
-        modelId == 'general-mode' || modelId == 'curriculum-mode';
-    _streamResponseRemoveBranding = modelId != 'debate-mode';
-    _streamTargetChat = chat;
-    _streamTargetMessages = msgs;
-    _streamTargetMessageIndex = aiIdx;
-    _streamTargetGeneration = generation;
-    final history = ChatHistory.forModel(
-      messages: msgs,
-      currentUserIndex: aiIdx - 1,
-      modelId: modelId,
-    )
-        .map((dynamic message) {
-          if (message is Map && message['modelText'] is String) {
-            return {...message, 'text': message['modelText']};
+        clearComposer: () {
+          _draftTimer?.cancel();
+          _controller.clear();
+        },
+        scrollToBottom: _scrollToBottom,
+        showMessage: (message) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(message)),
+            );
           }
-          return message;
-        })
-        .toList(growable: false);
-    _streamSub =
-        AiService.streamResponse(
-      modelId: modelId,
-      geminiGeneralKey: _settings['geminiGeneralKey'] ?? '',
-      geminiCurriculumKey1: _settings['geminiCurriculumKey1'] ?? '',
-      geminiCurriculumKey2: _settings['geminiCurriculumKey2'] ?? '',
-      customInstruction: _settings['customInstruction'] ?? '',
-          history: history,
-          userText: modelText,
-      subjectId: _selectedSubject.id,
-          activeSkill: skillForThisMessage,
-          attachments: imageAttachments,
-    ).listen(
-      (partial) {
-        if (!mounted ||
-            generation != _streamGeneration ||
-            !identical(_activeChat, chat) ||
-            aiIdx >= msgs.length) {
-          return;
-        }
-        _queueStreamUpdate(partial);
-      },
-      onError: (e) {
-        if (!mounted ||
-            generation != _streamGeneration ||
-            !identical(_activeChat, chat) ||
-            aiIdx >= msgs.length) {
-          return;
-        }
-        _responseFlushTimer?.cancel();
-        _responseFlushTimer = null;
-        final msgText = modelId == 'offline-model'
-            ? '⚠️ تعذر تشغيل النموذج المحلي بدون إنترنت.\n'
-                '${e is TimeoutException ? e.message : e}\n'
-                'تحقق من اختيار ملف النموذج ‎.task‎ من الإعدادات وسلامته، ثم حاول مجددًا.'
-            : e is StateError && e.message.toString().contains('النموذج')
-                ? e.message.toString()
-                : _friendlyAiError(e);
-        setState(() {
-          msgs[aiIdx]['text'] = _streamResponseRemoveBranding
-              ? AssistantText.removeGeminiBranding(msgText)
-              : msgText;
-          msgs[aiIdx]['isError'] = true;
-          _isLoading = false;
-        });
-        _streamSub = null;
-        _clearStreamTarget();
-        AppStorage.saveSession(chat);
-      },
-      onDone: () {
-        if (!mounted ||
-            generation != _streamGeneration ||
-            !identical(_activeChat, chat) ||
-            aiIdx >= msgs.length) {
-          return;
-        }
-        _flushStreamResponse(finish: true);
-        _streamSub = null;
-        AppStorage.saveSession(chat);
-      },
-    );
-  }
-
-  Skill? _mentionedSkill(String text, String modelId) {
-    if (modelId == 'debate-mode') return null;
-    final mentions = RegExp(
-      r'(?<![A-Za-z0-9_])@([A-Za-z][A-Za-z0-9_]{0,11})(?![A-Za-z0-9_])',
-      caseSensitive: false,
-    ).allMatches(text);
-    for (final mention in mentions) {
-      final code = mention.group(1)!.toLowerCase();
-      for (final skill in _allSkills) {
-        if (skill.code.toLowerCase() != code) continue;
-        if (modelId == 'general-mode' ||
-            skill.subjectId == _selectedSubject.id) {
-          return skill;
-        }
-      }
-    }
-    return null;
-  }
-
-  String _textWithoutSkillMention(String text, Skill? skill) {
-    if (skill == null) return text;
-    return text
-        .replaceAll(
-          RegExp(
-            r'(?<![A-Za-z0-9_])@' +
-                RegExp.escape(skill.code) +
-                r'(?![A-Za-z0-9_])',
-            caseSensitive: false,
-          ),
-          ' ',
-        )
-        .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
-        .trim();
-  }
-
-  String _textForModel(String text, List<ChatAttachment> attachments) {
-    final question = text.trim();
-    final boundedQuestion = question.length <=
-            ChatHistory.maxCurrentQuestionCharacters
-        ? question
-        : '${question.substring(
-            0,
-            ChatHistory.maxCurrentQuestionCharacters - 1,
-          ).trimRight()}…';
-    final sections = <String>[boundedQuestion];
-    var remaining = ChatHistory.maxCurrentPromptCharacters -
-        boundedQuestion.length;
-    for (final attachment in attachments) {
-      final extractedText = attachment.textContent?.trim() ?? '';
-      if (extractedText.isEmpty) continue;
-      if (remaining <= 0) break;
-      final header =
-          'نص الملف المرفق (${attachment.fileName ?? 'PDF'}):\n';
-      final separatorLength = sections.length == 1 ? 0 : 2;
-      final available = remaining - separatorLength - header.length;
-      if (available <= 0) break;
-      final boundedText = extractedText.length <= available
-          ? extractedText
-          : '${extractedText.substring(
-              0,
-              available - 1,
-            ).trimRight()}…';
-      sections.add(
-        '$header$boundedText',
+        },
       );
-      remaining -= separatorLength + header.length + boundedText.length;
-    }
-    return sections.where((section) => section.isNotEmpty).join('\n\n');
-  }
 
-  Future<void> _deleteSession(Map<String, dynamic> session) async {
-    final sessionId = session['id'].toString();
-    final messages = session['messagesLoaded'] == true
-        ? (session['messages'] as List? ?? const <dynamic>[])
-        : await AppStorage.loadSessionMessages(sessionId);
-    if (identical(_activeChat, session)) {
-      _flushStreamResponse();
-      _streamGeneration++;
-      await _streamSub?.cancel();
-      _streamSub = null;
-      _responseFlushTimer?.cancel();
-      _responseFlushTimer = null;
-      _clearStreamTarget();
-      _isLoading = false;
-    }
-    await _cleanupImages(messages);
-    if (!mounted) return;
-    setState(() {
-      _sessions.remove(session);
-      if (identical(_activeChat, session)) _activeChat = _newEmptyChat();
-    });
-    await AppStorage.deleteSession(sessionId);
-  }
-
-  Future<void> _clearAllSessions() async {
-    _streamGeneration++;
-    await _streamSub?.cancel();
-    _streamSub = null;
-    _responseFlushTimer?.cancel();
-    _responseFlushTimer = null;
-    _clearStreamTarget();
-    _isLoading = false;
-    final allMessages = <dynamic>[];
-    for (final session in _sessions) {
-      allMessages.addAll(
-        session['messagesLoaded'] == true
-            ? (session['messages'] as List? ?? const <dynamic>[])
-            : await AppStorage.loadSessionMessages(session['id'].toString()),
+  Future<void> _deleteSession(Map<String, dynamic> session) =>
+      _chatController.deleteSession(
+        session,
+        cleanupImages: _cleanupImages,
       );
-    }
-    await _cleanupImages(allMessages);
-    if (!mounted) return;
-    setState(() {
-      _sessions.clear();
-      _activeChat = _newEmptyChat();
-    });
-    await AppStorage.clearSessions();
-  }
+
+  Future<void> _clearAllSessions() => _chatController.clearAllSessions(
+        cleanupImages: _cleanupImages,
+      );
 
   void _showEditDialog(String title, String initial, Function(String) onSave) {
     final ctrl = TextEditingController(text: initial);
@@ -1062,7 +598,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   void _launchSkill(Skill skill) {
     HapticFeedback.selectionClick();
-    _sessionSelectionGeneration++;
+    _chatController.invalidateSessionSelection();
     final previousChat = _activeChat;
     if (previousChat != null) unawaited(_unloadSession(previousChat));
     setState(() {
@@ -1080,6 +616,7 @@ class _ChatScreenState extends State<ChatScreen> {
     return switch (selectedModel) {
       'curriculum-mode' => _selectedSubject.pillTitle,
       'general-mode' => '🌐 العام',
+      'research-mode' => '🔬 وضع البحوث',
       'debate-mode' => '📖 القاموس السريع',
       'offline-model' => '🧠 ذاكرلي بدون نت',
       _ => _selectedSubject.pillTitle,
@@ -1128,6 +665,25 @@ class _ChatScreenState extends State<ChatScreen> {
                   size: 18,
                   color: colorScheme.onSurfaceVariant,
                 ),
+              ],
+            ),
+          ),
+        ),
+        PopupMenuItem<String>(
+          value: 'research-mode',
+          child: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Row(
+              children: [
+                Text('🔬 وضع البحوث', style: textStyle),
+                if (selectedModel == 'research-mode') ...[
+                  const Spacer(),
+                  Icon(
+                    Icons.check_rounded,
+                    size: 18,
+                    color: colorScheme.primary,
+                  ),
+                ],
               ],
             ),
           ),
@@ -1237,9 +793,18 @@ class _ChatScreenState extends State<ChatScreen> {
       return;
     }
 
+    final switchedFromOffline = selectedModel == 'offline-model' &&
+        selection == 'research-mode';
     setState(() {
       selectedModel = selection;
     });
+    if (switchedFromOffline && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('وضع البحوث أونلاين فقط؛ تم الانتقال إلى وضع البحوث.'),
+        ),
+      );
+    }
   }
 
   Future<void> _showSubjectsSubMenu() async {
@@ -1324,6 +889,83 @@ class _ChatScreenState extends State<ChatScreen> {
     if (mounted) setState(() {});
   }
 
+  Widget _buildResearchControls(ColorScheme colorScheme) {
+    Widget chip({
+      required String label,
+      required bool selected,
+      required VoidCallback onSelected,
+    }) =>
+        Padding(
+          padding: const EdgeInsetsDirectional.only(end: 8),
+          child: ChoiceChip(
+            label: Text(label, style: const TextStyle(fontSize: 12)),
+            selected: selected,
+            onSelected: (_) => onSelected(),
+            visualDensity: VisualDensity.compact,
+          ),
+        );
+
+    return Container(
+      width: double.infinity,
+      height: 104,
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(
+            color: colorScheme.outlineVariant.withValues(alpha: 0.35),
+          ),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            'مسار البحث',
+            style: TextStyle(fontFamily: 'Cairo', fontSize: 11),
+          ),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                chip(
+                  label: '🎓 مدرسي وعروض',
+                  selected: _researchPath == ResearchPath.school,
+                  onSelected: () => setState(() => _researchPath = ResearchPath.school),
+                ),
+                chip(
+                  label: '🏛️ أكاديمي ومعمّق',
+                  selected: _researchPath == ResearchPath.academic,
+                  onSelected: () => setState(() => _researchPath = ResearchPath.academic),
+                ),
+              ],
+            ),
+          ),
+          const Text(
+            'مستوى التفكير',
+            style: TextStyle(fontFamily: 'Cairo', fontSize: 11),
+          ),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final depth in ResearchDepth.values)
+                  chip(
+                    label: switch (depth) {
+                      ResearchDepth.low => 'Low',
+                      ResearchDepth.medium => 'Medium',
+                      ResearchDepth.high => 'High',
+                    },
+                    selected: _researchDepth == depth,
+                    onSelected: () => setState(() => _researchDepth = depth),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_activeChat == null)
@@ -1334,7 +976,12 @@ class _ChatScreenState extends State<ChatScreen> {
     return Scaffold(
       appBar: AppBar(
         centerTitle: true,
-        bottom: _isScrolled
+        bottom: selectedModel == 'research-mode'
+            ? PreferredSize(
+                preferredSize: const Size.fromHeight(104),
+                child: _buildResearchControls(colorScheme),
+              )
+            : _isScrolled
             ? PreferredSize(
                 preferredSize: const Size.fromHeight(1),
                 child: Divider(
@@ -1404,15 +1051,16 @@ class _ChatScreenState extends State<ChatScreen> {
         onSelect: _selectSession,
         onPin: (session) {
           setState(() {
-            session['pinned'] = session['pinned'] != true;
-            AppStorage.sortSessions(_sessions);
+            _chatController.togglePinned(session);
           });
-          AppStorage.saveSession(session, saveMessages: false);
         },
         onRename: (session) =>
             _showEditDialog('تعديل اسم المحادثة', session['title'], (val) {
-          setState(() => session['title'] = val);
-          AppStorage.saveSession(session, saveMessages: false);
+          unawaited(
+            _chatController.renameSession(session, val).then((_) {
+              if (mounted) setState(() {});
+            }),
+          );
         }),
         onDelete: (session) => unawaited(_deleteSession(session)),
       ),
@@ -1508,6 +1156,25 @@ class _ChatScreenState extends State<ChatScreen> {
                             );
                           }
                         },
+                        onResearchAction: (action) => unawaited(
+                          _handleResearchAction(
+                            action,
+                            messages[idx] as Map<String, dynamic>,
+                          ),
+                        ),
+                        onModifyResponse: (action) => unawaited(
+                          _chatController.modifyResponse(
+                            messages[idx] as Map<String, dynamic>,
+                            action,
+                            showMessage: (message) {
+                              if (mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text(message)),
+                                );
+                              }
+                            },
+                          ),
+                        ),
                       ),
                     ),
             ),
@@ -1521,7 +1188,8 @@ class _ChatScreenState extends State<ChatScreen> {
             isOfflineMode: selectedModel == 'offline-model',
             isOnlineModel:
                 selectedModel == 'general-mode' ||
-                selectedModel == 'curriculum-mode',
+                selectedModel == 'curriculum-mode' ||
+                selectedModel == 'research-mode',
             isGeneralMode: selectedModel == 'general-mode',
             subjectId: _selectedSubject.id,
             skills: _allSkills,

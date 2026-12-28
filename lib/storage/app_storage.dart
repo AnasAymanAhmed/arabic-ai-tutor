@@ -818,6 +818,9 @@ class AppStorage {
       ),
       'geminiCurriculumKey1': prefs.getString('geminiCurriculumKey1') ?? '',
       'geminiCurriculumKey2': prefs.getString('geminiCurriculumKey2') ?? '',
+      'researchGoogleKeys': prefs.getString('researchGoogleKeys') ?? '',
+      'researchGroqKeys': prefs.getString('researchGroqKeys') ?? '',
+      'researchOpenRouterKeys': prefs.getString('researchOpenRouterKeys') ?? '',
       'customInstruction': prefs.getString('customInstruction') ?? '',
       'isDark': prefs.getBool('isDark') ?? true,
       'chatFontSize': prefs.getDouble('chatFontSize') ?? 16.0,
@@ -844,6 +847,18 @@ class AppStorage {
     await prefs.setString(
       'geminiCurriculumKey2',
       settings['geminiCurriculumKey2'] ?? '',
+    );
+    await prefs.setString(
+      'researchGoogleKeys',
+      settings['researchGoogleKeys'] ?? '',
+    );
+    await prefs.setString(
+      'researchGroqKeys',
+      settings['researchGroqKeys'] ?? '',
+    );
+    await prefs.setString(
+      'researchOpenRouterKeys',
+      settings['researchOpenRouterKeys'] ?? '',
     );
     await prefs.setString(
       'customInstruction',

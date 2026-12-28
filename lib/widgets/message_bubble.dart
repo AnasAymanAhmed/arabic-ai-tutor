@@ -16,6 +16,8 @@ class MessageBubble extends StatelessWidget {
   final bool isLoading;
   final VoidCallback onEdit;
   final VoidCallback onRegenerate;
+  final ValueChanged<String>? onResearchAction;
+  final ValueChanged<String>? onModifyResponse;
   final double fontSize;
 
   const MessageBubble({
@@ -25,6 +27,8 @@ class MessageBubble extends StatelessWidget {
     required this.isLoading,
     required this.onEdit,
     required this.onRegenerate,
+    this.onResearchAction,
+    this.onModifyResponse,
     this.fontSize = 15.5,
   });
 
@@ -39,6 +43,7 @@ class MessageBubble extends StatelessWidget {
     final pdfNames = _pdfNames();
     final isStreamingThis = isLastAi && isLoading;
     final isOfflineResponse = !isUser && msg['modelId'] == 'offline-model';
+    final isResearchResponse = !isUser && msg['modelId'] == 'research-mode';
 
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0, end: 1),
@@ -67,6 +72,7 @@ class MessageBubble extends StatelessWidget {
               isDark,
               isStreamingThis,
               isOfflineResponse,
+              isResearchResponse,
             ),
     );
   }
@@ -221,6 +227,7 @@ class MessageBubble extends StatelessWidget {
     bool isDark,
     bool isStreamingThis,
     bool isOfflineResponse,
+    bool isResearchResponse,
   ) {
     final muted = colorScheme.onSurfaceVariant.withValues(alpha: 0.78);
     final accent = isDark ? const Color(0xFF38BDF8) : const Color(0xFF0284C7);
@@ -328,7 +335,10 @@ class MessageBubble extends StatelessWidget {
                 Offset? doubleTapPos;
                 return GestureDetector(
                   onLongPress: text.isNotEmpty && !isStreamingThis
-                      ? () => _copyWithFeedback(context, text)
+                      ? () => _copyWithFeedback(
+                            context,
+                            _copyText(text, isOfflineResponse, isResearchResponse),
+                          )
                       : null,
                   onDoubleTapDown: text.isNotEmpty && !isStreamingThis
                       ? (details) => doubleTapPos = details.globalPosition
@@ -338,7 +348,7 @@ class MessageBubble extends StatelessWidget {
                           HapticFeedback.selectionClick();
                           _showAiOptionsMenu(
                             context,
-                            text,
+                            _copyText(text, isOfflineResponse, isResearchResponse),
                             doubleTapPos ??
                                 Offset(
                                   MediaQuery.of(context).size.width / 2,
@@ -357,22 +367,124 @@ class MessageBubble extends StatelessWidget {
                       colorScheme,
                       isDark,
                       isOfflineResponse: isOfflineResponse,
+                      isResearchResponse: isResearchResponse,
                     ),
                   ),
                 );
               }(),
+            if (isResearchResponse && msg['researchStatus'] is String)
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Row(
+                  children: [
+                    const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        msg['researchStatus'] as String,
+                        style: TextStyle(
+                          fontFamily: 'Cairo',
+                          color: muted,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            if (isResearchResponse && msg['researchPlanPending'] == true)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    FilledButton.icon(
+                      onPressed: () => onResearchAction?.call('execute-plan'),
+                      icon: const Icon(Icons.check_circle_outline_rounded),
+                      label: const Text('ابدأ تنفيذ البحث'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => onResearchAction?.call('edit-plan'),
+                      icon: const Icon(Icons.edit_outlined),
+                      label: const Text('تعديل الخطة'),
+                    ),
+                  ],
+                ),
+              ),
+            if (isResearchResponse && msg['researchSources'] is List)
+              _buildResearchSources(
+                context,
+                msg['researchSources'] as List,
+                colorScheme,
+              ),
+            if (isResearchResponse && msg['researchExport'] is Map)
+              _buildResearchFileCard(
+                context,
+                msg['researchExport'] as Map,
+                colorScheme,
+              ),
+            if (isResearchResponse &&
+                !isStreamingThis &&
+                msg['researchPlanPending'] != true &&
+                text.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: () => _copyWithFeedback(
+                        context,
+                        _researchCopyText(text, msg['researchSources']),
+                      ),
+                      icon: const Icon(Icons.copy_all_rounded, size: 18),
+                      label: const Text('نسخ البحث كاملاً نظيفاً'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => onResearchAction?.call('export-pdf'),
+                      icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
+                      label: const Text('PDF'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => onResearchAction?.call('export-word'),
+                      icon: const Icon(Icons.description_outlined, size: 18),
+                      label: const Text('Word'),
+                    ),
+                  ],
+                ),
+              ),
             if (isLastAi && !isLoading && text.isNotEmpty) ...[
               const SizedBox(height: 6),
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
-                  IconButton(
-                    tooltip: 'نسخ',
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.copy_rounded, size: 18),
-                    color: colorScheme.onSurfaceVariant.withValues(alpha: 0.75),
-                    onPressed: () => _copyWithFeedback(context, text),
-                  ),
+                  if (!isResearchResponse)
+                    IconButton(
+                      tooltip: 'نسخ',
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.copy_rounded, size: 18),
+                      color:
+                          colorScheme.onSurfaceVariant.withValues(alpha: 0.75),
+                      onPressed: () => _copyWithFeedback(
+                        context,
+                        _copyText(text, isOfflineResponse, isResearchResponse),
+                      ),
+                    ),
+                  if (_canModifyResponse() && onModifyResponse != null)
+                    IconButton(
+                      tooltip: 'تعديل الرد',
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.auto_fix_high_rounded, size: 18),
+                      color:
+                          colorScheme.onSurfaceVariant.withValues(alpha: 0.75),
+                      onPressed: () => _showModifyResponseMenu(context),
+                    ),
                   IconButton(
                     tooltip: 'إعادة توليد',
                     visualDensity: VisualDensity.compact,
@@ -466,6 +578,7 @@ class MessageBubble extends StatelessWidget {
     ColorScheme colorScheme,
     bool isDark, {
     bool isOfflineResponse = false,
+    bool isResearchResponse = false,
   }) {
     final accent = isDark ? const Color(0xFF38BDF8) : const Color(0xFF0284C7);
     if (text.contains('**الكلمة / Word:**')) {
@@ -674,6 +787,22 @@ class MessageBubble extends StatelessWidget {
           color: colorScheme.onSurface,
         ),
       ),
+      'blockquote': _CalloutQuoteElementBuilder(
+        colorScheme: colorScheme,
+        isDark: isDark,
+        textStyle: styleSheet.blockquote,
+      ),
+      'table': _ScrollableTableElementBuilder(
+        colorScheme: colorScheme,
+        textStyle: styleSheet.tableBody,
+        headerStyle: styleSheet.tableHead,
+      ),
+      if (isResearchResponse)
+        'pre': _ResearchCodeElementBuilder(
+          colorScheme: colorScheme,
+          isDark: isDark,
+          onCopy: (code) => _copyWithFeedback(context, code),
+        ),
     };
 
     final paragraphs = _splitParagraphsPreservingBlocks(normalizedLatex)
@@ -712,6 +841,66 @@ class MessageBubble extends StatelessWidget {
     );
   }
 
+  bool _canModifyResponse() {
+    if (msg['isError'] == true) return false;
+    final modelId = msg['modelId'];
+    if (modelId == 'research-mode') {
+      return msg['researchPlanPending'] != true &&
+          msg['researchStatus'] == null;
+    }
+    return modelId == 'general-mode' ||
+        modelId == 'curriculum-mode' ||
+        modelId == 'gemini-curriculum';
+  }
+
+  String _copyText(String text, bool isOfflineResponse, bool isResearchResponse) {
+    if (isResearchResponse) {
+      return AssistantText.cleanResearchForCopy(
+        text,
+        sources: msg['researchSources'] is List
+            ? (msg['researchSources'] as List).whereType<Map>().toList()
+            : null,
+      );
+    }
+    if (!isOfflineResponse && msg['modelId'] != 'debate-mode') {
+      return AssistantText.cleanMarkdownForCopy(text);
+    }
+    return text;
+  }
+
+  Future<void> _showModifyResponseMenu(BuildContext context) async {
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
+    final position = RelativeRect.fromLTRB(
+      overlay.size.width - 210,
+      overlay.size.height - 190,
+      12,
+      12,
+    );
+    final selection = await showMenu<String>(
+      context: context,
+      position: position,
+      color: Theme.of(context).colorScheme.surfaceContainerHigh,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      items: const [
+        PopupMenuItem(
+          value: 'summarize',
+          child: Text('لخّصه في نقاط', style: TextStyle(fontFamily: 'Cairo')),
+        ),
+        PopupMenuItem(
+          value: 'expand',
+          child: Text('اشرحه بتفصيل أكتر', style: TextStyle(fontFamily: 'Cairo')),
+        ),
+        PopupMenuItem(
+          value: 'simplify',
+          child: Text('بسّطه أكتر', style: TextStyle(fontFamily: 'Cairo')),
+        ),
+      ],
+    );
+    if (context.mounted && selection != null) {
+      onModifyResponse?.call(selection);
+    }
+  }
+
   Widget _buildOfflineParagraph(
     String text,
     MarkdownStyleSheet styleSheet,
@@ -736,6 +925,142 @@ class MessageBubble extends StatelessWidget {
         ),
       ],
     );
+  }
+
+  Widget _buildResearchSources(
+    BuildContext context,
+    List sources,
+    ColorScheme colorScheme,
+  ) {
+    final validSources = sources.whereType<Map>().toList(growable: false);
+    if (validSources.isEmpty) return const SizedBox.shrink();
+    return Card(
+      margin: const EdgeInsets.only(top: 12),
+      color: colorScheme.surfaceContainerLow,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'المصادر',
+              style: TextStyle(
+                fontFamily: 'Cairo',
+                fontWeight: FontWeight.w700,
+                color: colorScheme.onSurface,
+              ),
+            ),
+            for (var index = 0; index < validSources.length; index++)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '[${index + 1}] ',
+                      style: TextStyle(color: colorScheme.primary),
+                    ),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            validSources[index]['title']?.toString() ?? 'مصدر',
+                            style: TextStyle(
+                              fontFamily: 'Cairo',
+                              fontWeight: FontWeight.w600,
+                              color: colorScheme.onSurface,
+                            ),
+                          ),
+                          if (validSources[index]['uri'] is String)
+                            SelectableText(
+                              validSources[index]['uri'] as String,
+                              textDirection: TextDirection.ltr,
+                              style: TextStyle(
+                                color: colorScheme.primary,
+                                fontSize: 12,
+                              ),
+                            )
+                          else if (validSources[index]['fileName'] is String)
+                            Text(
+                              'ملف المستخدم: ${validSources[index]['fileName']}'
+                              '${validSources[index]['page'] is int ? ' • صفحة ${validSources[index]['page']}' : ''}',
+                              style: TextStyle(
+                                color: colorScheme.onSurfaceVariant,
+                                fontSize: 12,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildResearchFileCard(
+    BuildContext context,
+    Map export,
+    ColorScheme colorScheme,
+  ) {
+    final name = export['name']?.toString() ?? 'بحث';
+    final format = export['format']?.toString() ?? 'doc';
+    return Card(
+      margin: const EdgeInsets.only(top: 12),
+      color: colorScheme.surfaceContainerLow,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Row(
+          children: [
+            Icon(
+              format == 'pdf'
+                  ? Icons.picture_as_pdf_outlined
+                  : Icons.description_outlined,
+              color: colorScheme.primary,
+              size: 30,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                name,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: 'Cairo',
+                  fontWeight: FontWeight.w600,
+                  color: colorScheme.onSurface,
+                ),
+              ),
+            ),
+            FilledButton.tonalIcon(
+              onPressed: () => onResearchAction?.call('share-file'),
+              icon: const Icon(Icons.download_rounded, size: 18),
+              label: const Text('حفظ / مشاركة الملف'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _researchCopyText(String text, Object? rawSources) {
+    final cleanText = AssistantText.cleanResearchForCopy(text);
+    if (rawSources is! List) return cleanText;
+    final sources = rawSources.whereType<Map>().toList(growable: false);
+    if (sources.isEmpty) return cleanText;
+    final sourceLines = <String>[];
+    for (var index = 0; index < sources.length; index++) {
+      final source = sources[index];
+      sourceLines.add(
+        '[${index + 1}] ${source['title'] ?? source['fileName'] ?? 'مصدر'}'
+        '${source['uri'] is String ? ' — ${source['uri']}' : ''}',
+      );
+    }
+    return '$cleanText\n\nالمصادر:\n${sourceLines.join('\n')}';
   }
 
   String _normalizeLatexDelimiters(String input) {
@@ -1175,6 +1500,212 @@ class _LatexElementBuilder extends MarkdownElementBuilder {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 2),
       child: mathWidget,
+    );
+  }
+}
+
+class _ResearchCodeElementBuilder extends MarkdownElementBuilder {
+  final ColorScheme colorScheme;
+  final bool isDark;
+  final ValueChanged<String> onCopy;
+
+  _ResearchCodeElementBuilder({
+    required this.colorScheme,
+    required this.isDark,
+    required this.onCopy,
+  });
+
+  @override
+  Widget? visitElementAfter(md.Element element, TextStyle? preferredStyle) {
+    final code = element.textContent.replaceFirst(RegExp(r'\n$'), '');
+    if (code.isEmpty) return const SizedBox.shrink();
+    var language = 'code';
+    for (final child in element.children ?? const <md.Node>[]) {
+      if (child is md.Element && child.attributes['class'] is String) {
+        language = (child.attributes['class'] as String)
+            .replaceFirst('language-', '')
+            .trim();
+        break;
+      }
+    }
+    final background =
+        isDark ? const Color(0xFF111827) : const Color(0xFF172033);
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.symmetric(vertical: 8),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: colorScheme.outlineVariant.withValues(alpha: 0.6)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Padding(
+              padding: const EdgeInsetsDirectional.fromSTEB(12, 6, 8, 6),
+              child: Row(
+                children: [
+                  Text(
+                    language.isEmpty ? 'code' : language,
+                    style: const TextStyle(
+                      color: Color(0xFFCBD5E1),
+                      fontFamily: 'monospace',
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const Spacer(),
+                  TextButton.icon(
+                    onPressed: () => onCopy(code),
+                    icon: const Icon(Icons.copy_rounded, size: 16),
+                    label: const Text('نسخ الكود'),
+                    style: TextButton.styleFrom(
+                      foregroundColor: const Color(0xFF93C5FD),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const Divider(height: 1, color: Color(0xFF334155)),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.all(12),
+            child: SelectableText(
+              code,
+              textDirection: TextDirection.ltr,
+              style: const TextStyle(
+                color: Color(0xFFE2E8F0),
+                fontFamily: 'monospace',
+                fontSize: 13,
+                height: 1.6,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CalloutQuoteElementBuilder extends MarkdownElementBuilder {
+  final ColorScheme colorScheme;
+  final bool isDark;
+  final TextStyle? textStyle;
+
+  _CalloutQuoteElementBuilder({
+    required this.colorScheme,
+    required this.isDark,
+    required this.textStyle,
+  });
+
+  @override
+  Widget? visitElementAfter(md.Element element, TextStyle? preferredStyle) {
+    final quoteColor =
+        isDark ? const Color(0xFF17263A) : const Color(0xFFEFF6FC);
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.symmetric(vertical: 4),
+      padding: const EdgeInsetsDirectional.fromSTEB(12, 10, 14, 10),
+      decoration: BoxDecoration(
+        color: quoteColor,
+        borderRadius: BorderRadius.circular(12),
+        border: BorderDirectional(
+          start: BorderSide(color: colorScheme.primary, width: 4),
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            Icons.format_quote_rounded,
+            size: 19,
+            color: colorScheme.primary,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: SelectableText(
+              element.textContent.trim(),
+              style: (preferredStyle ?? textStyle)?.copyWith(height: 1.6),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ScrollableTableElementBuilder extends MarkdownElementBuilder {
+  final ColorScheme colorScheme;
+  final TextStyle? textStyle;
+  final TextStyle? headerStyle;
+
+  _ScrollableTableElementBuilder({
+    required this.colorScheme,
+    required this.textStyle,
+    required this.headerStyle,
+  });
+
+  @override
+  Widget? visitElementAfter(md.Element element, TextStyle? preferredStyle) {
+    md.Element? sectionFor(String tag) {
+      for (final child in element.children?.whereType<md.Element>() ??
+          const <md.Element>[]) {
+        if (child.tag == tag) return child;
+      }
+      return null;
+    }
+
+    final head = sectionFor('thead');
+    final body = sectionFor('tbody');
+    final rows = <TableRow>[];
+    for (final section in [head, body]) {
+      for (final row in section?.children?.whereType<md.Element>() ??
+          const <md.Element>[]) {
+        if (row.tag != 'tr') continue;
+        final isHeader = identical(section, head);
+        final cells = row.children
+                ?.whereType<md.Element>()
+                .where((cell) => cell.tag == 'th' || cell.tag == 'td') ??
+            const <md.Element>[];
+        rows.add(
+          TableRow(
+            decoration: isHeader
+                ? BoxDecoration(
+                    color: colorScheme.primaryContainer.withValues(alpha: 0.55),
+                  )
+                : null,
+            children: [
+              for (final cell in cells)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  child: SelectableText(
+                    cell.textContent.trim(),
+                    style: isHeader
+                        ? (headerStyle ?? textStyle)
+                        : (textStyle ?? preferredStyle),
+                  ),
+                ),
+            ],
+          ),
+        );
+      }
+    }
+    if (rows.isEmpty) return const SizedBox.shrink();
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Table(
+        defaultColumnWidth: const IntrinsicColumnWidth(),
+        border: TableBorder.all(
+          color: colorScheme.outlineVariant.withValues(alpha: 0.65),
+        ),
+        children: rows,
+      ),
     );
   }
 }

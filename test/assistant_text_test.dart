@@ -26,4 +26,24 @@ void main() {
     expect(AssistantText.directionFor('**Past Simple** is a tense.'), TextDirection.ltr);
     expect(AssistantText.directionFor('2026: English answer'), TextDirection.ltr);
   });
+
+  test('cleans research Markdown for plain-text copying', () {
+    expect(
+      AssistantText.cleanResearchForCopy(
+        '## عنوان\n\n**خلاصة** مع [مصدر](https://example.com).',
+      ),
+      'عنوان\n\nخلاصة مع مصدر (https://example.com).',
+    );
+  });
+
+  test('cleans online Markdown without changing fenced code or URLs', () {
+    expect(
+      AssistantText.cleanMarkdownForCopy(
+        '### عنوان\n\n**نص** ورابط [المصدر](https://example.com/a).\n\n'
+        '```python\nprint("**keep**")\n### code\n```',
+      ),
+      'عنوان\n\nنص ورابط المصدر (https://example.com/a).\n\n'
+      '```python\nprint("**keep**")\n### code\n```',
+    );
+  });
 }

@@ -32,16 +32,24 @@ class _SettingsPageState extends State<SettingsPage> {
   late TextEditingController generalGeminiCtrl;
   late TextEditingController curriculumGeminiCtrl1;
   late TextEditingController curriculumGeminiCtrl2;
+  late TextEditingController researchGoogleCtrl;
+  late TextEditingController researchGroqCtrl;
+  late TextEditingController researchOpenRouterCtrl;
   late TextEditingController instCtrl;
   late bool isDark;
   late bool _offlineGpuEnabled;
   late double chatFontSize;
   final List<bool> _showGeminiKeys = [false, false, false];
+  final List<bool> _showResearchKeys = [false, false, false];
   bool _isModelDownloaded = false;
   String? _modelPath;
   int? _modelSize;
   String? _modelError;
   final List<_KeyHealth> _keyHealth = List<_KeyHealth>.filled(3, const _KeyHealth.checking());
+  final List<_KeyHealth> _researchKeyHealth = List<_KeyHealth>.filled(
+    3,
+    const _KeyHealth.checking(),
+  );
   DateTime? _curriculumLastUpdated;
   List<String> _curriculumFiles = const [];
   bool _isSyncingCurriculum = false;
@@ -53,6 +61,15 @@ class _SettingsPageState extends State<SettingsPage> {
     generalGeminiCtrl = TextEditingController(text: widget.settings['geminiGeneralKey'] ?? '');
     curriculumGeminiCtrl1 = TextEditingController(text: widget.settings['geminiCurriculumKey1'] ?? '');
     curriculumGeminiCtrl2 = TextEditingController(text: widget.settings['geminiCurriculumKey2'] ?? '');
+    researchGoogleCtrl = TextEditingController(
+      text: widget.settings['researchGoogleKeys'] ?? '',
+    );
+    researchGroqCtrl = TextEditingController(
+      text: widget.settings['researchGroqKeys'] ?? '',
+    );
+    researchOpenRouterCtrl = TextEditingController(
+      text: widget.settings['researchOpenRouterKeys'] ?? '',
+    );
     instCtrl = TextEditingController(text: widget.settings['customInstruction']);
     isDark = widget.settings['isDark'] ?? true;
     _offlineGpuEnabled = widget.settings['offlineGpuEnabled'] ?? true;
@@ -67,6 +84,9 @@ class _SettingsPageState extends State<SettingsPage> {
     generalGeminiCtrl.dispose();
     curriculumGeminiCtrl1.dispose();
     curriculumGeminiCtrl2.dispose();
+    researchGoogleCtrl.dispose();
+    researchGroqCtrl.dispose();
+    researchOpenRouterCtrl.dispose();
     instCtrl.dispose();
     super.dispose();
   }
@@ -257,10 +277,129 @@ class _SettingsPageState extends State<SettingsPage> {
     await _checkApiKeys();
   }
 
+  Future<void> _pasteAndDistributeResearchKeys() async {
+    final clipboard = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = clipboard?.text ?? '';
+    final matches = RegExp(
+      r'(?:AQ\.[A-Za-z0-9_.-]+|AIza[A-Za-z0-9_-]{25,}|gsk_[A-Za-z0-9_-]+|sk-or-[A-Za-z0-9_-]+)',
+    ).allMatches(text).map((match) => match.group(0)!).toSet();
+    if (matches.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('لم يتم العثور على مفاتيح Google أو Groq أو OpenRouter.'),
+          ),
+        );
+      }
+      return;
+    }
+
+    final google = <String>[];
+    final groq = <String>[];
+    final openRouter = <String>[];
+    for (final key in matches) {
+      if (key.startsWith('AQ.') || key.startsWith('AIza')) {
+        google.add(key);
+      } else if (key.startsWith('gsk_')) {
+        groq.add(key);
+      } else if (key.startsWith('sk-or-')) {
+        openRouter.add(key);
+      }
+    }
+    researchGoogleCtrl.text = google.join(', ');
+    researchGroqCtrl.text = groq.join(', ');
+    researchOpenRouterCtrl.text = openRouter.join(', ');
+    await _saveSettings();
+    await _checkResearchKeys();
+    if (mounted) {
+      setState(() {});
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('تم توزيع ${matches.length} مفتاحًا وحفظها.')),
+      );
+    }
+  }
+
+  List<String> _researchKeysIn(TextEditingController controller) =>
+      controller.text
+          .split(RegExp(r'[\s,;]+'))
+          .map((key) => key.trim())
+          .where((key) => key.isNotEmpty)
+          .toList(growable: false);
+
+  String _firstResearchKey(TextEditingController controller) {
+    final keys = _researchKeysIn(controller);
+    return keys.isEmpty ? '' : keys.first;
+  }
+
+  Future<void> _checkResearchKeys() async {
+    final controllers = [
+      researchGoogleCtrl,
+      researchGroqCtrl,
+      researchOpenRouterCtrl,
+    ];
+    setState(() {
+      _researchKeyHealth.setAll(
+        0,
+        List<_KeyHealth>.filled(3, const _KeyHealth.checking()),
+      );
+    });
+    final results = await Future.wait([
+      for (var index = 0; index < controllers.length; index++)
+        _checkResearchProvider(
+          _firstResearchKey(controllers[index]),
+          index,
+        ),
+    ]);
+    if (mounted) setState(() => _researchKeyHealth.setAll(0, results));
+  }
+
+  Future<_KeyHealth> _checkResearchProvider(String key, int provider) async {
+    if (key.isEmpty) return const _KeyHealth.error('لم يُضف مفتاح');
+    final uri = switch (provider) {
+      0 => Uri.https(
+          'generativelanguage.googleapis.com',
+          '/v1beta/models/gemini-2.5-flash',
+          {'key': key},
+        ),
+      1 => Uri.parse('https://api.groq.com/openai/v1/models'),
+      _ => Uri.parse('https://openrouter.ai/api/v1/models'),
+    };
+    try {
+      final response = await http
+          .get(
+            uri,
+            headers: provider == 0 ? null : {'Authorization': 'Bearer $key'},
+          )
+          .timeout(const Duration(seconds: 8));
+      if (response.statusCode == 200) return const _KeyHealth.online();
+      if (response.statusCode == 429) {
+        return const _KeyHealth.error('حصة مؤقتة/محدودة');
+      }
+      if (response.statusCode == 400 ||
+          response.statusCode == 401 ||
+          response.statusCode == 403) {
+        return const _KeyHealth.error('مفتاح غير صالح');
+      }
+      return _KeyHealth.error('تعذر التحقق (HTTP ${response.statusCode})');
+    } on TimeoutException {
+      return const _KeyHealth.error('انتهت مهلة الاتصال');
+    } on SocketException {
+      return const _KeyHealth.error('لا يوجد اتصال بالإنترنت');
+    } on IOException {
+      return const _KeyHealth.error('لا يوجد اتصال بالإنترنت');
+    } on http.ClientException {
+      return const _KeyHealth.error('لا يوجد اتصال بالإنترنت');
+    }
+  }
+
   Future<void> _saveSettings() async {
     widget.settings['geminiGeneralKey'] = generalGeminiCtrl.text.trim();
     widget.settings['geminiCurriculumKey1'] = curriculumGeminiCtrl1.text.trim();
     widget.settings['geminiCurriculumKey2'] = curriculumGeminiCtrl2.text.trim();
+    widget.settings['researchGoogleKeys'] = researchGoogleCtrl.text.trim();
+    widget.settings['researchGroqKeys'] = researchGroqCtrl.text.trim();
+    widget.settings['researchOpenRouterKeys'] =
+        researchOpenRouterCtrl.text.trim();
     widget.settings['customInstruction'] = instCtrl.text.trim();
     widget.settings['isDark'] = isDark;
     widget.settings['chatFontSize'] = chatFontSize;
@@ -277,6 +416,20 @@ class _SettingsPageState extends State<SettingsPage> {
     if (checking > 0) return '$online شغالين • $checking جارٍ الفحص';
     if (online == 0) return 'لا توجد مفاتيح شغالة • $errors متوقف';
     return '$online شغالين • $errors متوقف';
+  }
+
+  String _researchKeysSummary() {
+    final checking =
+        _researchKeyHealth.where((key) => key.status == _KeyStatus.checking).length;
+    if (checking == 3) return 'حالة مفاتيح البحوث غير معروفة';
+    final online =
+        _researchKeyHealth.where((key) => key.status == _KeyStatus.online).length;
+    final errors =
+        _researchKeyHealth.where((key) => key.status == _KeyStatus.error).length;
+    if (online == 3) return 'المزوّدون الثلاثة متصلون';
+    if (online == 0 && errors > 0) return 'تعذر التحقق من مفاتيح بعض المزوّدين';
+    if (online == 0) return 'لم يتم التحقق من مفاتيح البحث بعد';
+    return '$online مزوّد متصل • $errors يحتاج إلى مراجعة';
   }
 
   @override
@@ -483,6 +636,97 @@ class _SettingsPageState extends State<SettingsPage> {
                     controller: curriculumGeminiCtrl2,
                     index: 2,
                     label: 'Gemini API — مفتاح 3 (احتياطي المنهج)',
+                  ),
+                ],
+              ),
+            ),
+            Card(
+              color: colorScheme.surfaceContainerLow,
+              clipBehavior: Clip.antiAlias,
+              child: ExpansionTile(
+                leading: Icon(Icons.science_outlined, color: colorScheme.primary),
+                title: Text(
+                  '🔑 مفاتيح وضع البحوث',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                subtitle: Text(
+                  'مفاتيح مستقلة لـ Google وGroq وOpenRouter',
+                  style: TextStyle(color: colorScheme.onSurfaceVariant),
+                ),
+                childrenPadding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                children: [
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.tonalIcon(
+                      onPressed: _pasteAndDistributeResearchKeys,
+                      icon: const Icon(Icons.auto_fix_high_rounded, size: 18),
+                      label: const Text('لصق وتوزيع المفاتيح تلقائيًا'),
+                    ),
+                  ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _researchKeysSummary(),
+                          style: TextStyle(
+                            color: colorScheme.onSurfaceVariant,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'التحقق من المزوّدين',
+                        onPressed: _checkResearchKeys,
+                        icon: const Icon(Icons.refresh_rounded),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: Text(
+                      'عند غياب مفاتيح Google هنا، يستخدم البحث مفاتيح Google الأساسية كاحتياطي.',
+                      style: TextStyle(
+                        color: colorScheme.onSurfaceVariant,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  _researchKeyField(
+                    controller: researchGoogleCtrl,
+                    index: 0,
+                    label: 'Google (AQ. / AIza) — مفاتيح مفصولة بفواصل',
+                  ),
+                  const SizedBox(height: 10),
+                  _researchKeyField(
+                    controller: researchGroqCtrl,
+                    index: 1,
+                    label: 'Groq (gsk_) — مفاتيح مفصولة بفواصل',
+                  ),
+                  const SizedBox(height: 10),
+                  _researchKeyField(
+                    controller: researchOpenRouterCtrl,
+                    index: 2,
+                    label: 'OpenRouter (sk-or-) — مفاتيح مفصولة بفواصل',
+                  ),
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: TextButton.icon(
+                      onPressed: () async {
+                        await _saveSettings();
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('تم حفظ مفاتيح وضع البحوث.'),
+                            ),
+                          );
+                        }
+                      },
+                      icon: const Icon(Icons.save_outlined),
+                      label: const Text('حفظ المفاتيح'),
+                    ),
                   ),
                 ],
               ),
@@ -710,6 +954,62 @@ class _SettingsPageState extends State<SettingsPage> {
     final megabytes = bytes / (1024 * 1024);
     if (megabytes >= 1024) return '${(megabytes / 1024).toStringAsFixed(2)} GB';
     return '${megabytes.toStringAsFixed(1)} MB';
+  }
+
+  Widget _researchKeyField({
+    required TextEditingController controller,
+    required int index,
+    required String label,
+  }) {
+    final visible = _showResearchKeys[index];
+    final health = _researchKeyHealth[index];
+    final dotColor = switch (health.status) {
+      _KeyStatus.checking => const Color(0xFFFBBF24),
+      _KeyStatus.online => const Color(0xFF22C55E),
+      _KeyStatus.error => const Color(0xFFEF4444),
+    };
+    return Row(
+      children: [
+        Tooltip(
+          message: health.error ??
+              (health.status == _KeyStatus.online ? 'متصل' : 'جارٍ التحقق'),
+          child: Container(
+            width: 10,
+            height: 10,
+            decoration: BoxDecoration(shape: BoxShape.circle, color: dotColor),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: TextField(
+            controller: controller,
+            obscureText: !visible,
+            decoration: InputDecoration(
+              labelText: label,
+              helperText: health.error ?? 'يمكن إدخال عدة مفاتيح مفصولة بفواصل.',
+              suffixIcon: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: visible ? 'إخفاء المفاتيح' : 'إظهار المفاتيح',
+                    onPressed: () =>
+                        setState(() => _showResearchKeys[index] = !visible),
+                    icon: Icon(
+                      visible ? Icons.visibility_off : Icons.visibility,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'لصق',
+                    onPressed: () => _pasteKey(controller),
+                    icon: const Icon(Icons.content_paste),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
   Widget _apiKeyField({
