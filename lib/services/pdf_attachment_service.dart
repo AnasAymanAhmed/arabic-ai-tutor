@@ -52,7 +52,7 @@ class PdfAttachmentService {
       final pageImages = <Uint8List>[];
       for (final page in document.pages.take(maxImagePages)) {
         final height = (_renderWidth * page.height / page.width).round();
-        final rendered = await page.render(
+        final rendered = await page.renderForDisplay(
           fullWidth: _renderWidth,
           fullHeight: height.toDouble(),
         );
@@ -75,38 +75,9 @@ class PdfAttachmentService {
     }
   }
 
-  static Future<Uint8List> _encodePng(PdfImage image) async {
-    final bgra = image.pixels;
-    final rgba = Uint8List(bgra.length);
-    for (var offset = 0; offset < bgra.length; offset += 4) {
-      rgba[offset] = bgra[offset + 2];
-      rgba[offset + 1] = bgra[offset + 1];
-      rgba[offset + 2] = bgra[offset];
-      rgba[offset + 3] = bgra[offset + 3];
-    }
-
-    ui.ImmutableBuffer? buffer;
-    ui.ImageDescriptor? descriptor;
-    ui.Codec? codec;
-    ui.Image? decodedImage;
-    try {
-      buffer = await ui.ImmutableBuffer.fromUint8List(rgba);
-      descriptor = ui.ImageDescriptor.raw(
-        buffer,
-        width: image.width,
-        height: image.height,
-        pixelFormat: ui.PixelFormat.rgba8888,
-      );
-      codec = await descriptor.instantiateCodec();
-      decodedImage = (await codec.getNextFrame()).image;
-      final png = await decodedImage.toByteData(format: ui.ImageByteFormat.png);
-      if (png == null) throw StateError('تعذر ترميز صفحة PDF كصورة.');
-      return png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes);
-    } finally {
-      decodedImage?.dispose();
-      codec?.dispose();
-      descriptor?.dispose();
-      buffer?.dispose();
-    }
+  static Future<Uint8List> _encodePng(ui.Image image) async {
+    final png = await image.toByteData(format: ui.ImageByteFormat.png);
+    if (png == null) throw StateError('تعذر ترميز صفحة PDF كصورة.');
+    return png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes);
   }
 }
