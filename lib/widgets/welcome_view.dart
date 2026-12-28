@@ -108,6 +108,15 @@ class _WelcomeViewState extends State<WelcomeView> {
     }
   }
 
+  void _retryCourseQuestions() {
+    setState(() {
+      _isLoadingCourseQuestions = true;
+      _hasNoCourse = false;
+      _courseLoadError = null;
+    });
+    unawaited(_loadCourseQuestions(widget.subject));
+  }
+
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
@@ -205,11 +214,21 @@ class _WelcomeViewState extends State<WelcomeView> {
                 else if (_courseLoadError != null)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 18),
-                    child: Text(
-                      _courseLoadError!,
-                      textDirection: TextDirection.rtl,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: colorScheme.error),
+                    child: Column(
+                      children: [
+                        Text(
+                          _courseLoadError!,
+                          textDirection: TextDirection.rtl,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: colorScheme.error),
+                        ),
+                        const SizedBox(height: 8),
+                        TextButton.icon(
+                          onPressed: _retryCourseQuestions,
+                          icon: const Icon(Icons.refresh_rounded),
+                          label: const Text('إعادة المحاولة'),
+                        ),
+                      ],
                     ),
                   )
                 else if (_hasNoCourse)
