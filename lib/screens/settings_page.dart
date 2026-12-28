@@ -358,7 +358,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final uri = switch (provider) {
       0 => Uri.https(
           'generativelanguage.googleapis.com',
-          '/v1beta/models/gemini-2.5-flash',
+          '/v1beta/models/gemini-3.5-flash-lite',
           {'key': key},
         ),
       1 => Uri.parse('https://api.groq.com/openai/v1/models'),

@@ -131,12 +131,16 @@ class ResearchResult {
 class ResearchService {
   ResearchService({http.Client? client}) : _client = client ?? http.Client();
 
-  static const _googleModel = 'gemini-2.5-flash';
-  static const _groqModel = 'llama-3.3-70b-versatile';
+  static const _googleModel = 'gemini-3.5-flash-lite';
+  static const _groqModels = [
+    'llama-3.3-70b-versatile',
+    'llama-3.1-8b-instant',
+  ];
   static const _openRouterModels = [
-    'deepseek/deepseek-r1:free',
-    'qwen/qwen-2.5-coder-32b-instruct:free',
+    'openrouter/free',
+    'google/gemma-3-27b-it:free',
     'meta-llama/llama-3.3-70b-instruct:free',
+    'deepseek/deepseek-r1:free',
   ];
 
   final http.Client _client;
@@ -167,18 +171,24 @@ class ResearchService {
 
     if (attachments.any((attachment) => attachment.isImage)) {
       onProgress?.call('جاري تحليل الصور والملفات عبر Google...');
-      final googleKey = _firstGoogleKey(keys);
-      if (googleKey == null) {
+      if (keys.google.isEmpty) {
         throw StateError(
           'تحليل الصور وملفات PDF المصورة يتطلب مفتاح Google. أضف مفتاحًا في إعدادات وضع البحوث أو مفاتيح Google الأساسية.',
         );
       }
-      final result = await _googleGenerate(
-        googleKey,
+      Object? googleError;
+      final result = await _googleGenerateWithFallback(
+        keys.google,
         request,
         attachments: attachments.where((a) => a.isImage).toList(),
         useSearch: true,
+        onError: (error) => googleError = error,
       );
+      if (result == null) {
+        throw StateError(
+          'تعذر تحليل الصور باستخدام مفاتيح Google المتاحة: $googleError',
+        );
+      }
       return _withFileSources(result, sources);
     }
 
@@ -204,37 +214,34 @@ class ResearchService {
     ].join('\n\n');
     final fileSources = _fileSources(attachments);
     if (attachments.any((attachment) => attachment.isImage)) {
-      final key = _firstGoogleKey(keys);
-      if (key == null) {
+      if (keys.google.isEmpty) {
         throw StateError('إعداد خطة من الصور يتطلب مفتاح Google.');
       }
-      final result = await _googleGenerate(
-        key,
+      Object? googleError;
+      final result = await _googleGenerateWithFallback(
+        keys.google,
         'أنشئ خطة من 3 إلى 5 محاور فقط للطلب التالي. لا تكتب البحث النهائي.\n$request',
         attachments: attachments.where((item) => item.isImage).toList(),
         useSearch: true,
+        onError: (error) => googleError = error,
       );
+      if (result == null) {
+        throw StateError(
+          'تعذر إعداد الخطة من الصور باستخدام مفاتيح Google المتاحة: $googleError',
+        );
+      }
       return _withFileSources(result, fileSources);
     }
 
     ResearchResult? evidenceResult;
-    final key = _firstGoogleKey(keys);
-    if (key != null) {
+    if (keys.google.isNotEmpty) {
       onProgress?.call('جاري تحليل المصادر الحية...');
-      try {
-        evidenceResult = await _googleGenerate(
-          key,
-          'اجمع نقاطًا موجزة ذات صلة وموثقة بالبحث الحي للموضوع التالي. '
-          'أعد فقط المعلومات المدعومة بنتائج البحث.\n$request',
-          useSearch: true,
-        );
-      } on ResearchProviderException {
-        evidenceResult = null;
-      } on TimeoutException {
-        evidenceResult = null;
-      } on http.ClientException {
-        evidenceResult = null;
-      }
+      evidenceResult = await _googleGenerateWithFallback(
+        keys.google,
+        'اجمع نقاطًا موجزة ذات صلة وموثقة بالبحث الحي للموضوع التالي. '
+        'أعد فقط المعلومات المدعومة بنتائج البحث.\n$request',
+        useSearch: true,
+      );
     }
 
     onProgress?.call('جاري إعداد الخطة للمراجعة...');
@@ -284,11 +291,7 @@ class ResearchService {
     }
     final sections = _planSections(plan);
     final sourceContext = _sourceContext(sources);
-    final writerKey = keys.openRouter.isNotEmpty
-        ? keys.openRouter.first
-        : keys.groq.isNotEmpty
-            ? keys.groq.first
-            : _firstGoogleKey(keys);
+    final writerKeys = <String>{};
     onProgress?.call('جاري صياغة المحاور بالتوازي...');
     final drafts = await Future.wait([
       for (var index = 0; index < sections.length; index++)
@@ -303,7 +306,9 @@ class ResearchService {
               'ملخص الأدلة الموثقة:\n$evidence',
             'اكتب هذا المحور متماسكًا. لا تنشئ روابط أو بيانات مرجعية غير موجودة في المصادر المعطاة.',
           ].join('\n\n'),
-          preferOpenRouter: depth == ResearchDepth.high,
+          onProviderUsed: (key) {
+            writerKeys.add(key);
+          },
           preferredOpenRouterModel: depth == ResearchDepth.high
               ? _openRouterModels[index % _openRouterModels.length]
               : null,
@@ -313,7 +318,7 @@ class ResearchService {
     if (depth == ResearchDepth.high) {
       onProgress?.call('جاري التدقيق العلمي والمنطقي...');
       final critique = await _completeWithFallback(
-        _independentKeys(keys, writerKey),
+        _independentKeys(keys, writerKeys),
         system: 'أنت مدقق علمي. افحص المسودة بحثًا عن تناقضات منطقية أو أرقام/مراجع غير مسندة. لا تضف حقائق أو مصادر جديدة.',
         user: [
           if (sourceContext.isNotEmpty) 'المصادر المسموح بها:\n$sourceContext',
@@ -321,7 +326,6 @@ class ResearchService {
             'ملخص الأدلة:\n$evidence',
           'المسودة:\n${drafts.join('\n\n')}',
         ].join('\n\n'),
-        preferOpenRouter: true,
         preferredOpenRouterModel: _openRouterModels.first,
       );
       onProgress?.call('جاري تنسيق البحث النهائي...');
@@ -339,7 +343,6 @@ class ResearchService {
           if (path == ResearchPath.academic)
             'أضف أسئلة مناقشة متوقعة. لا تنشئ مراجع أو روابط جديدة.',
         ].join('\n\n'),
-        preferOpenRouter: true,
         preferredOpenRouterModel: _openRouterModels.last,
       );
       return ResearchResult(
@@ -378,22 +381,13 @@ class ResearchService {
     ResearchKeys keys, {
     required List<ResearchSource> fileSources,
   }) async {
-    final googleKey = _firstGoogleKey(keys);
     ResearchResult? grounded;
-    if (googleKey != null) {
-      try {
-        grounded = await _googleGenerate(
-          googleKey,
-          prompt,
-          useSearch: true,
-        );
-      } on ResearchProviderException {
-        grounded = null;
-      } on TimeoutException {
-        grounded = null;
-      } on http.ClientException {
-        grounded = null;
-      }
+    if (keys.google.isNotEmpty) {
+      grounded = await _googleGenerateWithFallback(
+        keys.google,
+        prompt,
+        useSearch: true,
+      );
       if (grounded != null && grounded.verified) {
         if (keys.textProviderKeys.isNotEmpty) {
           final drafted = await _completeWithFallback(
@@ -484,9 +478,11 @@ class ResearchService {
     if (text.isEmpty) {
       throw const ResearchProviderException('لم يُرجع Gemini محتوى.');
     }
-    final grounding = decoded['candidates'] is List &&
-            (decoded['candidates'] as List).isNotEmpty
-        ? ((decoded['candidates'] as List).first as Map)['groundingMetadata']
+    final candidates = decoded['candidates'];
+    final grounding = candidates is List &&
+            candidates.isNotEmpty &&
+            candidates.first is Map
+        ? (candidates.first as Map)['groundingMetadata']
         : null;
     final sources = _googleSources(grounding);
     final citedText = _applyGroundingCitations(text, grounding);
@@ -499,31 +495,72 @@ class ResearchService {
     );
   }
 
+  Future<ResearchResult?> _googleGenerateWithFallback(
+    Iterable<String> keys,
+    String prompt, {
+    List<ChatAttachment> attachments = const [],
+    required bool useSearch,
+    void Function(Object error)? onError,
+    void Function(String key)? onSuccess,
+  }) async {
+    for (final key in keys) {
+      try {
+        final result = await _googleGenerate(
+          key,
+          prompt,
+          attachments: attachments,
+          useSearch: useSearch,
+        );
+        onSuccess?.call(key);
+        return result;
+      } on ResearchProviderException catch (error) {
+        onError?.call(error);
+      } on TimeoutException catch (error) {
+        onError?.call(error);
+      } on http.ClientException catch (error) {
+        onError?.call(error);
+      }
+    }
+    return null;
+  }
+
   Future<String> _completeWithFallback(
     ResearchKeys keys, {
     required String system,
     required String user,
-    bool preferOpenRouter = false,
+    void Function(String key)? onProviderUsed,
     String? preferredOpenRouterModel,
   }) async {
     Object? lastError;
+    final googleResult = await _googleGenerateWithFallback(
+      keys.google,
+      '$system\n\n$user',
+      useSearch: false,
+      onError: (error) => lastError = error,
+      onSuccess: onProviderUsed,
+    );
+    if (googleResult != null) return googleResult.text;
+
     Future<String?> tryGroq() async {
       for (final key in keys.groq) {
-        try {
-          return await _openAiCompletion(
-            key,
-            endpoint: 'https://api.groq.com/openai/v1/chat/completions',
-            model: _groqModel,
-            system: system,
-            user: user,
-          );
-        } on ResearchProviderException catch (error) {
-          lastError = error;
-          if (!_isRetryableProviderError(error)) rethrow;
-        } on TimeoutException catch (error) {
-          lastError = error;
-        } on http.ClientException catch (error) {
-          lastError = error;
+        for (final model in _groqModels) {
+          try {
+            final result = await _openAiCompletion(
+              key,
+              endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+              model: model,
+              system: system,
+              user: user,
+            );
+            onProviderUsed?.call(key);
+            return result;
+          } on ResearchProviderException catch (error) {
+            lastError = error;
+          } on TimeoutException catch (error) {
+            lastError = error;
+          } on http.ClientException catch (error) {
+            lastError = error;
+          }
         }
       }
       return null;
@@ -539,16 +576,17 @@ class ResearchService {
       for (final key in keys.openRouter) {
         for (final model in models) {
           try {
-            return await _openAiCompletion(
+            final result = await _openAiCompletion(
               key,
               endpoint: 'https://openrouter.ai/api/v1/chat/completions',
               model: model,
               system: system,
               user: user,
             );
+            onProviderUsed?.call(key);
+            return result;
           } on ResearchProviderException catch (error) {
             lastError = error;
-            if (!_isRetryableProviderError(error)) rethrow;
           } on TimeoutException catch (error) {
             lastError = error;
           } on http.ClientException catch (error) {
@@ -559,32 +597,10 @@ class ResearchService {
       return null;
     }
 
-    final firstResult = preferOpenRouter
-        ? await tryOpenRouter()
-        : await tryGroq();
-    if (firstResult != null) return firstResult;
-    final secondResult = preferOpenRouter
-        ? await tryGroq()
-        : await tryOpenRouter();
-    if (secondResult != null) return secondResult;
-
-    final googleKey = _firstGoogleKey(keys);
-    if (googleKey != null) {
-      try {
-        final result = await _googleGenerate(
-          googleKey,
-          '$system\n\n$user',
-          useSearch: false,
-        );
-        return result.text;
-      } on ResearchProviderException catch (error) {
-        lastError = error;
-      } on TimeoutException catch (error) {
-        lastError = error;
-      } on http.ClientException catch (error) {
-        lastError = error;
-      }
-    }
+    final groqResult = await tryGroq();
+    if (groqResult != null) return groqResult;
+    final openRouterResult = await tryOpenRouter();
+    if (openRouterResult != null) return openRouterResult;
     if (lastError != null) {
       throw StateError('تعذر الاتصال بمزودي وضع البحوث: $lastError');
     }
@@ -620,9 +636,9 @@ class ResearchService {
     final decoded = _decodeResponse(response);
     final choices = decoded['choices'];
     if (choices is List && choices.isNotEmpty) {
-      final content = (choices.first as Map)['message'] is Map
-          ? ((choices.first as Map)['message'] as Map)['content']
-          : null;
+      final choice = choices.first;
+      final message = choice is Map ? choice['message'] : null;
+      final content = message is Map ? message['content'] : null;
       if (content is String && content.trim().isNotEmpty) return content.trim();
     }
     throw ResearchProviderException('لم يُرجع المزود محتوى للموديل $model.');
@@ -655,7 +671,11 @@ class ResearchService {
 
   String _googleText(Map<String, dynamic> response) {
     final candidates = response['candidates'];
-    if (candidates is! List || candidates.isEmpty) return '';
+    if (candidates is! List ||
+        candidates.isEmpty ||
+        candidates.first is! Map) {
+      return '';
+    }
     final content = (candidates.first as Map)['content'];
     if (content is! Map || content['parts'] is! List) return '';
     return (content['parts'] as List)
@@ -842,22 +862,13 @@ class ResearchService {
     return result;
   }
 
-  String? _firstGoogleKey(ResearchKeys keys) =>
-      keys.google.isEmpty ? null : keys.google.first;
-
-  bool _isRetryableProviderError(ResearchProviderException error) =>
-      error.statusCode == 429 ||
-      error.statusCode == 402 ||
-      error.statusCode == 404 ||
-      error.statusCode == 408 ||
-      (error.statusCode != null && error.statusCode! >= 500);
-
-  ResearchKeys _independentKeys(ResearchKeys keys, String? avoidKey) =>
+  ResearchKeys _independentKeys(ResearchKeys keys, Set<String> avoidKeys) =>
       ResearchKeys(
-        google: keys.google.where((key) => key != avoidKey).toList(),
-        groq: keys.groq.where((key) => key != avoidKey).toList(),
-        openRouter:
-            keys.openRouter.where((key) => key != avoidKey).toList(),
+        google: keys.google.where((key) => !avoidKeys.contains(key)).toList(),
+        groq: keys.groq.where((key) => !avoidKeys.contains(key)).toList(),
+        openRouter: keys.openRouter
+            .where((key) => !avoidKeys.contains(key))
+            .toList(),
       );
 
   static const String _researchSystemInstruction =
