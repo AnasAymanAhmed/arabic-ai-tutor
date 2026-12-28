@@ -70,36 +70,25 @@ class AiService {
         return;
       }
 
-      // Safely cap prompt length so input_size stays well below maxTokens.
+      // Keep long pasted material bounded without inflating the system prompt.
       if (combinedPrompt.length > 600) {
         combinedPrompt = combinedPrompt.substring(0, 600).trim();
       }
 
       final snippet = await AppStorage.searchCurriculumSnippet(
         combinedPrompt,
-        maxCharacters: 250,
+        maxCharacters: 160,
       );
 
-      final hasMultipleChoice = RegExp(
-        r'^\s*(?:[a-d][.)]|\([a-d]\))\s+',
-        multiLine: true,
-        caseSensitive: false,
-      ).hasMatch(combinedPrompt);
-      final isImageOrMultipleChoice = imageBytes.isNotEmpty || hasMultipleChoice;
       final baseOfflinePrompt = [
         if (activeSkill != null && activeSkill.instructions.trim().isNotEmpty)
-          activeSkill.instructions.trim()
-        else if (isImageOrMultipleChoice)
-          'أجب عن كل سؤال بكتابة رقم السؤال والإجابة الصحيحة فقط في سطر مستقل، من دون نسخ نص السؤال أو الاختيارات الخاطئة أو أي شرح أو سبب. '
-              'مثال: 18. c) a new system'
-        else
-          'أنت مدرس مساعد مختص. أجب مباشرة عن سؤال الطالب بإجابة دقيقة ومختصرة وواضحة، وباللغة نفسها التي استخدمها الطالب (العربية أو الإنجليزية). '
-              'اشرح الفكرة عند الحاجة، ولا تفرض تنسيق أرقام أسئلة الاختيار من متعدد.',
+          'تعليمات المهارة: ${activeSkill.instructions.trim()}',
+        'أنت مدرس مساعد. أجب بإيجاز وباللغة نفسها المستخدمة في السؤال.',
+        'للاختيار من متعدد: اكتب رقم السؤال والخيار الصحيح فقط، مثل: 1. a) revolves.',
+        'لإكمال الجملة أو تصحيحها أو إعادة كتابتها: اكتب رقم السؤال والجملة كاملة بعد الحل، لا الكلمة المعطاة وحدها.',
+        'للسؤال النصي العادي: أجب مباشرة بوضوح واختصار.',
         if (imageBytes.isNotEmpty)
-          'عند الإجابة عن صورة، اقرأ رقم كل سؤال وحرف الاختيار الصحيح منها بدقة تامة، ولا تبدّل أرقام الأسئلة أو حروف الاختيارات. '
-              'اكتب كل إجابة في سطر واحد فقط بهذا الشكل: رقم السؤال ثم نقطة ثم حرف الاختيار ونصه، مثل: 16. b) prove. '
-              'إذا طلب السؤال اختيارين فاكتب كليهما في السطر نفسه، مثل: 26. a) gather / b) assemble. '
-              'اكتب الإجابات فقط، من دون مقدمات أو شروحات أو نص إضافي.',
+          'اقرأ الصورة بدقة، وحافظ على أرقام الأسئلة. حدّد نوع كل سؤال واتبع قاعدته أعلاه؛ لا تضف شرحاً غير مطلوب.',
       ].join('\n');
       final offlineSystemPrompt = snippet.isNotEmpty
           ? '$baseOfflinePrompt\nمرجع مختصر:\n$snippet'

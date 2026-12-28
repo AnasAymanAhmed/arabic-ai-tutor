@@ -1,7 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import '../models/curriculum.dart';
+
 import '../models/curriculum_subject.dart';
+import '../models/curriculum_questions.dart';
+import '../storage/app_storage.dart';
 
 class WelcomeView extends StatefulWidget {
   final ValueChanged<String> onQuestionSelected;
@@ -23,6 +27,10 @@ class _WelcomeViewState extends State<WelcomeView> {
   late String _greeting;
   late String _subtitle;
   late List<String> _questions;
+  bool _isLoadingCourseQuestions = false;
+  bool _hasNoCourse = false;
+  String? _courseLoadError;
+  int _courseLoadGeneration = 0;
 
   @override
   void initState() {
@@ -33,23 +41,22 @@ class _WelcomeViewState extends State<WelcomeView> {
   @override
   void didUpdateWidget(covariant WelcomeView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.modelType != widget.modelType || oldWidget.subject.id != widget.subject.id) {
+    if (oldWidget.modelType != widget.modelType ||
+        oldWidget.subject.id != widget.subject.id) {
       _initializeContent();
     }
   }
 
   void _initializeContent() {
+    _courseLoadGeneration++;
     final hour = DateTime.now().hour;
     final timeGreeting = hour < 12
         ? 'صباح الخير، جاهز نبدأ؟ ✨'
         : hour < 18
             ? 'نبدأ منين النهارده؟ ✨'
             : 'مساء الخير يا بطل، هنذاكر إيه؟ ✨';
-    final greetings = [
-      timeGreeting,
-      'نبدأ منين؟ ✨',
-      'جاهز تتفوق النهارده؟ ✨',
-    ]..shuffle();
+    final greetings = [timeGreeting, 'نبدأ منين؟ ✨', 'جاهز تتفوق النهارده؟ ✨']
+      ..shuffle();
     final subtitles = [
       'اسألني في المنهج أو صوّر أي مسألة وهنحلها سوا',
       'اختار سؤال سريع من تحت أو اكتب سؤالك هنا',
@@ -59,7 +66,7 @@ class _WelcomeViewState extends State<WelcomeView> {
     _subtitle = subtitles.first;
     _questions = switch (widget.modelType) {
       'debate-mode' => const ['heritage', 'achieve', 'ancient', 'improve'],
-      'curriculum-mode' => _curriculumQuestions(),
+      'curriculum-mode' => const [],
       'offline-model' => const [
           'اشرح لي مفهومًا مهمًا في المادة باختصار',
           'What is one key idea I should understand in this subject?',
@@ -67,46 +74,38 @@ class _WelcomeViewState extends State<WelcomeView> {
           'اختبرني بسؤال قصير في المادة',
         ],
       _ => const [
-          'اشرح لي فكرة صعبة بطريقة بسيطة',
-          'What is the difference between a fact and an opinion?',
-          'ساعدني أراجع أهم نقاط الدرس',
-          'اختبرني بسؤال قصير في أي مادة',
+        'كيف تتنبأ تطبيقات الخرائط بحالة الازدحام لحظة بلحظة؟',
+        'لماذا يختلف مذاق القهوة باختلاف طريقة تحضيرها؟',
+        'ما العادات اليومية التي تساعد على بناء تركيز مستمر؟',
+        'كيف تقلل الهواتف استهلاك البطارية عند تجميع الإشعارات؟',
         ],
     };
+    _isLoadingCourseQuestions = widget.modelType == 'curriculum-mode';
+    _hasNoCourse = false;
+    _courseLoadError = null;
+    if (widget.modelType == 'curriculum-mode') {
+      unawaited(_loadCourseQuestions(widget.subject));
   }
+    }
 
-  List<String> _curriculumQuestions() {
-    final subject = widget.subject;
-    if (subject.id == 'english') {
-      return const [
-        'What is the difference between Past Simple and Past Continuous?',
-        'What does the word heritage mean?',
-        'اشرح لي قاعدة لغوية من المنهج',
-        'اختبرني في كلمات الوحدة',
-      ];
+  Future<void> _loadCourseQuestions(CurriculumSubject subject) async {
+    final generation = _courseLoadGeneration;
+    try {
+      final content = await AppStorage.getCourseContentForSubject(subject.id);
+      if (!mounted || generation != _courseLoadGeneration) return;
+      final questions = CurriculumQuestions.fromContent(content);
+      setState(() {
+        _questions = questions;
+        _isLoadingCourseQuestions = false;
+        _hasNoCourse = content.trim().isEmpty || questions.isEmpty;
+      });
+    } catch (error) {
+      if (!mounted || generation != _courseLoadGeneration) return;
+      setState(() {
+        _isLoadingCourseQuestions = false;
+        _courseLoadError = 'تعذر تحميل محتوى المنهج: $error';
+      });
     }
-    if (subject.id == 'math') {
-      return const [
-        'How do I solve a linear equation?',
-        'اشرح لي فكرة الدوال في الرياضيات',
-        'حل مسألة رياضيات خطوة بخطوة',
-        'اختبرني في درس من المنهج',
-      ];
-    }
-    if (subject.id == 'science') {
-      return const [
-        'Explain one important idea from this science subject.',
-        'ما الفرق بين المخلوط والمركب؟',
-        'اشرح لي درسًا من العلوم ببساطة',
-        'اختبرني في معلومة علمية',
-      ];
-    }
-    return [
-      'اشرح لي أهم فكرة في مادة ${subject.arabicName}',
-      'ساعدني أفهم درسًا صعبًا في ${subject.arabicName}',
-      'لخّص لي أهم نقاط مادة ${subject.arabicName}',
-      'اختبرني بسؤال قصير في ${subject.arabicName}',
-    ];
   }
 
   @override
@@ -139,7 +138,10 @@ class _WelcomeViewState extends State<WelcomeView> {
               opacity: value,
               child: Transform.translate(
                 offset: Offset(0, 14 * (1 - value)),
-                child: Transform.scale(scale: 0.96 + 0.04 * value, child: child),
+                child: Transform.scale(
+                  scale: 0.96 + 0.04 * value,
+                  child: child,
+                ),
               ),
             ),
             child: Column(
@@ -152,7 +154,8 @@ class _WelcomeViewState extends State<WelcomeView> {
                     color: isDark ? const Color(0xFF172033) : Colors.white,
                     boxShadow: [
                       BoxShadow(
-                        color: const Color(0xFF60A5FA).withValues(alpha: isDark ? 0.14 : 0.08),
+                        color: const Color(0xFF60A5FA)
+                            .withValues(alpha: isDark ? 0.14 : 0.08),
                         blurRadius: 18,
                         spreadRadius: 0,
                       ),
@@ -160,7 +163,11 @@ class _WelcomeViewState extends State<WelcomeView> {
                   ),
                   child: ShaderMask(
                     shaderCallback: (bounds) => gradient.createShader(bounds),
-                    child: const Icon(Icons.auto_awesome_rounded, size: 36, color: Colors.white),
+                    child: const Icon(
+                      Icons.auto_awesome_rounded,
+                      size: 36,
+                      color: Colors.white,
+                    ),
                   ),
                 ),
                 const SizedBox(height: 22),
@@ -190,6 +197,30 @@ class _WelcomeViewState extends State<WelcomeView> {
                       ),
                 ),
                 const SizedBox(height: 28),
+                if (_isLoadingCourseQuestions)
+                  const Padding(
+                    padding: EdgeInsets.all(16),
+                    child: CircularProgressIndicator(),
+                  )
+                else if (_courseLoadError != null)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 18),
+                    child: Text(
+                      _courseLoadError!,
+                      textDirection: TextDirection.rtl,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: colorScheme.error),
+                    ),
+                  )
+                else if (_hasNoCourse)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 18),
+                    child: Text(
+                      'لم يتم رفع منهج لهذه المادة بعد',
+                      textDirection: TextDirection.rtl,
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
                 for (var index = 0; index < questions.length; index++) ...[
                   if (index > 0) const SizedBox(height: 8),
                   TweenAnimationBuilder<double>(
@@ -198,7 +229,10 @@ class _WelcomeViewState extends State<WelcomeView> {
                     curve: Curves.easeOutCubic,
                     builder: (_, value, child) => Opacity(
                       opacity: value,
-                      child: Transform.translate(offset: Offset(0, 10 * (1 - value)), child: child),
+                      child: Transform.translate(
+                        offset: Offset(0, 10 * (1 - value)),
+                        child: child,
+                      ),
                     ),
                     child: Material(
                       color: isDark
@@ -212,13 +246,18 @@ class _WelcomeViewState extends State<WelcomeView> {
                           widget.onQuestionSelected(questions[index]);
                         },
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 14,
+                          ),
                           child: Row(
                             children: [
                               Container(
                                 padding: const EdgeInsets.all(8),
                                 decoration: BoxDecoration(
-                                  color: colorScheme.primary.withValues(alpha: isDark ? 0.14 : 0.10),
+                                  color: colorScheme.primary.withValues(
+                                    alpha: isDark ? 0.14 : 0.10,
+                                  ),
                                   borderRadius: BorderRadius.circular(10),
                                 ),
                                 child: Icon(
@@ -231,10 +270,17 @@ class _WelcomeViewState extends State<WelcomeView> {
                               Expanded(
                                 child: Text(
                                   questions[index],
-                                  textDirection: TextDirection.rtl,
+                                  textDirection: _questionDirection(
+                                    questions[index],
+                                  ),
                                   textAlign: TextAlign.start,
-                                  locale: const Locale('ar'),
-                                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                  locale:
+                                      _questionDirection(questions[index]) ==
+                                          TextDirection.ltr
+                                      ? const Locale('en')
+                                      : const Locale('ar'),
+                                  style: Theme.of(context).textTheme.bodyMedium
+                                      ?.copyWith(
                                         fontFamily: 'Cairo',
                                         color: colorScheme.onSurface,
                                         fontWeight: FontWeight.w500,
@@ -245,7 +291,9 @@ class _WelcomeViewState extends State<WelcomeView> {
                               Icon(
                                 Icons.arrow_forward_rounded,
                                 size: 17,
-                                color: colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
+                                color: colorScheme.onSurfaceVariant.withValues(
+                                  alpha: 0.7,
+                                ),
                               ),
                             ],
                           ),
@@ -260,5 +308,14 @@ class _WelcomeViewState extends State<WelcomeView> {
         ),
       ),
     );
+  }
+
+  TextDirection _questionDirection(String question) {
+    final firstLetter =
+        RegExp(r'\p{L}', unicode: true).firstMatch(question)?.group(0) ?? '';
+    return RegExp(r'[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]')
+            .hasMatch(firstLetter)
+        ? TextDirection.rtl
+        : TextDirection.ltr;
   }
 }

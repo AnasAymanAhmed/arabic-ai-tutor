@@ -14,7 +14,9 @@ class OfflineAiService {
   static const String modelFilename = 'gemma-3n-E2B-it-int4.task';
   static const String _modelKeyPrefix = 'gemma-3n';
   static const String _modelPathKey = 'offline_model_path';
-  static const int _contextLength = 2048;
+  static const int _maxShortResponseTokens = 768;
+  static const int _maxMediumResponseTokens = 1536;
+  static const int _maxLongResponseTokens = 2048;
   static const Duration _opTimeout = Duration(seconds: 45);
   static const List<String> _stopTokens = ['<end_of_turn>', '<eos>'];
 
@@ -24,6 +26,7 @@ class OfflineAiService {
   static PreferredBackend? _loadedBackend;
   static bool _loadedSupportImage = false;
   static String? _loadedModelPath;
+  static int? _loadedMaxTokens;
   static String? _installedModelId;
   static String? _installedModelPath;
   static String? _gpuFallbackModelPath;
@@ -32,9 +35,7 @@ class OfflineAiService {
 
   static Future<void> _ensureInitialized() async {
     if (_isInitialized) return;
-    await FlutterEdgeAi.initialize(
-      inferenceEngines: [MediaPipeEngine()],
-    );
+    await FlutterEdgeAi.initialize(inferenceEngines: [MediaPipeEngine()]);
     _isInitialized = true;
   }
 
@@ -84,9 +85,13 @@ class OfflineAiService {
       if (!await directory.exists()) return null;
       await for (final entity in directory.list(followLinks: false)) {
         if (entity is! File) continue;
-        final name = entity.path.split(Platform.pathSeparator).last.toLowerCase();
+        final name = entity.path
+            .split(Platform.pathSeparator)
+            .last
+            .toLowerCase();
         if (!name.endsWith('.task')) continue;
-        final matchesSupported = name.contains(_modelKeyPrefix) ||
+        final matchesSupported =
+            name.contains(_modelKeyPrefix) ||
             name.contains('gemma') ||
             (name.contains('qwen2.5') && name.contains('1.5b'));
         if (matchesSupported && await _isValidModel(entity)) {
@@ -165,6 +170,7 @@ class OfflineAiService {
     final model = _model;
     _model = null;
     _loadedModelPath = null;
+    _loadedMaxTokens = null;
     _loadedBackend = null;
     _loadedSupportImage = false;
     if (model != null && !model.isClosed) {
@@ -188,7 +194,8 @@ class OfflineAiService {
   }
 
   static Future<void> deleteModel() async {
-    if (_isGenerating) throw StateError('لا يمكن إلغاء ربط النموذج أثناء تشغيله.');
+    if (_isGenerating)
+      throw StateError('لا يمكن إلغاء ربط النموذج أثناء تشغيله.');
     await _releaseLoadedModel();
     final installedId = _installedModelId;
     _installedModelId = null;
@@ -221,7 +228,8 @@ class OfflineAiService {
         earliest = idx;
       }
     }
-    return earliest == -1 ? text : text.substring(0, earliest).trimRight();
+    final response = earliest == -1 ? text : text.substring(0, earliest);
+    return AssistantText.formatOfflineResponse(response);
   }
 
   static bool _containsStopToken(String text) =>
@@ -243,6 +251,7 @@ class OfflineAiService {
   static Future<InferenceModel> _loadModelWithBackend(
     String modelPath, {
     required PreferredBackend backend,
+    required int maxTokens,
   }) async {
     if (_installedModelId == null || _installedModelPath != modelPath) {
       final installation = await FlutterEdgeAi.installModel(
@@ -253,12 +262,13 @@ class OfflineAiService {
       _installedModelPath = modelPath;
     }
     final model = await FlutterEdgeAi.getActiveModel(
-      maxTokens: _contextLength,
+      maxTokens: maxTokens,
       preferredBackend: backend,
       supportImage: true,
       maxNumImages: 4,
     ).timeout(_opTimeout);
     _loadedModelPath = modelPath;
+    _loadedMaxTokens = maxTokens;
     _loadedBackend = backend;
     _loadedSupportImage = true;
     return model;
@@ -267,19 +277,26 @@ class OfflineAiService {
   static Stream<String> _generateWithBackend({
     required String modelPath,
     required PreferredBackend backend,
+    required int maxTokens,
     required String systemPrompt,
     required String userText,
     required List<Uint8List> images,
   }) async* {
-    final needsReload = _model == null ||
+    final needsReload =
+        _model == null ||
         _loadedModelPath != modelPath ||
+        _loadedMaxTokens != maxTokens ||
         _model!.isClosed ||
         !_loadedSupportImage ||
         _loadedBackend != backend;
     if (needsReload) {
       yield '⏳ جاري تحميل النموذج في الذاكرة...';
       await _releaseLoadedModel();
-      _model = await _loadModelWithBackend(modelPath, backend: backend);
+      _model = await _loadModelWithBackend(
+        modelPath,
+        backend: backend,
+        maxTokens: maxTokens,
+      );
     }
 
     final session = await _model!
@@ -315,7 +332,8 @@ class OfflineAiService {
       fullResponse += chunk;
       if (_containsStopToken(fullResponse)) {
         final cleaned = _trimAtStopToken(fullResponse);
-        if (cleaned.isNotEmpty) yield AssistantText.formatOfflineResponse(cleaned);
+        if (cleaned.isNotEmpty)
+          yield AssistantText.formatOfflineResponse(cleaned);
         break;
       }
       yield AssistantText.formatOfflineResponse(fullResponse);
@@ -338,6 +356,11 @@ class OfflineAiService {
     _isGenerating = true;
     try {
       await _ensureInitialized();
+      final maxTokens = images.isNotEmpty || userText.trim().length <= 350
+          ? _maxShortResponseTokens
+          : userText.trim().length >= 1200
+          ? _maxLongResponseTokens
+          : _maxMediumResponseTokens;
       // Always close any previous session before starting a new one.
       await _closeCurrentSession();
       final preparedImages = <Uint8List>[];
@@ -350,12 +373,13 @@ class OfflineAiService {
           autoCorrectionAngle: true,
           format: CompressFormat.jpeg,
         );
-        if (compressed.isEmpty) throw StateError('تعذر تجهيز الصورة للنموذج المحلي.');
+        if (compressed.isEmpty)
+          throw StateError('تعذر تجهيز الصورة للنموذج المحلي.');
         preparedImages.add(compressed);
       }
 
       final prefs = await SharedPreferences.getInstance();
-      final useGpu = prefs.getBool('offline_gpu_enabled') ?? false;
+      final useGpu = prefs.getBool('offline_gpu_enabled') ?? true;
       if (_lastGpuPreference != useGpu) {
         if (useGpu) _gpuFallbackModelPath = null;
         _lastGpuPreference = useGpu;
@@ -368,6 +392,7 @@ class OfflineAiService {
           await for (final partial in _generateWithBackend(
             modelPath: modelPath,
             backend: PreferredBackend.gpu,
+            maxTokens: maxTokens,
             systemPrompt: systemPrompt,
             userText: userText,
             images: preparedImages,
@@ -383,6 +408,7 @@ class OfflineAiService {
           await for (final partial in _generateWithBackend(
             modelPath: modelPath,
             backend: PreferredBackend.cpu,
+            maxTokens: maxTokens,
             systemPrompt: systemPrompt,
             userText: userText,
             images: preparedImages,
@@ -394,6 +420,7 @@ class OfflineAiService {
         await for (final partial in _generateWithBackend(
           modelPath: modelPath,
           backend: PreferredBackend.cpu,
+          maxTokens: maxTokens,
           systemPrompt: systemPrompt,
           userText: userText,
           images: preparedImages,

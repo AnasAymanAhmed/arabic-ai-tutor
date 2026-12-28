@@ -1,13 +1,18 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:image_cropper/image_cropper.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:path_provider/path_provider.dart';
+
 import '../models/chat_attachment.dart';
 import '../models/curriculum.dart';
+import '../models/skill.dart';
+import '../services/pdf_attachment_service.dart';
 
 class ChatInput extends StatefulWidget {
   final TextEditingController controller;
@@ -15,6 +20,11 @@ class ChatInput extends StatefulWidget {
   final ValueChanged<List<ChatAttachment>> onSend;
   final VoidCallback onStop;
   final bool isDebateMode;
+  final bool isOfflineMode;
+  final bool isOnlineModel;
+  final bool isGeneralMode;
+  final String subjectId;
+  final List<Skill> skills;
   final ValueChanged<String> onSuggestionSelected;
 
   const ChatInput({
@@ -24,6 +34,11 @@ class ChatInput extends StatefulWidget {
     required this.onSend,
     required this.onStop,
     required this.isDebateMode,
+    required this.isOfflineMode,
+    required this.isOnlineModel,
+    required this.isGeneralMode,
+    required this.subjectId,
+    required this.skills,
     required this.onSuggestionSelected,
   });
 
@@ -72,11 +87,62 @@ class ChatInputState extends State<ChatInput> {
     }
   }
 
-  Future<void> addSharedImagePath(String path) => _cropAndAddImage(path);
+  Future<void> addSharedImagePath(String path) =>
+      _addImageWithoutCropping(path);
+
+  int get _photoCount => _attachments
+      .where((attachment) => attachment.isImage && !attachment.isPdfPage)
+      .length;
+
+  bool get _hasPdf => _attachments.any(
+    (attachment) => attachment.isPdfPage || attachment.isPdfText,
+  );
+
+  Match? _mentionMatch() {
+    final text = widget.controller.text;
+    final cursor = widget.controller.selection.isValid
+        ? widget.controller.selection.extentOffset.clamp(0, text.length).toInt()
+        : text.length;
+    return RegExp(r'(^|[^A-Za-z0-9_])@([A-Za-z0-9_]*)$')
+        .firstMatch(text.substring(0, cursor));
+  }
+
+  List<Skill> _mentionSuggestions() {
+    if (widget.isDebateMode) return const [];
+    final match = _mentionMatch();
+    if (match == null) return const [];
+    final query = (match.group(2) ?? '').toLowerCase();
+    return widget.skills
+        .where(
+          (skill) =>
+              (widget.isGeneralMode || skill.subjectId == widget.subjectId) &&
+              skill.code.toLowerCase().startsWith(query),
+        )
+        .take(5)
+        .toList(growable: false);
+  }
+
+  void _insertSkillMention(Skill skill) {
+    final match = _mentionMatch();
+    if (match == null) return;
+    final text = widget.controller.text;
+    final cursor = widget.controller.selection.isValid
+        ? widget.controller.selection.extentOffset.clamp(0, text.length).toInt()
+        : text.length;
+    final tokenStart =
+        cursor - match.group(0)!.length + (match.group(1)?.length ?? 0);
+    final insertion = '@${skill.code} ';
+    final updated = text.replaceRange(tokenStart, cursor, insertion);
+    widget.controller.value = TextEditingValue(
+      text: updated,
+      selection: TextSelection.collapsed(offset: tokenStart + insertion.length),
+    );
+    _focusNode.requestFocus();
+  }
 
   Future<void> _pickImages(ImageSource source) async {
     try {
-      final remaining = 4 - _attachments.length;
+      final remaining = 4 - _photoCount;
       if (remaining <= 0) {
         _showAttachmentLimit();
         return;
@@ -88,7 +154,7 @@ class ChatInputState extends State<ChatInput> {
           maxHeight: 1440,
         );
         for (final file in files.take(remaining)) {
-          await _cropAndAddImage(file.path);
+          await _addImageWithoutCropping(file.path);
         }
         if (files.length > remaining) _showAttachmentLimit();
       } else {
@@ -99,27 +165,53 @@ class ChatInputState extends State<ChatInput> {
           maxHeight: 1440,
         );
         if (file != null) {
-          await _cropAndAddImage(file.path);
+          await _addImageWithoutCropping(file.path);
         }
       }
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('تعذر إرفاق الصورة: $error')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('تعذر إرفاق الصورة: $error')));
     }
   }
 
-  Future<void> _cropAndAddImage(
-    String sourcePath, {
-    int? replaceIndex,
-  }) async {
-    if (replaceIndex == null && _attachments.length >= 4) {
+  Future<void> _addImageWithoutCropping(String sourcePath) async {
+    if (_photoCount >= 4) {
+      _showAttachmentLimit();
+      return;
+    }
+    final compressedBytes = await FlutterImageCompress.compressWithFile(
+      sourcePath,
+      minWidth: 1440,
+      minHeight: 1440,
+      quality: 88,
+      autoCorrectionAngle: true,
+      format: CompressFormat.jpeg,
+      );
+    if (compressedBytes == null || compressedBytes.isEmpty) {
+      throw StateError('تعذر تجهيز الصورة المرفقة.');
+    }
+    if (!mounted) return;
+    setState(() {
+      _attachments.add(
+        ChatAttachment(
+          bytes: compressedBytes,
+          mimeType: 'image/jpeg',
+          sourcePath: sourcePath,
+        ),
+      );
+    });
+  }
+
+  Future<void> _cropAndAddImage(String sourcePath, {int? replaceIndex}) async {
+    if (replaceIndex == null && _photoCount >= 4) {
       _showAttachmentLimit();
       return;
     }
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final background = isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC);
+    final background = isDark
+        ? const Color(0xFF0F172A)
+        : const Color(0xFFF8FAFC);
     final foreground = isDark ? Colors.white : const Color(0xFF0F172A);
     final cropped = await _cropper.cropImage(
       sourcePath: sourcePath,
@@ -191,13 +283,15 @@ class ChatInputState extends State<ChatInput> {
   void _showAttachmentLimit() {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('يمكن إرفاق 4 صور كحد أقصى.')),
+      const SnackBar(
+        content: Text('يمكن إرفاق 4 صور، أو ملف PDF واحد حتى 15 صفحة مصوّرة.'),
+      ),
     );
   }
 
   Future<void> _showImageSourceMenu() async {
     HapticFeedback.selectionClick();
-    final source = await showModalBottomSheet<ImageSource>(
+    final source = await showModalBottomSheet<_AttachmentSource>(
       context: context,
       showDragHandle: true,
       builder: (context) => SafeArea(
@@ -207,19 +301,116 @@ class ChatInputState extends State<ChatInput> {
             ListTile(
               leading: const Icon(Icons.camera_alt_outlined),
               title: const Text('التقاط صورة'),
-              onTap: () => Navigator.pop(context, ImageSource.camera),
+              onTap: () => Navigator.pop(context, _AttachmentSource.camera),
             ),
             ListTile(
               leading: const Icon(Icons.photo_library_outlined),
               title: const Text('اختيار من المعرض'),
-              onTap: () => Navigator.pop(context, ImageSource.gallery),
+              onTap: () => Navigator.pop(context, _AttachmentSource.gallery),
+            ),
+            if (!widget.isDebateMode)
+              ListTile(
+                leading: const Icon(Icons.picture_as_pdf_outlined),
+                title: const Text('إرفاق ملف PDF'),
+                onTap: () => Navigator.pop(context, _AttachmentSource.pdf),
             ),
             const SizedBox(height: 6),
           ],
         ),
       ),
     );
-    if (source != null) await _pickImages(source);
+    if (source == _AttachmentSource.camera) {
+      await _pickImages(ImageSource.camera);
+    } else if (source == _AttachmentSource.gallery) {
+      await _pickImages(ImageSource.gallery);
+    } else if (source == _AttachmentSource.pdf) {
+      await _pickPdf();
+    }
+  }
+
+  Future<void> _pickPdf() async {
+    if (widget.isOfflineMode) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('لا يمكن إرفاق ملفات PDF في وضع الأوفلاين.'),
+        ),
+      );
+      return;
+    }
+    if (!widget.isOnlineModel) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('إرفاق PDF متاح في نماذج الأونلاين فقط.')),
+      );
+      return;
+    }
+    if (_hasPdf) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('يمكن إرفاق ملف PDF واحد في الرسالة.')),
+      );
+      return;
+    }
+
+    try {
+      final selection = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['pdf'],
+        allowMultiple: false,
+        withData: true,
+      );
+      final file = selection?.files.single;
+      if (file == null) return;
+      final bytes =
+          file.bytes ??
+          (file.path == null ? null : await File(file.path!).readAsBytes());
+      if (bytes == null) {
+        throw StateError('تعذر قراءة ملف PDF المحدد.');
+      }
+      final result = await PdfAttachmentService.process(bytes);
+      final fileName = file.name;
+      final attachments = <ChatAttachment>[];
+      attachments.add(
+        ChatAttachment(
+          bytes: Uint8List(0),
+          mimeType: 'application/pdf',
+          fileName: fileName,
+          textContent: result.extractedText,
+        ),
+      );
+      if (result.isScanned) {
+        for (var index = 0; index < result.pageImages.length; index++) {
+          final compressed = await FlutterImageCompress.compressWithList(
+            result.pageImages[index],
+            minWidth: 1200,
+            minHeight: 1200,
+            quality: 84,
+            format: CompressFormat.jpeg,
+          );
+          if (compressed.isEmpty) {
+            throw StateError('تعذر تجهيز صفحة PDF رقم ${index + 1} كصورة.');
+          }
+          attachments.add(
+            ChatAttachment(
+              bytes: compressed,
+              mimeType: 'image/jpeg',
+              fileName: '$fileName - ${index + 1}',
+              pdfName: fileName,
+            ),
+          );
+        }
+      }
+      if (!mounted) return;
+      setState(() => _attachments.addAll(attachments));
+      if (result.pageCount > PdfAttachmentService.maxImagePages &&
+          result.isScanned) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تم إرفاق أول 15 صفحة فقط من الملف.')),
+        );
+      }
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('تعذر قراءة ملف PDF: $error')));
+    }
   }
 
   void _send() {
@@ -237,7 +428,11 @@ class ChatInputState extends State<ChatInput> {
     final suggestions = widget.isDebateMode
         ? AppCurriculum.dictionarySuggestions(widget.controller.text)
         : const <String>[];
-    final containerColor = isDark ? const Color(0xFF1E1F20) : const Color(0xFFF0F4F9);
+    final mentionMatch = !widget.isDebateMode ? _mentionMatch() : null;
+    final mentionSuggestions = _mentionSuggestions();
+    final containerColor = isDark
+        ? const Color(0xFF1E1F20)
+        : const Color(0xFFF0F4F9);
     final borderColor = _hasFocus
         ? colorScheme.primary.withValues(alpha: isDark ? 0.65 : 0.7)
         : colorScheme.outlineVariant.withValues(alpha: isDark ? 0.35 : 0.65);
@@ -249,6 +444,46 @@ class ChatInputState extends State<ChatInput> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            AnimatedSize(
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+              child: mentionMatch != null
+                  ? Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Material(
+                        color: colorScheme.surfaceContainer,
+                        borderRadius: BorderRadius.circular(16),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxHeight: 220),
+                          child: mentionSuggestions.isEmpty
+                              ? const Padding(
+                                  padding: EdgeInsets.all(14),
+                                  child: Text(
+                                    'لا توجد مهارات متاحة لهذه المادة.',
+                                    textDirection: TextDirection.rtl,
+                                  ),
+                                )
+                              : ListView(
+                                  shrinkWrap: true,
+                                  children: [
+                                    for (final skill in mentionSuggestions)
+                                      ListTile(
+                                        dense: true,
+                                        leading: Text(skill.subject.emoji),
+                                        title: Text(skill.name),
+                                        subtitle: Text('@${skill.code}'),
+                                        onTap: () {
+                                          HapticFeedback.selectionClick();
+                                          _insertSkillMention(skill);
+                                        },
+                                      ),
+                                  ],
+                                ),
+                        ),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
             AnimatedSize(
               duration: const Duration(milliseconds: 220),
               curve: Curves.easeOutCubic,
@@ -265,7 +500,8 @@ class ChatInputState extends State<ChatInput> {
                             label: Text(
                               suggestions[index],
                               textDirection:
-                                  RegExp(r'[\u0600-\u06FF]').hasMatch(suggestions[index])
+                                  RegExp(r'[\u0600-\u06FF]')
+                                      .hasMatch(suggestions[index])
                                       ? TextDirection.rtl
                                       : TextDirection.ltr,
                             ),
@@ -293,14 +529,17 @@ class ChatInputState extends State<ChatInput> {
                         height: 70,
                         child: ListView.separated(
                           scrollDirection: Axis.horizontal,
-                          itemCount: _attachments.length + 1,
+                          itemCount:
+                              _attachments.length +
+                              (_photoCount < 4 && _attachments.length < 20
+                                  ? 1
+                                  : 0),
                           separatorBuilder: (_, __) => const SizedBox(width: 8),
                           itemBuilder: (context, index) {
                             if (index == _attachments.length) {
                               return IconButton.filledTonal(
-                                tooltip: 'إضافة صورة',
-                                onPressed:
-                                    _attachments.length < 4 ? _showImageSourceMenu : null,
+                                tooltip: 'إضافة مرفق',
+                                onPressed: _showImageSourceMenu,
                                 icon: const Icon(Icons.add),
                                 style: IconButton.styleFrom(
                                   fixedSize: const Size(64, 64),
@@ -310,38 +549,66 @@ class ChatInputState extends State<ChatInput> {
                                 ),
                               );
                             }
-                            return GestureDetector(
-                              onTap: () => _recropAttachment(index),
-                              child: Stack(
+                            final attachment = _attachments[index];
+                            if (attachment.isPdfText) {
+                              return _PdfAttachmentPreview(
+                                fileName: attachment.fileName ?? 'ملف PDF',
+                                onRemove: () {
+                                  HapticFeedback.selectionClick();
+                                  setState(() => _attachments.removeAt(index));
+                                },
+                              );
+                            }
+                            return Stack(
                                 clipBehavior: Clip.none,
                                 children: [
                                   ClipRRect(
                                     borderRadius: BorderRadius.circular(14),
                                     child: Image.memory(
-                                      _attachments[index].bytes,
+                                    attachment.bytes,
                                       width: 64,
                                       height: 64,
                                       fit: BoxFit.cover,
+                                    ),
+                                  ),
+                                if (!attachment.isPdfPage)
+                                  PositionedDirectional(
+                                    bottom: -4,
+                                    start: -4,
+                                    child: IconButton.filledTonal(
+                                      tooltip: 'تعديل الصورة',
+                                      visualDensity: VisualDensity.compact,
+                                      constraints:
+                                          const BoxConstraints.tightFor(
+                                            width: 26,
+                                            height: 26,
+                                          ),
+                                      padding: EdgeInsets.zero,
+                                      onPressed: () => _recropAttachment(index),
+                                      icon: const Icon(Icons.edit, size: 14),
                                     ),
                                   ),
                                   PositionedDirectional(
                                     top: -5,
                                     end: -5,
                                     child: IconButton.filled(
-                                      tooltip: 'إزالة الصورة',
+                                    tooltip: 'إزالة المرفق',
                                       visualDensity: VisualDensity.compact,
-                                      constraints:
-                                          const BoxConstraints.tightFor(width: 24, height: 24),
+                                    constraints: const BoxConstraints.tightFor(
+                                      width: 24,
+                                      height: 24,
+                                    ),
                                       padding: EdgeInsets.zero,
                                       onPressed: () {
                                         HapticFeedback.selectionClick();
-                                        setState(() => _attachments.removeAt(index));
+                                      setState(
+                                        () => _attachments.removeAt(index),
+                                      );
                                       },
                                       icon: const Icon(Icons.close, size: 14),
                                     ),
                                   ),
                                 ],
-                              ),
                             );
                           },
                         ),
@@ -363,7 +630,9 @@ class ChatInputState extends State<ChatInput> {
                 boxShadow: [
                   BoxShadow(
                     color: _hasFocus
-                        ? colorScheme.primary.withValues(alpha: isDark ? 0.14 : 0.08)
+                        ? colorScheme.primary.withValues(
+                            alpha: isDark ? 0.14 : 0.08,
+                          )
                         : Colors.black.withValues(alpha: isDark ? 0.22 : 0.06),
                     blurRadius: _hasFocus ? 26 : 18,
                     offset: const Offset(0, 6),
@@ -390,7 +659,10 @@ class ChatInputState extends State<ChatInput> {
                         hintText: 'اكتب سؤالك هنا...',
                         hintStyle: TextStyle(fontFamily: 'Cairo'),
                         filled: false,
-                        contentPadding: EdgeInsets.symmetric(vertical: 12, horizontal: 4),
+                        contentPadding: EdgeInsets.symmetric(
+                          vertical: 12,
+                          horizontal: 4,
+                        ),
                         border: InputBorder.none,
                         enabledBorder: InputBorder.none,
                         focusedBorder: InputBorder.none,
@@ -409,7 +681,8 @@ class ChatInputState extends State<ChatInput> {
                   const SizedBox(width: 4),
                   _ActionButton(
                     isLoading: widget.isLoading,
-                    enabled: widget.controller.text.trim().isNotEmpty ||
+                    enabled:
+                        widget.controller.text.trim().isNotEmpty ||
                         _attachments.isNotEmpty,
                     onPressed: widget.isLoading
                         ? () {
@@ -424,6 +697,51 @@ class ChatInputState extends State<ChatInput> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+enum _AttachmentSource { camera, gallery, pdf }
+
+class _PdfAttachmentPreview extends StatelessWidget {
+  final String fileName;
+  final VoidCallback onRemove;
+
+  const _PdfAttachmentPreview({required this.fileName, required this.onRemove});
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Container(
+      width: 132,
+      height: 64,
+      padding: const EdgeInsetsDirectional.only(start: 8, end: 2),
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.picture_as_pdf_outlined, color: colorScheme.error),
+          const SizedBox(width: 5),
+          Expanded(
+            child: Text(
+              fileName,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 11),
+            ),
+          ),
+          IconButton(
+            tooltip: 'إزالة الملف',
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints.tightFor(width: 24, height: 24),
+            padding: EdgeInsets.zero,
+            onPressed: onRemove,
+            icon: const Icon(Icons.close, size: 14),
+          ),
+        ],
       ),
     );
   }
