@@ -22,7 +22,10 @@ class PdfAttachmentService {
   static const double _renderWidth = 1200;
   static Future<void>? _initializeFuture;
 
-  static Future<PdfAttachmentResult> process(Uint8List bytes) async {
+  static Future<PdfAttachmentResult> process(
+    Uint8List bytes, {
+    Future<void> Function(Uint8List pageImage, int pageNumber)? onScannedPage,
+  }) async {
     if (bytes.isEmpty) throw const FormatException('ملف PDF فارغ.');
     _initializeFuture ??= pdfrxFlutterInitialize();
     await _initializeFuture;
@@ -35,12 +38,15 @@ class PdfAttachmentService {
         );
       }
 
-      final textPages = <String>[];
+      final textBuffer = StringBuffer();
       for (final page in document.pages) {
         final pageText = (await page.loadText())?.fullText.trim() ?? '';
-        if (pageText.isNotEmpty) textPages.add(pageText);
+        if (pageText.isNotEmpty) {
+          if (textBuffer.isNotEmpty) textBuffer.write('\n\n');
+          textBuffer.write(pageText);
+        }
       }
-      final extractedText = textPages.join('\n\n');
+      final extractedText = textBuffer.toString();
       if (extractedText.isNotEmpty) {
         return PdfAttachmentResult(
           extractedText: extractedText,
@@ -50,7 +56,9 @@ class PdfAttachmentService {
       }
 
       final pageImages = <Uint8List>[];
-      for (final page in document.pages.take(maxImagePages)) {
+      final pageCount = document.pages.length.clamp(0, maxImagePages).toInt();
+      for (var index = 0; index < pageCount; index++) {
+        final page = document.pages[index];
         final height = (_renderWidth * page.height / page.width).round();
         final rendered = await page.renderForDisplay(
           fullWidth: _renderWidth,
@@ -60,7 +68,12 @@ class PdfAttachmentService {
           throw StateError('تعذر تحويل صفحة PDF إلى صورة.');
         }
         try {
-          pageImages.add(await _encodePng(rendered));
+          final imageBytes = await _encodePng(rendered);
+          if (onScannedPage == null) {
+            pageImages.add(imageBytes);
+          } else {
+            await onScannedPage(imageBytes, index + 1);
+          }
         } finally {
           rendered.dispose();
         }

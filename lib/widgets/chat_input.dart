@@ -17,6 +17,7 @@ import '../services/pdf_attachment_service.dart';
 class ChatInput extends StatefulWidget {
   final TextEditingController controller;
   final bool isLoading;
+  final bool isPreparingMessage;
   final ValueChanged<List<ChatAttachment>> onSend;
   final VoidCallback onStop;
   final bool isDebateMode;
@@ -31,6 +32,7 @@ class ChatInput extends StatefulWidget {
     super.key,
     required this.controller,
     required this.isLoading,
+    required this.isPreparingMessage,
     required this.onSend,
     required this.onStop,
     required this.isDebateMode,
@@ -52,6 +54,10 @@ class ChatInputState extends State<ChatInput> {
   final List<ChatAttachment> _attachments = [];
   final FocusNode _focusNode = FocusNode();
   bool _hasFocus = false;
+  bool _isPreparingAttachment = false;
+
+  bool get _isPreparing =>
+      widget.isPreparingMessage || _isPreparingAttachment;
 
   @override
   void initState() {
@@ -88,7 +94,19 @@ class ChatInputState extends State<ChatInput> {
   }
 
   Future<void> addSharedImagePath(String path) =>
-      _addImageWithoutCropping(path);
+      _withAttachmentPreparation(() => _addImageWithoutCropping(path));
+
+  Future<void> _withAttachmentPreparation(
+    Future<void> Function() action,
+  ) async {
+    if (_isPreparing) return;
+    setState(() => _isPreparingAttachment = true);
+    try {
+      await action();
+    } finally {
+      if (mounted) setState(() => _isPreparingAttachment = false);
+    }
+  }
 
   int get _photoCount => _attachments
       .where((attachment) => attachment.isImage && !attachment.isPdfPage)
@@ -141,38 +159,31 @@ class ChatInputState extends State<ChatInput> {
   }
 
   Future<void> _pickImages(ImageSource source) async {
-    try {
-      final remaining = 4 - _photoCount;
-      if (remaining <= 0) {
-        _showAttachmentLimit();
-        return;
-      }
-      if (source == ImageSource.gallery) {
-        final files = await _picker.pickMultiImage(
-          imageQuality: 85,
-          maxWidth: 1440,
-          maxHeight: 1440,
-        );
-        for (final file in files.take(remaining)) {
-          await _addImageWithoutCropping(file.path);
+    await _withAttachmentPreparation(() async {
+      try {
+        final remaining = 4 - _photoCount;
+        if (remaining <= 0) {
+          _showAttachmentLimit();
+          return;
         }
-        if (files.length > remaining) _showAttachmentLimit();
-      } else {
-        final file = await _picker.pickImage(
-          source: source,
-          imageQuality: 85,
-          maxWidth: 1440,
-          maxHeight: 1440,
-        );
-        if (file != null) {
-          await _addImageWithoutCropping(file.path);
+        if (source == ImageSource.gallery) {
+          final files = await _picker.pickMultiImage();
+          for (final file in files.take(remaining)) {
+            await _addImageWithoutCropping(file.path);
+          }
+          if (files.length > remaining) _showAttachmentLimit();
+        } else {
+          final file = await _picker.pickImage(source: source);
+          if (file != null) {
+            await _addImageWithoutCropping(file.path);
+          }
         }
+      } catch (error) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('تعذر إرفاق الصورة: $error')));
       }
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('تعذر إرفاق الصورة: $error')));
-    }
+    });
   }
 
   Future<void> _addImageWithoutCropping(String sourcePath) async {
@@ -187,7 +198,7 @@ class ChatInputState extends State<ChatInput> {
       quality: 88,
       autoCorrectionAngle: true,
       format: CompressFormat.jpeg,
-      );
+    );
     if (compressedBytes == null || compressedBytes.isEmpty) {
       throw StateError('تعذر تجهيز الصورة المرفقة.');
     }
@@ -215,6 +226,8 @@ class ChatInputState extends State<ChatInput> {
     final foreground = isDark ? Colors.white : const Color(0xFF0F172A);
     final cropped = await _cropper.cropImage(
       sourcePath: sourcePath,
+      maxWidth: 1440,
+      maxHeight: 1440,
       compressFormat: ImageCompressFormat.jpg,
       compressQuality: 88,
       uiSettings: [
@@ -234,17 +247,8 @@ class ChatInputState extends State<ChatInput> {
       ],
     );
     if (cropped == null || !mounted) return;
-    final compressedBytes = await FlutterImageCompress.compressWithFile(
-      cropped.path,
-      minWidth: 1440,
-      minHeight: 1440,
-      quality: 88,
-      autoCorrectionAngle: true,
-      format: CompressFormat.jpeg,
-    );
-    if (compressedBytes == null || compressedBytes.isEmpty) {
-      throw StateError('تعذر ضغط الصورة المرفقة.');
-    }
+    final compressedBytes = await File(cropped.path).readAsBytes();
+    if (compressedBytes.isEmpty) throw StateError('تعذر تجهيز الصورة المرفقة.');
     final attachment = ChatAttachment(
       bytes: compressedBytes,
       mimeType: 'image/jpeg',
@@ -261,23 +265,25 @@ class ChatInputState extends State<ChatInput> {
   }
 
   Future<void> _recropAttachment(int index) async {
-    try {
-      var sourcePath = _attachments[index].sourcePath;
-      if (sourcePath == null || !await File(sourcePath).exists()) {
-        final directory = await getTemporaryDirectory();
-        sourcePath =
-            '${directory.path}/chat-crop-${DateTime.now().microsecondsSinceEpoch}.jpg';
-        await File(sourcePath)
-            .writeAsBytes(_attachments[index].bytes, flush: true);
+    await _withAttachmentPreparation(() async {
+      try {
+        var sourcePath = _attachments[index].sourcePath;
+        if (sourcePath == null || !await File(sourcePath).exists()) {
+          final directory = await getTemporaryDirectory();
+          sourcePath =
+              '${directory.path}/chat-crop-${DateTime.now().microsecondsSinceEpoch}.jpg';
+          await File(sourcePath)
+              .writeAsBytes(_attachments[index].bytes, flush: true);
+        }
+        await _cropAndAddImage(sourcePath, replaceIndex: index);
+      } catch (error) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('تعذر قص الصورة من جديد: $error')),
+          );
+        }
       }
-      await _cropAndAddImage(sourcePath, replaceIndex: index);
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر قص الصورة من جديد: $error')),
-        );
-      }
-    }
+    });
   }
 
   void _showAttachmentLimit() {
@@ -290,6 +296,7 @@ class ChatInputState extends State<ChatInput> {
   }
 
   Future<void> _showImageSourceMenu() async {
+    if (_isPreparing || widget.isLoading) return;
     HapticFeedback.selectionClick();
     final source = await showModalBottomSheet<_AttachmentSource>(
       context: context,
@@ -350,70 +357,74 @@ class ChatInputState extends State<ChatInput> {
       return;
     }
 
-    try {
-      final selection = await FilePicker.platform.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: const ['pdf'],
-        allowMultiple: false,
-        withData: true,
-      );
-      final file = selection?.files.single;
-      if (file == null) return;
-      final bytes =
-          file.bytes ??
-          (file.path == null ? null : await File(file.path!).readAsBytes());
-      if (bytes == null) {
-        throw StateError('تعذر قراءة ملف PDF المحدد.');
-      }
-      final result = await PdfAttachmentService.process(bytes);
-      final fileName = file.name;
-      final attachments = <ChatAttachment>[];
-      attachments.add(
-        ChatAttachment(
-          bytes: Uint8List(0),
-          mimeType: 'application/pdf',
-          fileName: fileName,
-          textContent: result.extractedText,
-        ),
-      );
-      if (result.isScanned) {
-        for (var index = 0; index < result.pageImages.length; index++) {
-          final compressed = await FlutterImageCompress.compressWithList(
-            result.pageImages[index],
-            minWidth: 1200,
-            minHeight: 1200,
-            quality: 84,
-            format: CompressFormat.jpeg,
-          );
-          if (compressed.isEmpty) {
-            throw StateError('تعذر تجهيز صفحة PDF رقم ${index + 1} كصورة.');
-          }
-          attachments.add(
-            ChatAttachment(
-              bytes: compressed,
-              mimeType: 'image/jpeg',
-              fileName: '$fileName - ${index + 1}',
-              pdfName: fileName,
-            ),
+    await _withAttachmentPreparation(() async {
+      try {
+        final selection = await FilePicker.platform.pickFiles(
+          type: FileType.custom,
+          allowedExtensions: const ['pdf'],
+          allowMultiple: false,
+          withData: true,
+        );
+        final file = selection?.files.single;
+        if (file == null) return;
+        final bytes =
+            file.bytes ??
+            (file.path == null ? null : await File(file.path!).readAsBytes());
+        if (bytes == null) {
+          throw StateError('تعذر قراءة ملف PDF المحدد.');
+        }
+        final fileName = file.name;
+        final attachments = <ChatAttachment>[];
+        final result = await PdfAttachmentService.process(
+          bytes,
+          onScannedPage: (pageImage, pageNumber) async {
+            final compressed = await FlutterImageCompress.compressWithList(
+              pageImage,
+              minWidth: 1200,
+              minHeight: 1200,
+              quality: 84,
+              format: CompressFormat.jpeg,
+            );
+            if (compressed.isEmpty) {
+              throw StateError('تعذر تجهيز صفحة PDF رقم $pageNumber كصورة.');
+            }
+            attachments.add(
+              ChatAttachment(
+                bytes: compressed,
+                mimeType: 'image/jpeg',
+                fileName: '$fileName - $pageNumber',
+                pdfName: fileName,
+              ),
+            );
+          },
+        );
+        attachments.insert(
+          0,
+          ChatAttachment(
+            bytes: Uint8List(0),
+            mimeType: 'application/pdf',
+            fileName: fileName,
+            textContent: result.extractedText,
+          ),
+        );
+        if (!mounted) return;
+        setState(() => _attachments.addAll(attachments));
+        if (result.pageCount > PdfAttachmentService.maxImagePages &&
+            result.isScanned) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('تم إرفاق أول 15 صفحة فقط من الملف.')),
           );
         }
+      } catch (error) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('تعذر قراءة ملف PDF: $error')));
       }
-      if (!mounted) return;
-      setState(() => _attachments.addAll(attachments));
-      if (result.pageCount > PdfAttachmentService.maxImagePages &&
-          result.isScanned) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('تم إرفاق أول 15 صفحة فقط من الملف.')),
-        );
-      }
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('تعذر قراءة ملف PDF: $error')));
-    }
+    });
   }
 
   void _send() {
+    if (_isPreparing || widget.isLoading) return;
     HapticFeedback.lightImpact();
     widget.onSend(List.unmodifiable(_attachments));
     setState(() {
@@ -436,6 +447,7 @@ class ChatInputState extends State<ChatInput> {
     final borderColor = _hasFocus
         ? colorScheme.primary.withValues(alpha: isDark ? 0.65 : 0.7)
         : colorScheme.outlineVariant.withValues(alpha: isDark ? 0.35 : 0.65);
+    final isPreparing = _isPreparing;
 
     return SafeArea(
       top: false,
@@ -444,6 +456,28 @@ class ChatInputState extends State<ChatInput> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (isPreparing)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      'جارٍ تجهيز المرفق...',
+                      style: TextStyle(
+                        color: colorScheme.onSurfaceVariant,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             AnimatedSize(
               duration: const Duration(milliseconds: 180),
               curve: Curves.easeOutCubic,
@@ -644,7 +678,9 @@ class ChatInputState extends State<ChatInput> {
                 children: [
                   IconButton(
                     tooltip: 'إرفاق صورة أو استخدام الكاميرا',
-                    onPressed: widget.isLoading ? null : _showImageSourceMenu,
+                    onPressed: widget.isLoading || isPreparing
+                        ? null
+                        : _showImageSourceMenu,
                     icon: const Icon(Icons.add_photo_alternate_outlined),
                     color: colorScheme.onSurfaceVariant,
                   ),
@@ -652,6 +688,7 @@ class ChatInputState extends State<ChatInput> {
                     child: TextField(
                       focusNode: _focusNode,
                       controller: widget.controller,
+                      enabled: !isPreparing,
                       minLines: 1,
                       maxLines: 5,
                       textInputAction: TextInputAction.send,
@@ -674,13 +711,14 @@ class ChatInputState extends State<ChatInput> {
                         height: 1.65,
                       ),
                       onSubmitted: (_) {
-                        if (!widget.isLoading) _send();
+                        if (!widget.isLoading && !isPreparing) _send();
                       },
                     ),
                   ),
                   const SizedBox(width: 4),
                   _ActionButton(
                     isLoading: widget.isLoading,
+                    isPreparing: isPreparing,
                     enabled:
                         widget.controller.text.trim().isNotEmpty ||
                         _attachments.isNotEmpty,
@@ -749,12 +787,14 @@ class _PdfAttachmentPreview extends StatelessWidget {
 
 class _ActionButton extends StatelessWidget {
   final bool isLoading;
+  final bool isPreparing;
   final bool enabled;
   final VoidCallback onPressed;
   final ColorScheme colorScheme;
 
   const _ActionButton({
     required this.isLoading,
+    required this.isPreparing,
     required this.enabled,
     required this.onPressed,
     required this.colorScheme,
@@ -762,7 +802,7 @@ class _ActionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final active = isLoading || enabled;
+    final active = isLoading || isPreparing || enabled;
     final color = isLoading ? colorScheme.error : colorScheme.primary;
     return Padding(
       padding: const EdgeInsets.only(bottom: 2),
@@ -783,8 +823,16 @@ class _ActionButton extends StatelessWidget {
               : null,
         ),
         child: IconButton(
-          tooltip: isLoading ? 'إيقاف' : 'إرسال',
-          onPressed: active ? onPressed : null,
+          tooltip: isLoading
+              ? 'إيقاف'
+              : isPreparing
+                  ? 'جارٍ التجهيز'
+                  : 'إرسال',
+          onPressed: isLoading
+              ? onPressed
+              : isPreparing || !enabled
+                  ? null
+                  : onPressed,
           color: active ? colorScheme.onPrimary : colorScheme.onSurfaceVariant,
           icon: AnimatedSwitcher(
             duration: const Duration(milliseconds: 180),
@@ -792,10 +840,17 @@ class _ActionButton extends StatelessWidget {
               scale: animation,
               child: FadeTransition(opacity: animation, child: child),
             ),
-            child: Icon(
-              isLoading ? Icons.stop_rounded : Icons.arrow_upward_rounded,
-              key: ValueKey(isLoading),
-            ),
+            child: isPreparing
+                ? const SizedBox(
+                    key: ValueKey('preparing'),
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Icon(
+                    isLoading ? Icons.stop_rounded : Icons.arrow_upward_rounded,
+                    key: ValueKey(isLoading),
+                  ),
           ),
         ),
       ),

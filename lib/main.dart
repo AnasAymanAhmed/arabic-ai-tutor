@@ -14,6 +14,7 @@ import 'services/offline_ai_service.dart';
 import 'storage/app_storage.dart';
 import 'storage/chat_image_storage.dart';
 import 'utils/assistant_text.dart';
+import 'utils/chat_history.dart';
 import 'screens/settings_page.dart';
 import 'widgets/message_bubble.dart';
 import 'widgets/chat_drawer.dart';
@@ -160,6 +161,15 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _showScrollBtn = false;
   bool _isScrolled = false;
   StreamSubscription<String>? _streamSub;
+  Timer? _responseFlushTimer;
+  final StringBuffer _streamResponseDeltas = StringBuffer();
+  String _streamResponseSnapshot = '';
+  bool _streamResponseIsDelta = false;
+  bool _streamResponseRemoveBranding = true;
+  Map<String, dynamic>? _streamTargetChat;
+  List? _streamTargetMessages;
+  int? _streamTargetMessageIndex;
+  int? _streamTargetGeneration;
   StreamSubscription<List<SharedMediaFile>>? _sharingSubscription;
   bool _initialShareHandled = false;
   final List<List<SharedMediaFile>> _queuedShareEvents = [];
@@ -248,9 +258,30 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void dispose() {
     _draftTimer?.cancel();
+    _responseFlushTimer?.cancel();
     _saveDraft(_controller.text);
     _sharingSubscription?.cancel();
-    _streamSub?.cancel();
+    _responseFlushTimer?.cancel();
+    _responseFlushTimer = null;
+    _streamGeneration++;
+    final streamChat = _streamTargetChat;
+    final streamMessages = _streamTargetMessages;
+    final streamIndex = _streamTargetMessageIndex;
+    if (streamChat != null &&
+        streamMessages != null &&
+        streamIndex != null &&
+        streamIndex < streamMessages.length) {
+      final response = _streamResponseIsDelta
+          ? _streamResponseDeltas.toString()
+          : _streamResponseSnapshot;
+      streamMessages[streamIndex]['text'] = _streamResponseRemoveBranding
+          ? AssistantText.removeGeminiBranding(response)
+          : response;
+      unawaited(AppStorage.saveSession(streamChat));
+    }
+    unawaited(_streamSub?.cancel());
+    _streamSub = null;
+    _clearStreamTarget();
     _controller.removeListener(_scheduleDraftSave);
     _controller.dispose();
     _scrollController.dispose();
@@ -401,21 +432,29 @@ class _ChatScreenState extends State<ChatScreen> {
     if (session['messagesLoaded'] != true || !_sessions.contains(session))
       return;
     if (_isLoading && identical(session, _activeChat)) {
+      _flushStreamResponse();
       _streamGeneration++;
       await _streamSub?.cancel();
       _streamSub = null;
+      _responseFlushTimer?.cancel();
+      _responseFlushTimer = null;
+      _clearStreamTarget();
       _isLoading = false;
       if (mounted) setState(() {});
     }
-    await AppStorage.saveSessions(_sessions);
+    await AppStorage.saveSession(session);
     session['messages'] = <Map<String, dynamic>>[];
     session['messagesLoaded'] = false;
   }
 
   void _stopGeneration() {
+    _flushStreamResponse();
     _streamGeneration++;
     _streamSub?.cancel();
     _streamSub = null;
+    _responseFlushTimer?.cancel();
+    _responseFlushTimer = null;
+    _clearStreamTarget();
     setState(() {
       _isLoading = false;
       if (_activeChat != null) {
@@ -430,7 +469,79 @@ class _ChatScreenState extends State<ChatScreen> {
         }
       }
     });
-    AppStorage.saveSessions(_sessions);
+    final chat = _activeChat;
+    if (chat != null) unawaited(AppStorage.saveSession(chat));
+  }
+
+  void _clearStreamTarget() {
+    _streamTargetChat = null;
+    _streamTargetMessages = null;
+    _streamTargetMessageIndex = null;
+    _streamTargetGeneration = null;
+  }
+
+  void _queueStreamUpdate(String partial) {
+    if (_streamResponseIsDelta) {
+      _streamResponseDeltas.write(partial);
+    } else {
+      _streamResponseSnapshot = partial;
+    }
+    if (!_streamResponseRemoveBranding) {
+      _flushStreamResponse();
+      return;
+    }
+    if (_responseFlushTimer?.isActive == true) return;
+    _responseFlushTimer = Timer(
+      const Duration(milliseconds: 70),
+      () => _flushStreamResponse(),
+    );
+  }
+
+  void _flushStreamResponse({bool finish = false}) {
+    _responseFlushTimer?.cancel();
+    _responseFlushTimer = null;
+
+    final chat = _streamTargetChat;
+    final messages = _streamTargetMessages;
+    final index = _streamTargetMessageIndex;
+    final generation = _streamTargetGeneration;
+    if (!mounted ||
+        chat == null ||
+        messages == null ||
+        index == null ||
+        generation != _streamGeneration ||
+        !identical(_activeChat, chat) ||
+        index >= messages.length) {
+      if (finish) _clearStreamTarget();
+      return;
+    }
+
+    final response = _streamResponseIsDelta
+        ? _streamResponseDeltas.toString()
+        : _streamResponseSnapshot;
+    final displayedResponse = _streamResponseRemoveBranding
+        ? AssistantText.removeGeminiBranding(response)
+        : response;
+    final followOutput = _isNearBottom();
+    final previousPixels = _scrollController.hasClients
+        ? _scrollController.position.pixels
+        : null;
+    setState(() {
+      messages[index]['text'] = displayedResponse;
+      if (finish) _isLoading = false;
+    });
+    if (followOutput) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_scrollController.hasClients &&
+            previousPixels != null &&
+            (_scrollController.position.pixels - previousPixels).abs() < 2) {
+          _scrollController.jumpTo(
+            _scrollController.position.maxScrollExtent,
+          );
+        }
+      });
+    }
+    if (finish) _clearStreamTarget();
   }
 
   void _scrollToBottom() {
@@ -454,6 +565,10 @@ class _ChatScreenState extends State<ChatScreen> {
 
   String _friendlyAiError(Object error) {
     if (error is TimeoutException) return 'انتهت مهلة الاتصال. حاول مرة أخرى.';
+    if (error is StateError &&
+        error.message.toString().contains('مفتاح API')) {
+      return error.message.toString();
+    }
     final message = error.toString().toLowerCase();
     if (message.contains('socket') ||
         message.contains('network') ||
@@ -628,6 +743,7 @@ class _ChatScreenState extends State<ChatScreen> {
           },
     ];
     _isPreparingMessage = true;
+    setState(() {});
     try {
       for (final attachment in imageAttachments) {
         final imagePath = await ChatImageStorage.save(attachment.bytes);
@@ -641,6 +757,7 @@ class _ChatScreenState extends State<ChatScreen> {
       }
     } catch (_) {
       _isPreparingMessage = false;
+      if (mounted) setState(() {});
       await _cleanupImages([
         for (final imagePath in savedImagePaths)
           {
@@ -662,6 +779,7 @@ class _ChatScreenState extends State<ChatScreen> {
         !identical(_activeChat, chat) ||
         selectionGeneration != _sessionSelectionGeneration) {
       _isPreparingMessage = false;
+      if (mounted) setState(() {});
       await _cleanupImages([
         for (final imagePath in savedImagePaths)
           {
@@ -672,8 +790,8 @@ class _ChatScreenState extends State<ChatScreen> {
       ]);
       return;
     }
-    _isPreparingMessage = false;
     if (oldMessages.isNotEmpty) await _cleanupImages(oldMessages);
+    _isPreparingMessage = false;
 
     setState(() {
       if (editIndex != null) msgs.removeRange(editIndex, msgs.length);
@@ -685,8 +803,10 @@ class _ChatScreenState extends State<ChatScreen> {
             : text.length > 26
                 ? '${text.substring(0, 26)}...'
                 : text;
-        if (!_sessions.any((s) => s['id'] == chat['id']))
+        if (!_sessions.any((s) => s['id'] == chat['id'])) {
           _sessions.insert(0, chat);
+          AppStorage.sortSessions(_sessions);
+        }
       }
       msgs.add({
         'role': 'user',
@@ -701,18 +821,29 @@ class _ChatScreenState extends State<ChatScreen> {
       if (modelId != 'debate-mode') {
         _settings['usageCount'] = (_settings['usageCount'] ?? 0) + 1;
       }
-
     });
     _draftTimer?.cancel();
     _saveDraft('');
     AppStorage.saveSettings(_settings);
-    AppStorage.saveSessions(_sessions);
+    AppStorage.saveSession(chat);
     _scrollToBottom();
 
     final aiIdx = msgs.length - 1;
     final generation = ++_streamGeneration;
-    final history = msgs
-        .sublist(0, aiIdx)
+    _streamResponseDeltas.clear();
+    _streamResponseSnapshot = '';
+    _streamResponseIsDelta =
+        modelId == 'general-mode' || modelId == 'curriculum-mode';
+    _streamResponseRemoveBranding = modelId != 'debate-mode';
+    _streamTargetChat = chat;
+    _streamTargetMessages = msgs;
+    _streamTargetMessageIndex = aiIdx;
+    _streamTargetGeneration = generation;
+    final history = ChatHistory.forModel(
+      messages: msgs,
+      currentUserIndex: aiIdx - 1,
+      modelId: modelId,
+    )
         .map((dynamic message) {
           if (message is Map && message['modelText'] is String) {
             return {...message, 'text': message['modelText']};
@@ -740,13 +871,7 @@ class _ChatScreenState extends State<ChatScreen> {
             aiIdx >= msgs.length) {
           return;
         }
-        final followOutput = _isNearBottom();
-        setState(() {
-          msgs[aiIdx]['text'] = modelId == 'debate-mode'
-              ? partial
-              : AssistantText.removeGeminiBranding(partial);
-        });
-        if (followOutput) _scrollToBottom();
+        _queueStreamUpdate(partial);
       },
       onError: (e) {
         if (!mounted ||
@@ -755,21 +880,25 @@ class _ChatScreenState extends State<ChatScreen> {
             aiIdx >= msgs.length) {
           return;
         }
+        _responseFlushTimer?.cancel();
+        _responseFlushTimer = null;
         final msgText = modelId == 'offline-model'
             ? '⚠️ تعذر تشغيل النموذج المحلي بدون إنترنت.\n'
-                'تحقق من اختيار ملف النموذج ‎.task‎ من الإعدادات وسلامته، ثم حاول مجددًا.\n'
-                'تفاصيل الخطأ: $e'
+                '${e is TimeoutException ? e.message : e}\n'
+                'تحقق من اختيار ملف النموذج ‎.task‎ من الإعدادات وسلامته، ثم حاول مجددًا.'
             : e is StateError && e.message.toString().contains('النموذج')
                 ? e.message.toString()
                 : _friendlyAiError(e);
         setState(() {
-          msgs[aiIdx]['text'] = modelId == 'debate-mode'
-              ? msgText
-              : AssistantText.removeGeminiBranding(msgText);
+          msgs[aiIdx]['text'] = _streamResponseRemoveBranding
+              ? AssistantText.removeGeminiBranding(msgText)
+              : msgText;
+          msgs[aiIdx]['isError'] = true;
           _isLoading = false;
         });
         _streamSub = null;
-        AppStorage.saveSessions(_sessions);
+        _clearStreamTarget();
+        AppStorage.saveSession(chat);
       },
       onDone: () {
         if (!mounted ||
@@ -778,9 +907,9 @@ class _ChatScreenState extends State<ChatScreen> {
             aiIdx >= msgs.length) {
           return;
         }
-        setState(() => _isLoading = false);
+        _flushStreamResponse(finish: true);
         _streamSub = null;
-        AppStorage.saveSessions(_sessions);
+        AppStorage.saveSession(chat);
       },
     );
   }
@@ -821,13 +950,36 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   String _textForModel(String text, List<ChatAttachment> attachments) {
-    final sections = <String>[text.trim()];
+    final question = text.trim();
+    final boundedQuestion = question.length <=
+            ChatHistory.maxCurrentQuestionCharacters
+        ? question
+        : '${question.substring(
+            0,
+            ChatHistory.maxCurrentQuestionCharacters - 1,
+          ).trimRight()}…';
+    final sections = <String>[boundedQuestion];
+    var remaining = ChatHistory.maxCurrentPromptCharacters -
+        boundedQuestion.length;
     for (final attachment in attachments) {
       final extractedText = attachment.textContent?.trim() ?? '';
       if (extractedText.isEmpty) continue;
+      if (remaining <= 0) break;
+      final header =
+          'نص الملف المرفق (${attachment.fileName ?? 'PDF'}):\n';
+      final separatorLength = sections.length == 1 ? 0 : 2;
+      final available = remaining - separatorLength - header.length;
+      if (available <= 0) break;
+      final boundedText = extractedText.length <= available
+          ? extractedText
+          : '${extractedText.substring(
+              0,
+              available - 1,
+            ).trimRight()}…';
       sections.add(
-        'نص الملف المرفق (${attachment.fileName ?? 'PDF'}):\n$extractedText',
+        '$header$boundedText',
       );
+      remaining -= separatorLength + header.length + boundedText.length;
     }
     return sections.where((section) => section.isNotEmpty).join('\n\n');
   }
@@ -838,9 +990,13 @@ class _ChatScreenState extends State<ChatScreen> {
         ? (session['messages'] as List? ?? const <dynamic>[])
         : await AppStorage.loadSessionMessages(sessionId);
     if (identical(_activeChat, session)) {
+      _flushStreamResponse();
       _streamGeneration++;
       await _streamSub?.cancel();
       _streamSub = null;
+      _responseFlushTimer?.cancel();
+      _responseFlushTimer = null;
+      _clearStreamTarget();
       _isLoading = false;
     }
     await _cleanupImages(messages);
@@ -849,13 +1005,16 @@ class _ChatScreenState extends State<ChatScreen> {
       _sessions.remove(session);
       if (identical(_activeChat, session)) _activeChat = _newEmptyChat();
     });
-    await AppStorage.saveSessions(_sessions);
+    await AppStorage.deleteSession(sessionId);
   }
 
   Future<void> _clearAllSessions() async {
     _streamGeneration++;
     await _streamSub?.cancel();
     _streamSub = null;
+    _responseFlushTimer?.cancel();
+    _responseFlushTimer = null;
+    _clearStreamTarget();
     _isLoading = false;
     final allMessages = <dynamic>[];
     for (final session in _sessions) {
@@ -871,7 +1030,7 @@ class _ChatScreenState extends State<ChatScreen> {
       _sessions.clear();
       _activeChat = _newEmptyChat();
     });
-    await AppStorage.saveSessions(_sessions);
+    await AppStorage.clearSessions();
   }
 
   void _showEditDialog(String title, String initial, Function(String) onSave) {
@@ -1248,12 +1407,12 @@ class _ChatScreenState extends State<ChatScreen> {
             session['pinned'] = session['pinned'] != true;
             AppStorage.sortSessions(_sessions);
           });
-          AppStorage.saveSessions(_sessions);
+          AppStorage.saveSession(session, saveMessages: false);
         },
         onRename: (session) =>
             _showEditDialog('تعديل اسم المحادثة', session['title'], (val) {
           setState(() => session['title'] = val);
-          AppStorage.saveSessions(_sessions);
+          AppStorage.saveSession(session, saveMessages: false);
         }),
         onDelete: (session) => unawaited(_deleteSession(session)),
       ),
@@ -1338,12 +1497,13 @@ class _ChatScreenState extends State<ChatScreen> {
                           );
                         },
                         onRegenerate: () {
-                          if (messages.length >= 2) {
-                            final userMessage = messages[messages.length - 2];
+                          final userIndex = idx - 1;
+                          if (userIndex >= 0 &&
+                              messages[userIndex]['role'] == 'user') {
                             unawaited(
                               _regenerateMessage(
-                                userMessage,
-                                messages.length - 2,
+                                messages[userIndex],
+                                userIndex,
                               ),
                             );
                           }
@@ -1356,6 +1516,7 @@ class _ChatScreenState extends State<ChatScreen> {
             key: _chatInputKey,
             controller: _controller,
             isLoading: _isLoading,
+            isPreparingMessage: _isPreparingMessage,
             isDebateMode: selectedModel == 'debate-mode',
             isOfflineMode: selectedModel == 'offline-model',
             isOnlineModel:

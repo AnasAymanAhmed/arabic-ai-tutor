@@ -712,60 +712,85 @@ class AppStorage {
     });
   }
 
-  static Future<void> saveSessions(List<Map<String, dynamic>> list) async {
-    sortSessions(list);
+  static Future<void> saveSession(
+    Map<String, dynamic> session, {
+    bool saveMessages = true,
+  }) async {
+    final id = session['id'];
+    final title = session['title'];
+    if (id == null || title is! String) return;
     await _ensureLegacyMigration();
     final db = await _database;
     await db.transaction((transaction) async {
+      final sessionId = id.toString();
       final existing = await transaction.query(
         'chat_sessions',
         columns: ['id'],
+        where: 'id = ?',
+        whereArgs: [sessionId],
+        limit: 1,
       );
-      final retainedIds = list
-          .map((session) => session['id']?.toString())
-          .whereType<String>()
-          .toSet();
-      for (final row in existing) {
-        final id = row['id'] as String;
-        if (!retainedIds.contains(id)) {
-          await transaction.delete(
-            'chat_messages',
-            where: 'session_id = ?',
-            whereArgs: [id],
-          );
-          await transaction.delete(
-            'chat_sessions',
-            where: 'id = ?',
-            whereArgs: [id],
-          );
-        }
+      final values = {
+        'id': sessionId,
+        'title': title,
+        'pinned': session['pinned'] == true ? 1 : 0,
+      };
+      if (existing.isEmpty) {
+        await transaction.insert('chat_sessions', values);
+      } else {
+        await transaction.update(
+          'chat_sessions',
+          values,
+          where: 'id = ?',
+          whereArgs: [sessionId],
+        );
       }
-      for (final session in list) {
-        final id = session['id'];
-        final title = session['title'];
-        if (id == null || title is! String) continue;
-        final sessionId = id.toString();
-        await transaction.insert('chat_sessions', {
-            'id': sessionId,
-            'title': title,
-            'pinned': session['pinned'] == true ? 1 : 0,
-        }, conflictAlgorithm: ConflictAlgorithm.replace);
-        final messages = session['messages'];
-        if (session['messagesLoaded'] == true && messages is List) {
-          await transaction.delete(
-            'chat_messages',
-            where: 'session_id = ?',
-            whereArgs: [sessionId],
-          );
-          for (var index = 0; index < messages.length; index++) {
-            await transaction.insert('chat_messages', {
-              'session_id': sessionId,
-              'position': index,
-              'content': jsonEncode(messages[index]),
-            });
-          }
+
+      final messages = session['messages'];
+      if (saveMessages &&
+          session['messagesLoaded'] == true &&
+          messages is List) {
+        await transaction.delete(
+          'chat_messages',
+          where: 'session_id = ?',
+          whereArgs: [sessionId],
+        );
+        final batch = transaction.batch();
+        for (var index = 0; index < messages.length; index++) {
+          batch.insert('chat_messages', {
+            'session_id': sessionId,
+            'position': index,
+            'content': jsonEncode(messages[index]),
+          });
         }
+        if (messages.isNotEmpty) await batch.commit(noResult: true);
       }
+    });
+  }
+
+  static Future<void> deleteSession(String sessionId) async {
+    await _ensureLegacyMigration();
+    final db = await _database;
+    await db.transaction((transaction) async {
+      await transaction.delete(
+        'chat_messages',
+        where: 'session_id = ?',
+        whereArgs: [sessionId],
+      );
+      await transaction.delete(
+        'chat_sessions',
+        where: 'id = ?',
+        whereArgs: [sessionId],
+      );
+    });
+  }
+
+  static Future<void> clearSessions() async {
+    await _ensureLegacyMigration();
+    final db = await _database;
+    await db.transaction((transaction) async {
+      await transaction.delete('chat_messages');
+      await transaction.delete('chat_sessions');
     });
   }
 

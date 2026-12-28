@@ -57,9 +57,9 @@ class AiService {
     if (modelId == 'offline-model') {
       final modelPath = await OfflineAiService.downloadedModelPath();
       if (modelPath == null) {
-        yield '📴 لم يتم العثور على نموذج ذكاء اصطناعي بدون إنترنت (.task).\n'
-            'من فضلك ضع ملف gemma-3n-E2B-it-int4.task في مجلد التنزيلات أو حدّده من الإعدادات.';
-        return;
+        throw StateError(
+          'لم يتم العثور على نموذج .task. حدّده من الإعدادات أو ضع ملف Gemma في مجلد التنزيلات.',
+        );
       }
 
       final imageBytes = attachments.map((a) => a.bytes).toList(growable: false);
@@ -93,11 +93,14 @@ class AiService {
       final offlineSystemPrompt = snippet.isNotEmpty
           ? '$baseOfflinePrompt\nمرجع مختصر:\n$snippet'
           : baseOfflinePrompt;
+      final lastTurnContext = _offlineLastTurnContext(history);
+      final offlinePrompt = lastTurnContext.isEmpty
+          ? offlineSystemPrompt
+          : '$offlineSystemPrompt\n$lastTurnContext';
 
       yield* OfflineAiService.generate(
         modelPath: modelPath,
-        systemPrompt: offlineSystemPrompt,
-        history: const [],
+        systemPrompt: offlinePrompt,
         userText: combinedPrompt,
         images: imageBytes,
       );
@@ -106,8 +109,7 @@ class AiService {
 
     // Check if ALL Gemini API keys are empty
     if (generalKey.isEmpty && curriculumKey1.isEmpty && curriculumKey2.isEmpty) {
-      yield _missingApiKeyMessage;
-      return;
+      throw StateError(_missingApiKeyMessage);
     }
 
     const onlineAnswerStyleRules =
@@ -199,6 +201,55 @@ class AiService {
     }
   }
 
+  static String _offlineLastTurnContext(List<dynamic> history) {
+    var currentUserIndex = -1;
+    for (var index = history.length - 1; index >= 0; index--) {
+      final message = history[index];
+      if (message is Map && message['role'] == 'user') {
+        currentUserIndex = index;
+        break;
+      }
+    }
+    if (currentUserIndex < 2) return '';
+
+    var answerIndex = -1;
+    for (var index = currentUserIndex - 1; index >= 0; index--) {
+      final message = history[index];
+      if (message is Map && message['role'] == 'ai') {
+        if (message['isError'] == true) return '';
+        answerIndex = index;
+        break;
+      }
+    }
+    if (answerIndex < 1) return '';
+
+    var questionIndex = -1;
+    for (var index = answerIndex - 1; index >= 0; index--) {
+      final message = history[index];
+      if (message is Map && message['role'] == 'user') {
+        questionIndex = index;
+        break;
+      }
+    }
+    if (questionIndex < 0) return '';
+
+    String boundedText(dynamic message, int limit) {
+      if (message is! Map) return '';
+      final value = message['text'];
+      final text = value is String ? value.trim() : '';
+      return text.length <= limit
+          ? text
+          : '${text.substring(0, limit).trimRight()}…';
+    }
+
+    final question = boundedText(history[questionIndex], 400);
+    final answer = boundedText(history[answerIndex], 800);
+    if (question.isEmpty || answer.isEmpty) return '';
+    return 'آخر دور مكتمل في المحادثة:\n'
+        'الطالب: $question\n'
+        'المساعد: $answer';
+  }
+
   static List<String> _uniqueNonEmpty(List<String> keys) {
     final seen = <String>{};
     final result = <String>[];
@@ -234,8 +285,7 @@ class AiService {
     List<ChatAttachment> attachments = const [],
   }) async* {
     if (allKeys.isEmpty) {
-      yield _missingApiKeyMessage;
-      return;
+      throw StateError(_missingApiKeyMessage);
     }
 
     final attempts = primaryKey.isNotEmpty
@@ -294,8 +344,7 @@ class AiService {
   }) async* {
     final orderedCurriculum = _uniqueNonEmpty([curriculumKey1, curriculumKey2]);
     if (orderedCurriculum.isEmpty && generalKey.isEmpty) {
-      yield _missingApiKeyMessage;
-      return;
+      throw StateError(_missingApiKeyMessage);
     }
 
     Object? lastError;
@@ -432,11 +481,10 @@ class AiService {
       for (final attachment in attachments) DataPart(attachment.mimeType, attachment.bytes),
     ];
     final message = attachments.isEmpty ? Content.text(text) : Content.multi(messageParts);
-    String full = '';
     await for (final chunk in chat.sendMessageStream(message)) {
-      if (chunk.text != null) {
-        full += chunk.text!;
-        yield full;
+      final text = chunk.text;
+      if (text != null && text.isNotEmpty) {
+        yield text;
       }
     }
   }

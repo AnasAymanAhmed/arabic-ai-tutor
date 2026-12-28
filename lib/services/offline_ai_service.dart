@@ -5,7 +5,6 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_edge_ai/flutter_edge_ai.dart';
 import 'package:flutter_edge_ai_mediapipe/flutter_edge_ai_mediapipe.dart';
-import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../utils/assistant_text.dart';
@@ -341,14 +340,13 @@ class OfflineAiService {
 
     if (!producedText) {
       await _releaseLoadedModel();
-      yield '⚠️ النموذج المحلي لم يُرجع أي نص. جرّب إغلاق التطبيقات الأخرى لتفريغ الرام أو تقليل حجم الصورة.';
+      throw StateError('النموذج المحلي لم يُرجع أي نص.');
     }
   }
 
   static Stream<String> generate({
     required String modelPath,
     required String systemPrompt,
-    required List<dynamic> history,
     required String userText,
     List<Uint8List> images = const [],
   }) async* {
@@ -363,20 +361,7 @@ class OfflineAiService {
           : _maxMediumResponseTokens;
       // Always close any previous session before starting a new one.
       await _closeCurrentSession();
-      final preparedImages = <Uint8List>[];
-      for (final image in images) {
-        final compressed = await FlutterImageCompress.compressWithList(
-          image,
-          minWidth: 1440,
-          minHeight: 1440,
-          quality: 88,
-          autoCorrectionAngle: true,
-          format: CompressFormat.jpeg,
-        );
-        if (compressed.isEmpty)
-          throw StateError('تعذر تجهيز الصورة للنموذج المحلي.');
-        preparedImages.add(compressed);
-      }
+      final preparedImages = images;
 
       final prefs = await SharedPreferences.getInstance();
       final useGpu = prefs.getBool('offline_gpu_enabled') ?? true;
@@ -428,14 +413,21 @@ class OfflineAiService {
           yield partial;
         }
       }
-    } on TimeoutException {
+    } on TimeoutException catch (_, stackTrace) {
       await _releaseLoadedModel();
-      yield '⚠️ انتهت المهلة (45 ثانية) أثناء تجهيز النموذج على هذا الجهاز. جرّب إغلاق التطبيقات الأخرى لتفريغ الرام.';
-    } catch (error) {
+      Error.throwWithStackTrace(
+        TimeoutException('انتهت المهلة (45 ثانية) أثناء تجهيز النموذج المحلي.'),
+        stackTrace,
+      );
+    } catch (error, stackTrace) {
       await _releaseLoadedModel();
       debugPrint('تعذر تشغيل النموذج المحلي: $error');
-      yield '⚠️ تعذر تشغيل النموذج المحلي. تأكد من سلامة ملف النموذج وتوفر ذاكرة كافية ثم حاول مرة أخرى.\n'
-          'تفاصيل الخطأ: $error';
+      Error.throwWithStackTrace(
+        StateError(
+          'تعذر تشغيل النموذج المحلي. تحقق من سلامة ملف .task وتوفر ذاكرة كافية.',
+        ),
+        stackTrace,
+      );
     } finally {
       await _closeCurrentSession();
       _isGenerating = false;
