@@ -104,8 +104,13 @@ class CurriculumContent {
   }) {
     if (markdown.trim().isEmpty) return [];
     final lessons = <Map<String, String>>[];
-    final heading = RegExp(r'^(?:#{1,3})\s+(.+)$', multiLine: true);
-    final matches = heading.allMatches(markdown).toList();
+    var matches = RegExp(r'^#\s+(.+)$', multiLine: true).allMatches(markdown).toList();
+    if (matches.isEmpty) {
+      matches = RegExp(
+        r'^#{1,3}\s+(.+)$',
+        multiLine: true,
+      ).allMatches(markdown).toList();
+    }
     for (var i = 0; i < matches.length; i++) {
       final match = matches[i];
       final title = match.group(1)!.trim();
@@ -889,13 +894,55 @@ class AppCurriculum {
     'كيف تنتج بعض الكائنات البحرية ضوءاً طبيعياً في الظلام؟',
   ];
 
+  static String _isolateLatin(String text) {
+    if (text.trim().isEmpty) return text;
+    return text.replaceAllMapped(
+      RegExp(r"[A-Za-z][A-Za-z0-9\-']*(?:\s+[A-Za-z0-9][A-Za-z0-9\-']*)*"),
+      (match) => '\u2066${match.group(0)!.trim()}\u2069',
+    );
+  }
+
+  static String? _firstLatinPhrase(String content) {
+    final withoutHeadings = content
+        .split('\n')
+        .where((line) => !line.trimLeft().startsWith('#'))
+        .join(' ');
+    final match = RegExp(
+      r"[A-Za-z][A-Za-z0-9\-']{2,}",
+    ).firstMatch(withoutHeadings);
+    return match?.group(0);
+  }
+
   static List<String> randomStarterQuestions({Random? random}) {
     final rng = random ?? Random();
-    return [
-      _techPrompts[rng.nextInt(_techPrompts.length)],
-      _sciencePrompts[rng.nextInt(_sciencePrompts.length)],
-      _naturePrompts[rng.nextInt(_naturePrompts.length)],
-    ];
+    final candidates = <String>[];
+    void add(String question) {
+      if (question.trim().isEmpty) return;
+      if (candidates.contains(question)) return;
+      candidates.add(question);
+    }
+
+    for (final lesson in lessons) {
+      final title = (lesson['title'] ?? '').trim();
+      final content = lesson['content'] ?? '';
+      if (title.isNotEmpty) {
+        add('اشرح لي ${_isolateLatin(title)}');
+      }
+      final word = _firstLatinPhrase(content);
+      if (word != null) {
+        add('ما معنى كلمة ${_isolateLatin(word)}\u200F؟');
+      }
+      if (candidates.length >= 4) break;
+    }
+
+    final questions = <String>[...candidates.take(2)];
+    final staticPools = [_techPrompts, _sciencePrompts, _naturePrompts];
+    while (questions.length < 3) {
+      final pool = staticPools[questions.length % staticPools.length];
+      final question = pool[rng.nextInt(pool.length)];
+      if (!questions.contains(question)) questions.add(question);
+    }
+    return questions;
   }
 }
 

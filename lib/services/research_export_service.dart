@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -14,6 +13,11 @@ class ResearchExportService {
   static final RegExp _slideHeading = RegExp(
     r'^#{1,3}\s*(?:slide|الشريحة)\s*(\d+)\s*[:：.\-–—]?\s*(.*)$',
     caseSensitive: false,
+    multiLine: true,
+  );
+
+  static final RegExp _chapterHeading = RegExp(
+    r'^(#{1,2})\s+(.+)$',
     multiLine: true,
   );
 
@@ -103,8 +107,111 @@ class ResearchExportService {
           ),
         );
       }
-    } else {
-      final body = _markdownWidgets(markdown, regular: regular, bold: bold);
+      return document.save();
+    }
+
+    final chapters = splitChapters(markdown);
+    document.addPage(
+      pw.Page(
+        pageFormat: PdfPageFormat.a4,
+        theme: _theme(regular, bold),
+        build: (_) => pw.Padding(
+          padding: const pw.EdgeInsets.all(56),
+          child: pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+            mainAxisAlignment: pw.MainAxisAlignment.center,
+            children: [
+              pw.Container(
+                padding: const pw.EdgeInsets.all(22),
+                decoration: pw.BoxDecoration(
+                  border: pw.Border.all(
+                    color: PdfColor(.12, .29, .46),
+                    width: 1.2,
+                  ),
+                  borderRadius: pw.BorderRadius.circular(10),
+                ),
+                child: pw.Column(
+                  children: [
+                    pw.Text(
+                      title,
+                      textDirection: pw.TextDirection.rtl,
+                      textAlign: pw.TextAlign.center,
+                      style: pw.TextStyle(
+                        font: bold,
+                        fontSize: 28,
+                        color: PdfColor(.08, .22, .38),
+                        lineSpacing: 6,
+                      ),
+                    ),
+                    pw.SizedBox(height: 18),
+                    pw.Text(
+                      'بحث موثق من إعداد ذاكرلي',
+                      textDirection: pw.TextDirection.rtl,
+                      textAlign: pw.TextAlign.center,
+                      style: pw.TextStyle(
+                        font: regular,
+                        fontSize: 14,
+                        color: PdfColor(.32, .42, .52),
+                      ),
+                    ),
+                    pw.SizedBox(height: 8),
+                    pw.Text(
+                      _formatDate(DateTime.now()),
+                      textDirection: pw.TextDirection.rtl,
+                      textAlign: pw.TextAlign.center,
+                      style: pw.TextStyle(
+                        font: regular,
+                        fontSize: 11,
+                        color: PdfColor(.45, .52, .6),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (chapters.length > 1) {
+      document.addPage(
+        pw.MultiPage(
+          pageFormat: PdfPageFormat.a4,
+          margin: const pw.EdgeInsets.fromLTRB(46, 46, 46, 40),
+          theme: _theme(regular, bold),
+          textDirection: pw.TextDirection.rtl,
+          maxPages: 20,
+          build: (_) => [
+            pw.Text(
+              'فهرس المحتويات',
+              textDirection: pw.TextDirection.rtl,
+              textAlign: pw.TextAlign.right,
+              style: pw.TextStyle(
+                font: bold,
+                fontSize: 20,
+                color: PdfColor(.08, .22, .38),
+              ),
+            ),
+            pw.SizedBox(height: 12),
+            for (var index = 0; index < chapters.length; index++)
+              pw.Padding(
+                padding: const pw.EdgeInsets.only(bottom: 7),
+                child: pw.Text(
+                  '${index + 1}. ${chapters[index].title}',
+                  textDirection: pw.TextDirection.rtl,
+                  textAlign: pw.TextAlign.right,
+                  style: pw.TextStyle(font: regular, fontSize: 12),
+                ),
+              ),
+          ],
+        ),
+      );
+    }
+
+    for (var index = 0; index < chapters.length; index++) {
+      final chapter = chapters[index];
+      final body = _markdownWidgets(chapter.body, regular: regular, bold: bold);
       document.addPage(
         pw.MultiPage(
           pageFormat: PdfPageFormat.a4,
@@ -112,20 +219,19 @@ class ResearchExportService {
           theme: _theme(regular, bold),
           textDirection: pw.TextDirection.rtl,
           maxPages: 200,
-          header: (context) => context.pageNumber == 1
-              ? pw.SizedBox()
-              : pw.Align(
-                  alignment: pw.Alignment.centerRight,
-                  child: pw.Text(
-                    title,
-                    textDirection: pw.TextDirection.rtl,
-                    style: pw.TextStyle(
-                      font: regular,
-                      fontSize: 8,
-                      color: PdfColor(.38, .43, .5),
-                    ),
-                  ),
-                ),
+          header: (context) => pw.Align(
+            alignment: pw.Alignment.centerRight,
+            child: pw.Text(
+              title,
+              textDirection: pw.TextDirection.rtl,
+              maxLines: 1,
+              style: pw.TextStyle(
+                font: regular,
+                fontSize: 8,
+                color: PdfColor(.38, .43, .5),
+              ),
+            ),
+          ),
           footer: (context) => pw.Align(
             alignment: pw.Alignment.center,
             child: pw.Text(
@@ -134,17 +240,20 @@ class ResearchExportService {
             ),
           ),
           build: (_) => [
-            pw.Text(
-              title,
-              textDirection: pw.TextDirection.rtl,
-              textAlign: pw.TextAlign.right,
-              style: pw.TextStyle(
-                font: bold,
-                fontSize: 22,
-                color: PdfColor(.08, .22, .38),
+            if (chapters.length > 1)
+              pw.Padding(
+                padding: const pw.EdgeInsets.only(bottom: 8),
+                child: pw.Text(
+                  '${index + 1}. ${chapter.title}',
+                  textDirection: pw.TextDirection.rtl,
+                  textAlign: pw.TextAlign.right,
+                  style: pw.TextStyle(
+                    font: bold,
+                    fontSize: 18,
+                    color: PdfColor(.1, .27, .43),
+                  ),
+                ),
               ),
-            ),
-            pw.SizedBox(height: 18),
             ...body,
           ],
         ),
@@ -180,6 +289,39 @@ class ResearchExportService {
       ));
     }
     return slides;
+  }
+
+  /// Splits a long research document into chapters on level-1/2 headings so
+  /// the PDF can start every chapter on a fresh page and build a table of
+  /// contents for 20-30+ page documents.
+  static List<({String title, String body})> splitChapters(String markdown) {
+    final normalized = markdown.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+    final headings = _chapterHeading.allMatches(normalized).toList();
+    if (headings.isEmpty) {
+      return [(title: 'المحتوى', body: normalized.trim())];
+    }
+    final chapters = <({String title, String body})>[];
+    for (var index = 0; index < headings.length; index++) {
+      final heading = headings[index];
+      final end = index + 1 < headings.length
+          ? headings[index + 1].start
+          : normalized.length;
+      final title = heading
+          .group(2)!
+          .replaceAll(RegExp(r'\*\*|__|`'), '')
+          .trim();
+      final body = normalized.substring(heading.end, end).trim();
+      if (body.isEmpty) continue;
+      chapters.add((title: title.isEmpty ? 'فصل' : title, body: body));
+    }
+    if (chapters.isEmpty) {
+      return [(title: 'المحتوى', body: normalized.trim())];
+    }
+    final preface = normalized.substring(0, headings.first.start).trim();
+    if (preface.isNotEmpty) {
+      chapters.insert(0, (title: 'مقدمة', body: preface));
+    }
+    return chapters;
   }
 
   static pw.ThemeData _theme(pw.Font regular, pw.Font bold) =>
@@ -230,7 +372,12 @@ class ResearchExportService {
       case 'h1':
       case 'h2':
       case 'h3':
-        final size = element.tag == 'h1' ? 18.0 : 14.0;
+      case 'h4':
+        final size = element.tag == 'h1'
+            ? 18.0
+            : element.tag == 'h2'
+            ? 16.0
+            : 13.0;
         return [
           pw.Padding(
             padding: const pw.EdgeInsets.only(top: 10, bottom: 6),
@@ -250,28 +397,46 @@ class ResearchExportService {
         return [_paragraph(text, regular, slideMode: slideMode)];
       case 'blockquote':
         return [
-          pw.Text(
-            text,
-            textDirection: pw.TextDirection.rtl,
-            textAlign: pw.TextAlign.right,
-            style: pw.TextStyle(
-              font: regular,
-              fontSize: slideMode ? 9 : 10,
-              lineSpacing: 4,
-              color: PdfColor(.18, .35, .5),
+          pw.Container(
+            padding: const pw.EdgeInsets.fromLTRB(10, 5, 10, 5),
+            decoration: pw.BoxDecoration(
+              border: pw.Border(
+                right: pw.BorderSide(
+                  color: PdfColor(.32, .49, .63),
+                  width: 2.5,
+                ),
+              ),
+            ),
+            child: pw.Text(
+              text,
+              textDirection: pw.TextDirection.rtl,
+              textAlign: pw.TextAlign.right,
+              style: pw.TextStyle(
+                font: regular,
+                fontSize: slideMode ? 9 : 10,
+                lineSpacing: 4,
+                color: PdfColor(.18, .35, .5),
+              ),
             ),
           ),
         ];
       case 'pre':
         return [
-          pw.Text(
-            text,
-            textDirection: pw.TextDirection.ltr,
-            textAlign: pw.TextAlign.left,
-            style: pw.TextStyle(
-              font: regular,
-              fontSize: slideMode ? 7 : 8,
-              lineSpacing: 2,
+          pw.Container(
+            padding: const pw.EdgeInsets.all(6),
+            decoration: pw.BoxDecoration(
+              color: PdfColor(.95, .96, .98),
+              borderRadius: pw.BorderRadius.circular(4),
+            ),
+            child: pw.Text(
+              text,
+              textDirection: pw.TextDirection.ltr,
+              textAlign: pw.TextAlign.left,
+              style: pw.TextStyle(
+                font: regular,
+                fontSize: slideMode ? 7 : 8,
+                lineSpacing: 2,
+              ),
             ),
           ),
         ];
@@ -300,7 +465,10 @@ class ResearchExportService {
         return [
           pw.Padding(
             padding: const pw.EdgeInsets.symmetric(vertical: 8),
-            child: pw.Divider(color: PdfColor(.75, .79, .84)),
+            child: pw.Container(
+              height: 0.7,
+              color: PdfColor(.75, .79, .84),
+            ),
           ),
         ];
       default:
@@ -334,7 +502,7 @@ class ResearchExportService {
           (child) => child.tag == 'thead' || child.tag == 'tbody',
         ) ??
         const <md.Element>[];
-    final rows = <pw.TableRow>[];
+    final rows = <({bool header, pw.TableRow row})>[];
     for (final section in sections) {
       final sectionRows =
           section.children?.whereType<md.Element>().where(
@@ -348,15 +516,16 @@ class ResearchExportService {
             ) ??
             const <md.Element>[];
         final isHeader = section.tag == 'thead';
-        rows.add(
-          pw.TableRow(
+        rows.add((
+          header: isHeader,
+          row: pw.TableRow(
             decoration: isHeader
                 ? pw.BoxDecoration(color: PdfColor(.88, .92, .97))
                 : null,
             children: [
               for (final cell in cells)
                 pw.Container(
-                  padding: const pw.EdgeInsets.all(6),
+                  padding: const pw.EdgeInsets.all(5),
                   child: pw.Text(
                     _plainText(cell).trim(),
                     textDirection: pw.TextDirection.rtl,
@@ -369,16 +538,40 @@ class ResearchExportService {
                 ),
             ],
           ),
-        );
+        ));
       }
     }
     if (rows.isEmpty) return null;
-    return pw.Table(
-      defaultColumnWidth: const pw.FlexColumnWidth(),
-      border: pw.TableBorder.all(color: PdfColor(.68, .72, .77), width: .5),
-      children: rows,
+    final header = rows.where((row) => row.header).map((row) => row.row).toList();
+    final body = rows.where((row) => !row.header).map((row) => row.row).toList();
+    final chunks = <pw.Widget>[];
+    const perChunk = 9;
+
+    if (body.isEmpty) {
+      chunks.add(_pdfTable(header));
+    } else {
+      for (var start = 0; start < body.length; start += perChunk) {
+        final end = (start + perChunk).clamp(0, body.length);
+        chunks.add(
+          _pdfTable([
+            ...header,
+            ...body.sublist(start, end),
+          ]),
+        );
+        if (end < body.length) chunks.add(pw.SizedBox(height: 6));
+      }
+    }
+    return pw.Column(
+      crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+      children: chunks,
     );
   }
+
+  static pw.Widget _pdfTable(List<pw.TableRow> rows) => pw.Table(
+    defaultColumnWidth: const pw.FlexColumnWidth(),
+    border: pw.TableBorder.all(color: PdfColor(.68, .72, .77), width: .5),
+    children: rows,
+  );
 
   static String _plainText(md.Node node) {
     if (node is md.Text) return node.text;
@@ -392,34 +585,29 @@ class ResearchExportService {
     return children;
   }
 
+  static String _formatDate(DateTime date) =>
+      '${date.year}/${date.month.toString().padLeft(2, '0')}/'
+      '${date.day.toString().padLeft(2, '0')}';
+
+
   static String buildWordHtml(String title, String markdown) {
-    final parsedBody = md.markdownToHtml(
-      markdown,
-      extensionSet: md.ExtensionSet.gitHubFlavored,
-    );
-    final body = parsedBody
-        .replaceAll(
-          RegExp(r'<script\b[^>]*>[\s\S]*?</script>', caseSensitive: false),
-          '',
-        )
-        .replaceAll(
-          RegExp(r'<iframe\b[^>]*>[\s\S]*?</iframe>', caseSensitive: false),
-          '',
-        )
-        .replaceAll(
-          RegExp(
-            r'''\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)''',
-            caseSensitive: false,
-          ),
-          '',
-        )
-        .replaceAll(
-          RegExp(
-            r'''(href|src)\s*=\s*(["'])\s*(?:javascript:|data:text/html)[\s\S]*?\2''',
-            caseSensitive: false,
-          ),
-          r'$1="#"',
-        );
+    final chapters = splitChapters(markdown);
+    final body = StringBuffer();
+    for (var index = 0; index < chapters.length; index++) {
+      final chapter = chapters[index];
+      body
+        ..writeln('<div style="page-break-before: always;"></div>')
+        ..writeln('<h2>${index + 1}. ${_escapeHtml(chapter.title)}</h2>')
+        ..writeln(_sanitizeHtml(_markdownToHtml(chapter.body)));
+    }
+    final contents = StringBuffer()
+      ..writeln('<div style="page-break-before: always;"></div>')
+      ..writeln('<h1>فهرس المحتويات</h1>')
+      ..writeln('<ol>');
+    for (final chapter in chapters) {
+      contents.writeln('<li>${_escapeHtml(chapter.title)}</li>');
+    }
+    contents.writeln('</ol>');
     return '''<!doctype html>
 <html lang="ar" dir="rtl">
 <head>
@@ -428,22 +616,62 @@ class ResearchExportService {
   <meta name="Generator" content="ذاكرلي">
   <title>${_escapeHtml(title)}</title>
   <style>
-    body { direction: rtl; text-align: right; font-family: Cairo, Arial, sans-serif; line-height: 1.8; }
+    @page { size: A4; margin: 2cm; mso-page-orientation: portrait; }
+    body { direction: rtl; text-align: right; font-family: Cairo, Arial, sans-serif; line-height: 1.9; font-size: 12pt; }
+    .cover { text-align: center; padding-top: 6cm; page-break-after: always; }
+    .cover h1 { font-size: 30pt; color: #17365d; margin-bottom: 12pt; }
+    .cover p { color: #475569; font-size: 12pt; }
     h1, h2, h3 { color: #17365d; page-break-after: avoid; }
-    table { border-collapse: collapse; width: 100%; direction: rtl; }
+    h2 { font-size: 18pt; border-bottom: 1pt solid #c7d2fe; padding-bottom: 4pt; }
+    table { border-collapse: collapse; width: 100%; direction: rtl; margin: 8pt 0; }
     th, td { border: 1px solid #8b98a9; padding: 7px 10px; vertical-align: top; }
     th { background: #e8eef5; }
     pre, code { font-family: Consolas, monospace; direction: ltr; text-align: left; }
     blockquote { border-right: 3px solid #527da8; margin-right: 0; padding: 4px 12px; color: #40566f; }
     a { color: #0563c1; }
+    li { margin-bottom: 4pt; }
   </style>
 </head>
 <body>
-<h1>${_escapeHtml(title)}</h1>
-$body
+<div class="cover">
+  <h1>${_escapeHtml(title)}</h1>
+  <p>بحث موثق من إعداد ذاكرلي</p>
+  <p>${_formatDate(DateTime.now())}</p>
+</div>
+${contents.toString()}
+${body.toString()}
 </body>
 </html>''';
   }
+
+  static String _markdownToHtml(String markdown) => md.markdownToHtml(
+    markdown,
+    extensionSet: md.ExtensionSet.gitHubFlavored,
+  );
+
+  static String _sanitizeHtml(String html) => html
+      .replaceAll(
+        RegExp(r'<script\b[^>]*>[\s\S]*?</script>', caseSensitive: false),
+        '',
+      )
+      .replaceAll(
+        RegExp(r'<iframe\b[^>]*>[\s\S]*?</iframe>', caseSensitive: false),
+        '',
+      )
+      .replaceAll(
+        RegExp(
+          r'''\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)''',
+          caseSensitive: false,
+        ),
+        '',
+      )
+      .replaceAll(
+        RegExp(
+          r'''(href|src)\s*=\s*(["'])\s*(?:javascript:|data:text/html)[\s\S]*?\2''',
+          caseSensitive: false,
+        ),
+        r'$1="#"',
+      );
 
   static String _safeName(String title) {
     final value = title

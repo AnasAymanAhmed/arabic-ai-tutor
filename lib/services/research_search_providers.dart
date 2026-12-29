@@ -8,23 +8,96 @@ import '../models/research_evidence_drawer.dart';
 class ResearchSearchResults {
   final List<ResearchEvidenceCard> sources;
   final List<String> errors;
+  final List<String> queries;
 
-  const ResearchSearchResults({this.sources = const [], this.errors = const []});
+  const ResearchSearchResults({
+    this.sources = const [],
+    this.errors = const [],
+    this.queries = const [],
+  });
 
   String get evidence => [
-        for (final source in sources)
-          '[${source.number}] ${source.title}'
-              '${source.authors.isEmpty ? '' : ' — ${source.authors.join(', ')}'}'
-              '${source.year == null ? '' : ' (${source.year})'}'
-              '${source.uri == null ? '' : '\n${source.uri}'}'
-              '${source.excerpt == null ? '' : '\n${source.excerpt}'}',
-      ].join('\n\n');
+    for (final source in sources) source.toPromptBlock(),
+  ].join('\n\n');
 }
 
+class _TavilyProfile {
+  final String label;
+  final List<String> domains;
+  final String? querySuffix;
+  final String? timeRange;
+
+  const _TavilyProfile({
+    required this.label,
+    this.domains = const [],
+    this.querySuffix,
+    this.timeRange,
+  });
+}
+
+/// Live search providers used by the evidence engine.
+///
+/// Tavily is queried with `search_depth: advanced` and its API keys are
+/// distributed over specialities (general / academic / official / recent) so
+/// every key contributes a different slice of the evidence drawer. OpenAlex
+/// supplies academic abstracts and Google Search Grounding supplies official
+/// web sources without spending Tavily credits.
 class ResearchSearchProviders {
   ResearchSearchProviders({http.Client? client})
-      : _client = client ?? http.Client(),
-        _ownsClient = client == null;
+    : _client = client ?? http.Client(),
+      _ownsClient = client == null;
+
+  static const List<_TavilyProfile> _tavilyProfiles = [
+    _TavilyProfile(label: 'عام'),
+    _TavilyProfile(
+      label: 'أكاديمي',
+      domains: [
+        'arxiv.org',
+        'nature.com',
+        'science.org',
+        'springer.com',
+        'sciencedirect.com',
+        'pubmed.ncbi.nlm.nih.gov',
+        'ncbi.nlm.nih.gov',
+        'jstor.org',
+        'researchgate.net',
+        'semanticscholar.org',
+        'scholar.google.com',
+        'cambridge.org',
+        'oxford.org',
+        'tandfonline.com',
+        'wiley.com',
+        'mdpi.com',
+        'frontiersin.org',
+        'plos.org',
+      ],
+    ),
+    _TavilyProfile(
+      label: 'رسمي',
+      domains: [
+        'who.int',
+        'un.org',
+        'unesco.org',
+        'unicef.org',
+        'worldbank.org',
+        'oecd.org',
+        'europa.eu',
+        'nasa.gov',
+        'noaa.gov',
+        'usgs.gov',
+        'cdc.gov',
+        'nih.gov',
+        'energy.gov',
+        'ipcc.ch',
+        'iea.org',
+      ],
+    ),
+    _TavilyProfile(
+      label: 'حديث',
+      querySuffix: 'أحدث الدراسات والتقارير',
+      timeRange: 'year',
+    ),
+  ];
 
   final http.Client _client;
   final bool _ownsClient;
@@ -38,109 +111,144 @@ class ResearchSearchProviders {
     List<String> tavilyKeys = const [],
     List<String> googleKeys = const [],
     int maxResults = 6,
+  }) => gather(
+    topic: query,
+    questions: [query],
+    tavilyKeys: tavilyKeys,
+    googleKeys: googleKeys,
+    targetCards: (maxResults * 2).clamp(6, 30),
+    includeOpenAlex: true,
+    includeGoogle: googleKeys.isNotEmpty,
+    includeTavily: tavilyKeys.isNotEmpty,
+  );
+
+  Future<ResearchSearchResults> gather({
+    required String topic,
+    required List<String> questions,
+    List<String> tavilyKeys = const [],
+    List<String> googleKeys = const [],
+    List<String> googleQueries = const [],
+    int targetCards = 12,
+    bool deep = true,
+    bool includeTavily = true,
+    bool includeOpenAlex = true,
+    bool includeGoogle = true,
+    void Function(String stage)? onProgress,
   }) async {
+    final queries = _uniqueQueries(topic, questions);
     final sources = <ResearchEvidenceCard>[];
     final errors = <String>[];
     final tasks = <Future<List<ResearchEvidenceCard>>>[];
-    if (tavilyKeys.isNotEmpty) {
-      tasks.add(_searchTavily(query, tavilyKeys, maxResults, errors));
+
+    if (includeTavily && tavilyKeys.isNotEmpty) {
+      final requestCount = (targetCards / 4).ceil().clamp(2, 7);
+      final perRequest = (targetCards / requestCount).ceil().clamp(3, 8);
+      onProgress?.call(
+        '🔎 Tavily (advanced): $requestCount استعلامات موزعة على '
+        '${tavilyKeys.length} مفتاح',
+      );
+      for (var index = 0; index < requestCount; index++) {
+        final profile = _tavilyProfiles[index % _tavilyProfiles.length];
+        final query = queries[index % queries.length];
+        tasks.add(
+          _tavilySpecialty(
+            key: tavilyKeys[index % tavilyKeys.length],
+            query: profile.querySuffix == null
+                ? query
+                : '$query ${profile.querySuffix}',
+            maxResults: perRequest,
+            profile: profile,
+            deep: deep,
+            errors: errors,
+          ),
+        );
+      }
     }
-    tasks.add(_searchOpenAlex(query, maxResults, errors));
-    if (googleKeys.isNotEmpty) {
-      tasks.add(_searchGoogle(query, googleKeys, errors));
+
+    if (includeOpenAlex) {
+      final openAlexQueries = queries.take(deep ? 3 : 2).toList();
+      onProgress?.call('🏛️ OpenAlex: ${openAlexQueries.length} استعلامات أكاديمية');
+      for (final query in openAlexQueries) {
+        tasks.add(
+          _searchOpenAlex(
+            query,
+            (perPage: (targetCards / openAlexQueries.length).ceil().clamp(4, 8)),
+            errors,
+          ),
+        );
+      }
     }
+
+    if (includeGoogle && googleKeys.isNotEmpty) {
+      final groundingQueries = googleQueries.isEmpty
+          ? <String>[queries.first]
+          : googleQueries;
+      onProgress?.call(
+        '🌐 Google Search Grounding: ${groundingQueries.length} استعلامات',
+      );
+      for (var index = 0; index < groundingQueries.length; index++) {
+        tasks.add(
+          _searchGoogle(
+            groundingQueries[index],
+            [...googleKeys.skip(index % googleKeys.length), ...googleKeys.take(index % googleKeys.length)],
+            errors,
+          ),
+        );
+      }
+    }
+
     for (final result in await Future.wait(tasks)) {
       sources.addAll(result);
     }
     final unique = <ResearchEvidenceCard>[];
     final seen = <String>{};
     for (final source in sources) {
-      final key = source.uri ?? '${source.title}:${source.year ?? ''}';
-      if (seen.add(key)) unique.add(source);
+      if (seen.add(canonicalKey(source))) unique.add(source);
+      if (unique.length >= targetCards * 2) break;
     }
     return ResearchSearchResults(
       sources: [
         for (var index = 0; index < unique.length; index++)
-          ResearchEvidenceCard(
-            number: index + 1,
-            title: unique[index].title,
-            uri: unique[index].uri,
-            excerpt: unique[index].excerpt,
-            type: unique[index].type,
-            authors: unique[index].authors,
-            year: unique[index].year,
-          ),
+          unique[index].copyWith(number: index + 1),
       ],
-      errors: errors,
+      errors: errors.toSet().toList(growable: false),
+      queries: queries,
     );
   }
 
-  Future<List<ResearchEvidenceCard>> _searchTavily(
-    String query,
-    List<String> keys,
-    int maxResults,
-    List<String> errors,
-  ) async {
-    final requests = <Future<List<ResearchEvidenceCard>>>[];
-    final officialKey = keys.first;
-    final analysisKey = keys.length > 1 ? keys[1] : keys.first;
-    requests.add(_tavilySearch(
-      officialKey,
-      query,
-      maxResults,
-      includeDomains: const ['.gov'],
-      errors: errors,
-    ));
-    requests.add(_tavilySearch(
-      analysisKey,
-      query,
-      maxResults,
-      errors: errors,
-    ));
-    return (await Future.wait(requests)).expand((items) => items).toList();
-  }
-
-  Future<List<ResearchEvidenceCard>> _tavilySearch(
-    String key,
-    String query,
-    int maxResults, {
-    List<String> includeDomains = const [],
+  Future<List<ResearchEvidenceCard>> _tavilySpecialty({
+    required String key,
+    required String query,
+    required int maxResults,
+    required _TavilyProfile profile,
+    required bool deep,
     required List<String> errors,
   }) async {
     try {
+      final body = <String, dynamic>{
+        'api_key': key,
+        'query': query,
+        'search_depth': deep ? 'advanced' : 'basic',
+        'max_results': maxResults,
+        'include_answer': false,
+        'include_raw_content': 'text',
+        if (profile.domains.isNotEmpty) 'include_domains': profile.domains,
+        if (profile.timeRange != null) 'time_range': profile.timeRange,
+      };
       final response = await _client
           .post(
             Uri.https('api.tavily.com', '/search'),
             headers: const {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'api_key': key,
-              'query': query,
-              'search_depth': 'advanced',
-              'max_results': maxResults,
-              'include_raw_content': 'text',
-              'include_domains': includeDomains,
-            }),
+            body: jsonEncode(body),
           )
-          .timeout(const Duration(seconds: 30));
+          .timeout(const Duration(seconds: 45));
       final payload = _decode(response);
       final results = payload['results'];
       if (results is! List) return const [];
       return [
         for (final item in results.whereType<Map>())
           if (_validUri(item['url']?.toString()) != null)
-            ResearchEvidenceCard(
-              number: 1,
-              title: item['title']?.toString().trim().isNotEmpty == true
-                  ? item['title'].toString().trim()
-                  : item['url'].toString(),
-              uri: _validUri(item['url']?.toString()),
-              excerpt: _truncate(
-                item['raw_content']?.toString() ??
-                    item['content']?.toString() ??
-                    '',
-                2800,
-              ),
-            ),
+            _tavilyCard(item, query),
       ];
     } on Object catch (error) {
       errors.add('Tavily: $error');
@@ -150,39 +258,29 @@ class ResearchSearchProviders {
 
   Future<List<ResearchEvidenceCard>> _searchOpenAlex(
     String query,
-    int maxResults,
+    ({int perPage}) options,
     List<String> errors,
   ) async {
     try {
       final uri = Uri.https('api.openalex.org', '/works', {
         'search': query,
-        'filter': 'type:article,is_paratext:false',
-        'per-page': '${maxResults.clamp(1, 10)}',
+        'filter': 'type:article|book-chapter|preprint,is_paratext:false',
+        'per-page': '${options.perPage.clamp(1, 10)}',
         'select':
-            'id,doi,title,publication_year,authorships,abstract_inverted_index,primary_location,biblio',
+            'id,doi,title,publication_year,publication_date,authorships,'
+            'abstract_inverted_index,primary_location,biblio,cited_by_count,'
+            'open_access,type',
         'sort': 'relevance_score:desc',
       });
-      final response =
-          await _client.get(uri).timeout(const Duration(seconds: 30));
+      final response = await _client
+          .get(uri)
+          .timeout(const Duration(seconds: 35));
       final payload = _decode(response);
       final results = payload['results'];
       if (results is! List) return const [];
       return [
         for (final item in results.whereType<Map>())
-          if (_validUri(_openAlexUri(item)) != null)
-            ResearchEvidenceCard(
-              number: 1,
-              title: item['title']?.toString().trim().isNotEmpty == true
-                  ? item['title'].toString().trim()
-                  : 'Academic work',
-              uri: _openAlexUri(item),
-              excerpt: _truncate(_abstract(item['abstract_inverted_index']), 2800),
-              type: 'academic',
-              authors: _authors(item['authorships']),
-              year: item['publication_year'] is int
-                  ? item['publication_year'] as int
-                  : null,
-            ),
+          if (_validUri(_openAlexUri(item)) != null) _openAlexCard(item, query),
       ];
     } on Object catch (error) {
       errors.add('OpenAlex: $error');
@@ -210,10 +308,15 @@ class ResearchSearchProviders {
                   {
                     'role': 'user',
                     'parts': [
-                      {'text': 'ابحث عن مصادر موثوقة وحديثة حول: $query'},
+                      {
+                        'text':
+                            'ابحث عن مصادر موثوقة وحديثة حول: $query. '
+                            'أعد أهم المصادر الرسمية والأكاديمية فقط.',
+                      },
                     ],
                   },
                 ],
+                'generationConfig': {'temperature': 0.2},
                 'tools': [
                   {'google_search': <String, dynamic>{}},
                 ],
@@ -229,7 +332,7 @@ class ResearchSearchProviders {
           grounding = (candidates.first as Map)['groundingMetadata'];
         }
         final chunks = grounding is Map ? grounding['groundingChunks'] : null;
-        if (chunks is! List) return const [];
+        if (chunks is! List) continue;
         final sources = <ResearchEvidenceCard>[];
         for (final chunk in chunks) {
           if (chunk is! Map || chunk['web'] is! Map) continue;
@@ -242,15 +345,70 @@ class ResearchSearchProviders {
               number: 1,
               title: title?.isNotEmpty == true ? title! : uri,
               uri: uri,
+              type: _hostType(uri),
+              kind: 'snippet',
+              query: query,
+              provider: 'google',
             ),
           );
         }
-        return sources;
+        if (sources.isNotEmpty) return sources;
       } on Object catch (error) {
         errors.add('Google Search: $error');
       }
     }
     return const [];
+  }
+
+  ResearchEvidenceCard _tavilyCard(Map item, String query) {
+    final url = item['url'].toString();
+    final raw = _clean(item['raw_content']?.toString() ?? '');
+    final snippet = _clean(item['content']?.toString() ?? '');
+    final published = item['published_date']?.toString();
+    return ResearchEvidenceCard(
+      number: 1,
+      title: item['title']?.toString().trim().isNotEmpty == true
+          ? item['title'].toString().trim()
+          : url,
+      uri: url,
+      excerpt: _truncate(snippet.isNotEmpty ? snippet : raw, 1200),
+      type: _hostType(url),
+      kind: raw.isNotEmpty ? 'fulltext' : 'snippet',
+      fullText: raw.isEmpty ? null : _truncate(raw, researchCardContentBudget),
+      publishedAt: published,
+      year: _yearFromDate(published),
+      query: query,
+      provider: 'tavily',
+    );
+  }
+
+  ResearchEvidenceCard _openAlexCard(Map item, String query) {
+    final abstract = _clean(_abstract(item['abstract_inverted_index']));
+    final primary = item['primary_location'];
+    final venue = primary is Map && primary['source'] is Map
+        ? (primary['source'] as Map)['display_name']?.toString()
+        : null;
+    return ResearchEvidenceCard(
+      number: 1,
+      title: item['title']?.toString().trim().isNotEmpty == true
+          ? item['title'].toString().trim()
+          : 'عمل أكاديمي',
+      uri: _openAlexUri(item),
+      excerpt: _truncate(abstract, 1200),
+      type: 'academic',
+      kind: 'abstract',
+      authors: _authors(item['authorships']),
+      year: item['publication_year'] is int
+          ? item['publication_year'] as int
+          : _yearFromDate(item['publication_date']?.toString()),
+      venue: venue,
+      publishedAt: item['publication_date']?.toString(),
+      abstractText: abstract.isEmpty
+          ? null
+          : _truncate(abstract, researchCardContentBudget),
+      query: query,
+      provider: 'openalex',
+    );
   }
 
   Map<String, dynamic> _decode(http.Response response) {
@@ -266,6 +424,23 @@ class ResearchSearchProviders {
     return value;
   }
 
+  List<String> _uniqueQueries(String topic, List<String> questions) {
+    final queries = <String>[];
+    for (final value in [topic, ...questions]) {
+      final query = value.trim();
+      if (query.isEmpty) continue;
+      if (queries.any(
+        (existing) =>
+            existing.toLowerCase() == query.toLowerCase(),
+      )) {
+        continue;
+      }
+      queries.add(query);
+    }
+    if (queries.isEmpty) queries.add(topic);
+    return queries.take(6).toList(growable: false);
+  }
+
   String? _validUri(String? value) {
     final uri = value == null ? null : Uri.tryParse(value);
     if (uri == null || !{'https', 'http'}.contains(uri.scheme)) return null;
@@ -279,7 +454,9 @@ class ResearchSearchProviders {
     return source?.toString() ??
         (doi == null || doi.isEmpty
             ? item['id']?.toString()
-            : doi.startsWith('http') ? doi : 'https://doi.org/$doi');
+            : doi.startsWith('http')
+            ? doi
+            : 'https://doi.org/$doi');
   }
 
   List<String> _authors(Object? value) {
@@ -309,8 +486,67 @@ class ResearchSearchProviders {
   }
 
   String _truncate(String text, int limit) {
-    final normalized = text.trim();
+    final normalized = _clean(text);
     if (normalized.length <= limit) return normalized;
-    return '${normalized.substring(0, limit).trimRight()}…';
+    final cut = normalized.substring(0, limit);
+    final lastSpace = cut.lastIndexOf(' ');
+    return '${(lastSpace > limit * 0.7 ? cut.substring(0, lastSpace) : cut).trimRight()}…';
+  }
+
+  String _clean(String text) => text
+      .replaceAll(RegExp(r'<[^>]+>'), ' ')
+      .replaceAll(RegExp(r'[ \t]+'), ' ')
+      .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+      .trim();
+
+  String _hostType(String url) {
+    final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
+    if (host.endsWith('.gov') ||
+        host.contains('.gov.') ||
+        host.endsWith('.int') ||
+        host.contains('who.int') ||
+        host.contains('un.org') ||
+        host.contains('unesco.org') ||
+        host.contains('worldbank.org') ||
+        host.contains('europa.eu')) {
+      return 'official';
+    }
+    if (host.endsWith('.edu') ||
+        host.contains('.ac.') ||
+        host.contains('doi.org') ||
+        host.contains('arxiv.org') ||
+        host.contains('pubmed') ||
+        host.contains('ncbi.nlm.nih.gov') ||
+        host.contains('nature.com') ||
+        host.contains('science.org') ||
+        host.contains('springer.com') ||
+        host.contains('sciencedirect.com') ||
+        host.contains('jstor.org') ||
+        host.contains('mdpi.com') ||
+        host.contains('frontiersin.org') ||
+        host.contains('plos.org') ||
+        host.contains('semanticscholar.org')) {
+      return 'academic';
+    }
+    return 'web';
+  }
+
+  int? _yearFromDate(String? value) {
+    if (value == null) return null;
+    final match = RegExp(r'(19|20)\d{2}').firstMatch(value);
+    return match == null ? null : int.tryParse(match.group(0)!);
+  }
+
+  static String canonicalKey(ResearchEvidenceCard card) {
+    final uri = card.uri == null ? null : Uri.tryParse(card.uri!);
+    if (uri != null && uri.host.isNotEmpty) {
+      final host = uri.host.toLowerCase().replaceFirst('www.', '');
+      final path = uri.path.replaceAll(RegExp(r'/+$'), '').toLowerCase();
+      return '$host$path';
+    }
+    return card.title
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ')
+        .trim();
   }
 }

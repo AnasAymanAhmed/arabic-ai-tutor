@@ -10,7 +10,6 @@ import 'models/skill.dart';
 import 'controllers/chat_controller.dart';
 import 'services/research_service.dart';
 import 'storage/app_storage.dart';
-import 'utils/assistant_text.dart';
 import 'screens/settings_page.dart';
 import 'widgets/message_bubble.dart';
 import 'widgets/chat_drawer.dart';
@@ -507,14 +506,33 @@ class _ChatScreenState extends State<ChatScreen> {
         },
       );
 
+  Future<void> _extendResearchEvidence(Map<String, dynamic> message) =>
+      _chatController.extendResearchEvidence(
+        message,
+        showMessage: (message) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(message)),
+            );
+          }
+        },
+      );
+
   Future<void> _handleResearchAction(
     String action,
     Map<String, dynamic> message,
   ) async {
     if (action == 'edit-plan') {
       unawaited(_editResearchPlan(message));
-    } else if (action == 'execute-plan') {
+      return;
+    }
+    if (action == 'execute-plan' || action == 'approve-plan') {
       unawaited(_executeResearchPlan(message));
+      return;
+    }
+    if (action == 'extend-evidence') {
+      unawaited(_extendResearchEvidence(message));
+      return;
     }
     await _chatController.handleResearchExportAction(
       action,
