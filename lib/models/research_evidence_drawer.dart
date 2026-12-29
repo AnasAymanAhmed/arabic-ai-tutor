@@ -33,6 +33,13 @@ class ResearchEvidenceCard {
   final double score;
   final String? credibility;
 
+  /// OpenAlex work identifier (`https://openalex.org/W...`) when available so
+  /// the citation-graph snowball pass can query forward/backward citations.
+  final String? openAlexId;
+  final int? citationCount;
+  final List<String> referencedWorks;
+  final List<String> relatedWorks;
+
   const ResearchEvidenceCard({
     required this.number,
     required this.title,
@@ -50,6 +57,10 @@ class ResearchEvidenceCard {
     this.provider,
     this.score = 0,
     this.credibility,
+    this.openAlexId,
+    this.citationCount,
+    this.referencedWorks = const [],
+    this.relatedWorks = const [],
   });
 
   bool get hasFullText => (fullText ?? '').trim().isNotEmpty;
@@ -96,6 +107,10 @@ class ResearchEvidenceCard {
     String? provider,
     double? score,
     String? credibility,
+    String? openAlexId,
+    int? citationCount,
+    List<String>? referencedWorks,
+    List<String>? relatedWorks,
   }) => ResearchEvidenceCard(
     number: number ?? this.number,
     title: title ?? this.title,
@@ -113,6 +128,10 @@ class ResearchEvidenceCard {
     provider: provider ?? this.provider,
     score: score ?? this.score,
     credibility: credibility ?? this.credibility,
+    openAlexId: openAlexId ?? this.openAlexId,
+    citationCount: citationCount ?? this.citationCount,
+    referencedWorks: referencedWorks ?? this.referencedWorks,
+    relatedWorks: relatedWorks ?? this.relatedWorks,
   );
 
   Map<String, dynamic> toJson() => {
@@ -132,6 +151,10 @@ class ResearchEvidenceCard {
     if (provider != null) 'provider': provider,
     'score': score,
     if (credibility != null) 'credibility': credibility,
+    if (openAlexId != null) 'openAlexId': openAlexId,
+    if (citationCount != null) 'citationCount': citationCount,
+    if (referencedWorks.isNotEmpty) 'referencedWorks': referencedWorks,
+    if (relatedWorks.isNotEmpty) 'relatedWorks': relatedWorks,
   };
 
   factory ResearchEvidenceCard.fromJson(Map value) => ResearchEvidenceCard(
@@ -154,6 +177,14 @@ class ResearchEvidenceCard {
     provider: value['provider'] as String?,
     score: (value['score'] as num?)?.toDouble() ?? 0,
     credibility: value['credibility'] as String?,
+    openAlexId: value['openAlexId'] as String?,
+    citationCount: (value['citationCount'] as num?)?.toInt(),
+    referencedWorks:
+        (value['referencedWorks'] as List?)?.whereType<String>().toList() ??
+        const [],
+    relatedWorks:
+        (value['relatedWorks'] as List?)?.whereType<String>().toList() ??
+        const [],
   );
 
   String toPromptBlock({int budget = researchCardContentBudget}) {

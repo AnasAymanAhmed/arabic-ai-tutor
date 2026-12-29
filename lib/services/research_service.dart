@@ -9,6 +9,7 @@ import '../models/research_evidence_drawer.dart';
 import '../models/research_topic_profile.dart';
 import '../storage/app_storage.dart';
 import 'curriculum_context_service.dart';
+import 'research_audit.dart';
 import 'research_evidence_engine.dart';
 import 'research_search_providers.dart';
 
@@ -633,6 +634,7 @@ class ResearchService {
       includeTavily: keys.tavily.isNotEmpty,
       includeOpenAlex: path == ResearchPath.academic,
       includeGoogle: keys.google.isNotEmpty,
+      snowball: isAcademicHigh,
       attachments: attachments,
       onProgress: progress,
     );
@@ -694,6 +696,7 @@ class ResearchService {
         includeTavily: keys.tavily.isNotEmpty,
         includeOpenAlex: path == ResearchPath.academic,
         includeGoogle: keys.google.isNotEmpty,
+        snowball: isAcademicHigh,
         onProgress: progress,
       );
       final expandedCards = isAcademicHigh
@@ -899,6 +902,24 @@ class ResearchService {
     final isAcademicHigh =
         path == ResearchPath.academic && depth == ResearchDepth.high;
     final isEnglishReport = detectReportLanguage(prompt) == 'en';
+    final evidenceMatrix = isAcademicHigh
+        ? const EvidenceMatrixBuilder().build(
+            plan: working.plan,
+            cards: cards,
+            isEnglish: isEnglishReport,
+            existingGaps: working.gaps,
+            existingConflicts: working.conflicts,
+          )
+        : null;
+    final evidenceMatrixBlock =
+        evidenceMatrix?.toMarkdown(isEnglish: isEnglishReport) ?? '';
+    if (isAcademicHigh && evidenceMatrixBlock.isNotEmpty) {
+      progress(
+        isEnglishReport
+            ? 'Synthesizing the Evidence & Verification Matrix, gap and novelty validation...'
+            : '🧪 بناء مصفوفة الأدلة والتحقق وتدقيق الفجوة البحثية والحداثة...',
+      );
+    }
     final sharedQuestionsBlock = working.plan.questions.isNotEmpty
         ? [
             isEnglishReport
@@ -982,6 +1003,7 @@ class ResearchService {
               .map((c) => c.title)
               .toList(growable: false),
           notationContract: notationContract,
+          evidenceMatrix: evidenceMatrixBlock,
           onStage: progress,
           onProviderUsed: (key) {
             chapterStates[index]['provider'] = _providerName(key);
@@ -1082,7 +1104,24 @@ class ResearchService {
     outcome.notes.forEach(progress);
     progress('📚 توليد قائمة المصادر والمراجع الموثقة برمجيًا...');
     final resolvedSources = _sourcesFromCards(cards);
-    var text = _sanitizeReferences(outcome.text, resolvedSources);
+    var text = outcome.text;
+    if (isAcademicHigh && evidenceMatrix != null) {
+      progress(
+        isEnglishReport
+            ? 'Peer-Review & Integrity Audit (math, methods, code, citations)...'
+            : '🔬 التحكيم العلمي وتدقيق النزاهة والمراجع...',
+      );
+      final audit = const ResearchIntegrityAuditor().audit(
+        text: text,
+        drafts: completedDrafts,
+        sourceCount: cards.length,
+        matrix: evidenceMatrix,
+        isEnglish: isEnglishReport,
+      );
+      audit.notes.forEach(progress);
+      text = '${audit.text.trimRight()}\n\n---\n\n${audit.summaryMarkdown}';
+    }
+    text = _sanitizeReferences(text, resolvedSources);
     text = ResearchEvidenceDrawer(cards).appendReferences(text);
     return ResearchResult(
       text: text,
@@ -1183,6 +1222,7 @@ class ResearchService {
     required int maxWords,
     required List<String> planTitles,
     String notationContract = '',
+    String evidenceMatrix = '',
     void Function(String stage)? onStage,
     void Function(String key)? onProviderUsed,
   }) async {
@@ -1225,6 +1265,24 @@ class ResearchService {
         isEnglish
             ? 'UNIFIED NOTATION & TERMINOLOGY CONTRACT (MUST FOLLOW EXACTLY):\n$notationContract'
             : 'ميثاق الرموز والمصطلحات الموحّد (التزم به حرفيًا في كامل الفصل):\n$notationContract',
+      if (isAcademicHigh && evidenceMatrix.trim().isNotEmpty)
+        isEnglish
+            ? 'EVIDENCE & VERIFICATION MATRIX (map claims to these exact [k] only):\n$evidenceMatrix'
+            : 'مصفوفة الأدلة والتحقق (اربط الادعاءات بهذه الأرقام [k] فقط):\n$evidenceMatrix',
+      if (isAcademicHigh)
+        isEnglish
+            ? 'CITATION & ANTI-FABRICATION LOCK:\n'
+                  '- Cite ONLY the verified bibliography numbers [1]..[${cards.length}]. Never cite any author/year or [k] outside this range.\n'
+                  '- Never present simulated or invented numbers as executed results. Any empirical figure must be quoted verbatim from a verified source [k] with its dataset attribution.\n'
+                  '- Any new experiment must be framed explicitly as a formal protocol (data, priors, seed, metrics), not as a completed empirical result.\n'
+                  '- Use numbered mathematical statements (Proposition 1, Lemma 1, Theorem 1) with explicit assumptions, dimensional checks, and step-by-step proof sketches; never assert an unproven theorem without stating its regularity conditions.\n'
+                  '- Enforce statistical validation: justify model assumptions, identifiability, priors, interval calibration, and proper scoring rules (CRPS, ELPD-LOO, MASE, R̂, ESS) where relevant.'
+            : 'قفل الاستشهاد ومنع التلفيق:\n'
+                  '- استشهد فقط بأرقام المراجع الموثقة [1]..[${cards.length}]، ويُحظر ذكر أي مؤلف/سنة أو [k] خارج هذا النطاق.\n'
+                  '- يُحظر تقديم أرقام محاكاة أو نتائج مختلقة كأنها منفذة. أي رقم تجريبي يجب نقله حرفيًا من مصدر موثق [k] مع نسبة البيانات.\n'
+                  '- أي تجربة جديدة تُصاغ صراحة كبروتوكول رسمي (بيانات، توزيعات قبلية، بذرة عشوائية، مقاييس) لا كنتيجة تجريبية منتهية.\n'
+                  '- استخدم عبارات رياضية مرقّمة (Proposition 1، Lemma 1، Theorem 1) مع افتراضات صريحة وفحوص أبعاد ومسودات برهان خطوة بخطوة، ولا تدّعِ مبرهنة غير مثبتة دون ذكر شروط الانتظام.\n'
+                  '- فرض التحقق الإحصائي: برّر افتراضات النموذج وقابلية التحديد والتوزيعات القبلية ومعايرة الفترات وقواعد التسجيل السليمة (CRPS، ELPD-LOO، MASE، R̂، ESS) حيث يلزم.',
       if (roleMandate.isNotEmpty) roleMandate,
       'الموضوع العام للبحث: $topic',
       'هذا هو الفصل ${index + 1} من $total.',
@@ -1338,7 +1396,7 @@ class ResearchService {
         .toList();
     final keyLines = <String>[];
     final symbolPattern = RegExp(
-      r'(=|~|∈|∀|∑|∫|\\theta|\\gamma|\\mu|\\sigma|\\varepsilon|\bassume\b|\bassumption\b|\bidentifiab|\bprior\b|\bnotation\b|\bparameter\b|\bstate\b|افتراض|الرموز|معلمة|توزيع قبلي|تحديد الرياضي)',
+      r'(=|~|∈|∀|∑|∫|ℝ|\\theta|\\gamma|\\mu|\\sigma|\\varepsilon|\bassume\b|\bassumption\b|\bidentifiab|\bprior\b|\bnotation\b|\bparameter\b|\bstate\b|\bdimension\b|\bvector\b|\bmatrix\b|افتراض|الرموز|معلمة|توزيع قبلي|تحديد الرياضي|بُعد|بعد|متجه|مصفوفة)',
       caseSensitive: false,
     );
     for (final line in lines) {
@@ -1353,8 +1411,8 @@ class ResearchService {
     }
     if (keyLines.isEmpty) return '';
     final header = isEnglish
-        ? 'LOCKED NOTATION & ASSUMPTIONS EXTRACTED FROM SECTIONS 1–2 (reuse verbatim, do not redefine):'
-        : 'ملخص الرموز والافتراضات المستخلص من القسمين 1–2 (أعد استخدامه حرفيًا دون إعادة تعريف):';
+        ? 'LOCKED NOTATION & ASSUMPTIONS / DIMENSIONALITY CONTRACT EXTRACTED FROM SECTIONS 1–2 (reuse verbatim, do not redefine):'
+        : 'ملخص الرموز والافتراضات / عقد الأبعاد المستخلص من القسمين 1–2 (أعد استخدامه حرفيًا دون إعادة تعريف):';
     return '$header\n${keyLines.map((l) => '- $l').join('\n')}';
   }
 
@@ -1365,24 +1423,24 @@ class ResearchService {
   ) {
     if (isEnglish) {
       final roles = <String>[
-        'EXCLUSIVE ROLE (Section 1 — Problem Formulation, Literature Gap & Unified Notation): Open with a concise 150-220 word Structured Academic Abstract, formalize core research questions, identify unresolved methodological/empirical gaps, and define canonical mathematical notation used across all 7 sections.',
-        'EXCLUSIVE ROLE (Section 2 — Mathematical & Hierarchical Model Specification): Specify exact observation and state equations, parameter spaces, prior specifications, structural assumptions, and formal identifiability conditions using clean Unicode math.',
-        'EXCLUSIVE ROLE (Section 3 — Posterior Inference & Computational Algorithms): Derive conditional distributions, MCMC/HMC or variational inference algorithms (with step-by-step pseudocode), convergence properties, and exact computational complexity O(·). Do not repeat Section 1–2 definitions.',
-        'EXCLUSIVE ROLE (Section 4 — Methodological Comparison & Trade-Off Matrix): Build a rigorous comparison matrix against competing baseline models across uncertainty quantification, missing data handling, scalability, robustness, and interpretability.',
-        'EXCLUSIVE ROLE (Section 5 — Simulation Design & Empirical Validation Protocol): Present synthetic data stress-test scenarios and real-world benchmark evaluation metrics (CRPS, ELPD-LOO, MASE, coverage, R_hat, ESS).',
-        'EXCLUSIVE ROLE (Section 6 — Reproducible Implementation Pipeline): Provide complete, clean scientific code (Python/R/Stan) reflecting the exact mathematical notation locked from Section 2.',
-        'EXCLUSIVE ROLE (Section 7 — Critical Limitations & Open Research Frontiers): Explicitly diagnose methodological weaknesses, approximation biases, identifiability bottlenecks, and concrete future research directions in a structured table.',
+        'EXCLUSIVE ROLE (Section 1 — Problem Formulation, Literature Gap & Unified Notation): Open with a concise 150-220 word Structured Academic Abstract, formalize core research questions, identify unresolved methodological/empirical gaps, and define the canonical mathematical notation. End with a compact dimensionality-contract table (Symbol | Dimension/Type | Meaning) that locks notation for all 7 sections.',
+        'EXCLUSIVE ROLE (Section 2 — Mathematical & Hierarchical Model Specification): Specify exact observation and state equations, parameter spaces, prior specifications, structural assumptions, and formal identifiability conditions using clean Unicode math. State at least one numbered Proposition/Lemma with explicit assumptions, a dimensional check, and a step-by-step proof sketch. Lock the global notation and dimensionality contract that Sections 3–7 must reuse verbatim.',
+        'EXCLUSIVE ROLE (Section 3 — Posterior Inference & Computational Algorithms): Derive conditional distributions and MCMC/HMC or variational inference algorithms (with step-by-step pseudocode), convergence properties, and exact computational complexity O(·). Present derivations as numbered Propositions/Lemmas with proof sketches and dimensional checks. Do not repeat Section 1–2 definitions.',
+        'EXCLUSIVE ROLE (Section 4 — Methodological Comparison & Trade-Off Matrix): Build a rigorous comparison matrix against competing baseline models across uncertainty quantification, missing data handling, scalability, robustness, and interpretability. Explicitly address contradictory evidence and trade-offs from the Evidence Matrix rather than only confirming evidence.',
+        'EXCLUSIVE ROLE (Section 5 — Simulation Design & Empirical Validation Protocol): Present synthetic data stress-test scenarios as a formal protocol (data-generating process, priors, fixed seeds, evaluation metrics CRPS, ELPD-LOO, MASE, interval coverage, R̂, ESS). Never report invented numbers as executed results; any cited empirical figure must come verbatim from a verified [k] with dataset attribution.',
+        'EXCLUSIVE ROLE (Section 6 — Reproducible Implementation Pipeline): BEGIN DIRECTLY with self-contained probabilistic programming code (PyMC or Stan) — do NOT open with a bulleted recap of Sections 1–5. Use the exact mathematical symbols locked in Section 2, explicit priors, fixed random seeds, and complete hyperparameter/data-preprocessing specifications. Add short inline comments mapping each equation to its code line, followed by a brief equation↔code consistency note.',
+        'EXCLUSIVE ROLE (Section 7 — Critical Limitations & Open Research Frontiers): Explicitly diagnose methodological weaknesses, approximation biases, identifiability bottlenecks, and reproducibility limits, then present concrete future research directions in a structured table. Keep claims within the verified [1]..[N] bibliography.',
       ];
       return roles[index % roles.length];
     }
     final rolesAr = <String>[
-      'الدور الحصري (القسم 1 — صياغة الإشكالية والفجوة البحثية وميثاق الرموز الموحّد): ابدأ بملخص أكاديمي مهيكل (150-220 كلمة)، ثم حدّد الأسئلة البحثية والفجوات المنهجية والتجريبية غير المحلولة، وثبّت الرموز الموحّدة لجميع الأقسام.',
-      'الدور الحصري (القسم 2 — التوصيف الرياضي والهرمي للنموذج): اعرض معادلات المشاهدة والحالة وفضاءات المعلمات والتوزيعات القبلية والافتراضات وشروط التحديد الرياضي برموز واضحة.',
-      'الدور الحصري (القسم 3 — الاستدلال اللاحق والخوارزميات الحسابية): اشتق التوزيعات الشرطية وخوارزميات MCMC/HMC/VI (مع pseudocode خطوة بخطوة) وحلّل التعقيد الحسابي O(·) دون تكرار تعريفات القسمين 1–2.',
-      'الدور الحصري (القسم 4 — المقارنة المنهجية ومصفوفة المفاضلات): قدّم مصفوفة مقارنة صارمة مع النماذج المرجعية عبر تكميم عدم اليقين والبيانات المفقودة وقابلية التوسع وقابلية التفسير.',
-      'الدور الحصري (القسم 5 — تصميم المحاكاة وبروتوكول التحقق التجريبي): اعرض سيناريوهات بيانات اصطناعية ومقاييس معيارية حقيقية مثل CRPS وELPD-LOO وMASE وتغطية الفترات وتشخيصات R_hat وESS.',
-      'الدور الحصري (القسم 6 — مسار التنفيذ البرمجي القابل لإعادة الإنتاج): قدّم شفرة علمية متكاملة تعكس حرفيًا الرموز الرياضية المثبّتة في القسم الثاني.',
-      'الدور الحصري (القسم 7 — القيود النقدية والآفاق البحثية المفتوحة): شخّص نقاط الضعف المنهجية وتحيزات التقريب والقيود الحسابية مع جدول منظم للاتجاهات البحثية المستقبلية.',
+      'الدور الحصري (القسم 1 — صياغة الإشكالية والفجوة البحثية وميثاق الرموز الموحّد): ابدأ بملخص أكاديمي مهيكل (150-220 كلمة)، ثم حدّد الأسئلة البحثية والفجوات المنهجية والتجريبية غير المحلولة، وثبّت الرموز الموحّدة. اختم بجدول عقد الأبعاد (الرمز | البعد/النوع | المعنى) الذي يقفل الرموز لجميع الأقسام السبعة.',
+      'الدور الحصري (القسم 2 — التوصيف الرياضي والهرمي للنموذج): اعرض معادلات المشاهدة والحالة وفضاءات المعلمات والتوزيعات القبلية والافتراضات وشروط التحديد الرياضي برموز واضحة. أدرج عبارة مرقّمة واحدة على الأقل (Proposition/Lemma) بافتراضات صريحة وفحص أبعاد ومسودة برهان خطوة بخطوة، وثبّت عقد الرموز والأبعاد الذي تلتزم به الأقسام 3–7 حرفيًا.',
+      'الدور الحصري (القسم 3 — الاستدلال اللاحق والخوارزميات الحسابية): اشتق التوزيعات الشرطية وخوارزميات MCMC/HMC/VI (مع pseudocode خطوة بخطوة) وحلّل التقارب والتعقيد الحسابي O(·). اعرض الاشتقاقات كعبارات مرقّمة مع مسودات برهان وفحوص أبعاد، دون تكرار تعريفات القسمين 1–2.',
+      'الدور الحصري (القسم 4 — المقارنة المنهجية ومصفوفة المفاضلات): قدّم مصفوفة مقارنة صارمة مع النماذج المرجعية عبر تكميم عدم اليقين والبيانات المفقودة وقابلية التوسع والمتانة وقابلية التفسير. عالج الأدلة المتعارضة والمفاضلات من مصفوفة الأدلة صراحةً لا الأدلة المؤكدة فقط.',
+      'الدور الحصري (القسم 5 — تصميم المحاكاة وبروتوكول التحقق التجريبي): اعرض سيناريوهات بيانات اصطناعية كبروتوكول رسمي (عملية توليد البيانات، التوزيعات القبلية، بذور ثابتة، مقاييس CRPS وELPD-LOO وMASE وتغطية الفترات وR̂ وESS). يُحظر الإبلاغ عن أرقام مختلقة كأنها منفذة؛ أي رقم تجريبي يُنقل حرفيًا من مصدر موثق [k] مع نسبة البيانات.',
+      'الدور الحصري (القسم 6 — مسار التنفيذ البرمجي القابل لإعادة الإنتاج): ابدأ مباشرة بشفرة برمجة احتمالية مكتفية بذاتها (PyMC أو Stan) — دون تمهيد بنقاط تلخّص الأقسام 1–5. استخدم الرموز الرياضية المثبّتة حرفيًا في القسم الثاني، وتوزيعات قبلية صريحة، وبذورًا عشوائية ثابتة، ومواصفات كاملة للمعالجة المسبقة والهايبربارامترات. أضف تعليقات قصيرة تربط كل معادلة بسطر الشفرة، ثم ملاحظة موجزة عن اتساق المعادلات مع الشفرة.',
+      'الدور الحصري (القسم 7 — القيود النقدية والآفاق البحثية المفتوحة): شخّص نقاط الضعف المنهجية وتحيزات التقريب وقيود التحديد وإعادة الإنتاج، ثم اعرض اتجاهات بحثية مستقبلية ملموسة في جدول منظم. والتزم بحدود المراجع الموثقة [1]..[N].',
     ];
     return rolesAr[index % rolesAr.length];
   }

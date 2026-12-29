@@ -198,4 +198,125 @@ Transition: $\theta_t \to \theta_{t+1}$.
       expect(cleaned, contains('[ ε_t ]'));
     },
   );
+
+  test('prepends the resolved plan title when the markdown has no H1', () {
+    final titled = ResearchExportService.ensureTitleHeading(
+      '## 1. Formulation\n\nText.',
+      'Bayesian Analysis of Multiple-Seasonal Time Series',
+    );
+    expect(
+      titled.startsWith('# Bayesian Analysis of Multiple-Seasonal Time Series'),
+      isTrue,
+    );
+
+    final untouched = ResearchExportService.ensureTitleHeading(
+      '# Existing Title\n\nBody.',
+      'Another Title',
+    );
+    expect(untouched, '# Existing Title\n\nBody.');
+  });
+
+  test('strips aligned environments and converts widehat, trig, and set symbols', () {
+    const text = r'''
+$$
+\begin{aligned}
+\theta_t &= F^\top \theta_{t-1} + \varepsilon_t \\
+y_t &= \widehat{x} + \cos(\omega) + \sin(\phi) + \tan(\kappa)
+\end{aligned}
+$$
+Bounds: $\lfloor x \rfloor$, $\lceil y \rceil$, $A \cap B \cup C$, $\vdots$, $\ddots$, $\cdots$.
+''';
+    final cleaned = ResearchExportService.sanitizeTextForPdf(text);
+    expect(cleaned, isNot(contains(r'\begin{aligned}')));
+    expect(cleaned, isNot(contains(r'\end{aligned}')));
+    expect(cleaned, contains('<br/>'));
+    expect(cleaned, contains('x\u0302'));
+    expect(cleaned, contains('cos(ω)'));
+    expect(cleaned, contains('sin(φ)'));
+    expect(cleaned, contains('tan(κ)'));
+    expect(cleaned, contains('⌊'));
+    expect(cleaned, contains('⌋'));
+    expect(cleaned, contains('⌈'));
+    expect(cleaned, contains('⌉'));
+    expect(cleaned, contains('∩'));
+    expect(cleaned, contains('∪'));
+    expect(cleaned, contains('⋮'));
+    expect(cleaned, contains('⋱'));
+    expect(cleaned, contains('⋯'));
+  });
+
+  test('renders sub/superscripts, stacked fractions and math callouts', () {
+    const markdown = '''
+# Academic Paper
+
+## 1. Model
+
+Let the state be θ_t = F^\\top θ_{t-1} + ε_t and the ratio \\frac{a+b}{c}.
+
+**Proposition 1.** Under Assumption 1, the posterior is proper.
+
+**Theorem 2.** The estimator is consistent.
+''';
+    final html = ResearchExportService.buildDocumentHtml(
+      'Academic Paper',
+      markdown,
+    );
+    expect(html, contains('θ<sub>t</sub>'));
+    expect(html, contains('θ<sub>t-1</sub>'));
+    expect(html, contains('<span class="frac">'));
+    expect(html, contains('class="math-callout"'));
+    expect(html, contains('Proposition 1.'));
+    expect(html, contains('Theorem 2.'));
+  });
+
+  test('converts structured chart blocks into inline SVG', () {
+    const markdown = '''
+# Charted Report
+
+## 1. Results
+
+```chart
+{"type": "bar", "title": "Coverage", "labels": ["A", "B", "C"], "values": [0.8, 0.9, 0.7]}
+```
+''';
+    final html = ResearchExportService.buildDocumentHtml(
+      'Charted Report',
+      markdown,
+    );
+    expect(html, contains('<svg'));
+    expect(html, contains('class="chart"'));
+    expect(html, contains('<rect'));
+    expect(html, contains('Coverage'));
+    expect(html, isNot(contains('language-chart')));
+  });
+
+  test('includes chapter 7, integrity summary and references in the export', () {
+    const markdown = '''
+# Full Paper
+
+## 1. Introduction
+Text one.
+
+## 7. Critical Limitations & Open Research Frontiers
+Text seven.
+
+## Research Integrity & Verification Summary
+| Audit Dimension | Result |
+| --- | --- |
+| Verified | 4 |
+
+## References & Verified Sources
+
+[1] Scott, S. L. (2014). Bayesian Structural Time Series. https://example.org/bsts
+''';
+    final html = ResearchExportService.buildDocumentHtml(
+      'Full Paper',
+      markdown,
+    );
+    expect(html, contains('Critical Limitations'));
+    expect(html, contains('Research Integrity &amp; Verification Summary'));
+    expect(html, contains('References &amp; Verified Sources'));
+    expect(html, contains('example.org/bsts'));
+  });
 }
+

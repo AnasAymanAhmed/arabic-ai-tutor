@@ -150,6 +150,17 @@ class ResearchExportService {
     return null;
   }
 
+  /// Ensures the assembled markdown starts with a level-1 title so the PDF and
+  /// Word cover pages never fall back to the generic "Academic Research
+  /// Report". If an H1 already exists it is preserved untouched.
+  static String ensureTitleHeading(String markdown, String title) {
+    final cleanTitle = title.trim();
+    if (cleanTitle.isEmpty) return markdown;
+    if (_firstTopLevelHeading(markdown) != null) return markdown;
+    final body = markdown.trimLeft();
+    return '# $cleanTitle\n\n$body';
+  }
+
   /// Estimates page count for display badges (~320 words per formatted A4 page).
   static int estimatePageCount(String markdown) {
     final words = markdown
@@ -324,6 +335,8 @@ class ResearchExportService {
     'tex',
     'pseudocode',
     'algo',
+    'chart',
+    'svg-chart',
   };
 
   /// Cleans LaTeX math to readable Unicode outside programming code blocks,
@@ -360,6 +373,33 @@ class ResearchExportService {
     return buffer.toString().trim();
   }
 
+  /// Encodes `\frac{a}{b}` outside fenced code into a private-use marker that
+  /// survives markdown-to-HTML conversion, so the template can render a
+  /// stacked vertical fraction instead of `(a)/(b)`.
+  static String _encodeFractions(String text) {
+    final fence = RegExp(r'```[\s\S]*?```');
+    final fraction = RegExp(r'\\[dt]?frac\{([^{}]+)\}\{([^{}]+)\}');
+    final buffer = StringBuffer();
+    var cursor = 0;
+    void writeProse(String prose) {
+      buffer.write(
+        prose.replaceAllMapped(
+          fraction,
+          (m) =>
+              '\uE000FRAC\uE001${m.group(1)}\uE001${m.group(2)}\uE002',
+        ),
+      );
+    }
+
+    for (final match in fence.allMatches(text)) {
+      writeProse(text.substring(cursor, match.start));
+      buffer.write(match.group(0));
+      cursor = match.end;
+    }
+    writeProse(text.substring(cursor));
+    return buffer.toString();
+  }
+
   static String _sanitizeProseSegment(String text) {
     var out = text
         .replaceAll('&quot;', '"')
@@ -377,8 +417,18 @@ class ResearchExportService {
         .replaceAll(RegExp(r'\\end\{[bpvVB]?matrix\}'), ']')
         .replaceAll(RegExp(r'\\begin\{cases\}'), '{')
         .replaceAll(RegExp(r'\\end\{cases\}'), '}')
-        .replaceAll(RegExp(r'\\begin\{(?:align|equation|gather)\*?\}'), '')
-        .replaceAll(RegExp(r'\\end\{(?:align|equation|gather)\*?\}'), '')
+        .replaceAll(
+          RegExp(
+            r'\\begin\{(?:align|aligned|alignedat|equation|gather|split|array)\*?\}',
+          ),
+          '',
+        )
+        .replaceAll(
+          RegExp(
+            r'\\end\{(?:align|aligned|alignedat|equation|gather|split|array)\*?\}',
+          ),
+          '',
+        )
         // Strip raw LaTeX delimiters
         .replaceAll(r'$$', '')
         .replaceAll(r'\[', '')
@@ -424,14 +474,20 @@ class ResearchExportService {
     for (var pass = 0; pass < 2; pass++) {
       out = out.replaceAllMapped(
         RegExp(
-          r'\\(?:mathbf|boldsymbol|mathrm|text|mathcal|mathbb|operatorname|hat|tilde|bar|vec|overline|underline)\{([^{}]+)\}',
+          r'\\(?:mathbf|boldsymbol|mathrm|text|mathcal|mathbb|operatorname|widehat|widetilde|hat|tilde|bar|vec|overline|underline)\{([^{}]+)\}',
         ),
         (m) {
           final full = m.group(0) ?? '';
           final inner = m.group(1) ?? '';
-          if (full.startsWith(r'\hat{R}')) return 'R̂';
-          if (full.startsWith(r'\hat{')) return '$inner\u0302';
-          if (full.startsWith(r'\tilde{')) return '$inner\u0303';
+          if (full.startsWith(r'\widehat{R}') || full.startsWith(r'\hat{R}')) {
+            return 'R̂';
+          }
+          if (full.startsWith(r'\widehat{') || full.startsWith(r'\hat{')) {
+            return '$inner\u0302';
+          }
+          if (full.startsWith(r'\widetilde{') || full.startsWith(r'\tilde{')) {
+            return '$inner\u0303';
+          }
           if (full.startsWith(r'\bar{')) return '$inner\u0304';
           if (full.startsWith(r'\overline{')) return '$inner\u0304';
           return inner;
@@ -486,6 +542,16 @@ class ResearchExportService {
       (r'\pi', 'π'),
       (r'\Pi', 'Π'),
       (r'\chi', 'χ'),
+      // Elementary functions (longer names first)
+      (r'\arcsin', 'arcsin'),
+      (r'\arccos', 'arccos'),
+      (r'\arctan', 'arctan'),
+      (r'\sinh', 'sinh'),
+      (r'\cosh', 'cosh'),
+      (r'\tanh', 'tanh'),
+      (r'\sin', 'sin'),
+      (r'\cos', 'cos'),
+      (r'\tan', 'tan'),
       // Transpose MUST precede \to so \top never turns into →p!
       (r'^\top', 'ᵀ'),
       (r'\top', 'ᵀ'),
@@ -508,7 +574,15 @@ class ResearchExportService {
       (r'\exists', '∃'),
       (r'\ldots', '…'),
       (r'\cdots', '⋯'),
+      (r'\vdots', '⋮'),
+      (r'\ddots', '⋱'),
       (r'\dots', '…'),
+      (r'\lfloor', '⌊'),
+      (r'\rfloor', '⌋'),
+      (r'\lceil', '⌈'),
+      (r'\rceil', '⌉'),
+      (r'\cap', '∩'),
+      (r'\cup', '∪'),
       (r'\quad', ' '),
       (r'\qquad', '  '),
       (r'\times', '×'),
@@ -541,6 +615,11 @@ class ResearchExportService {
     for (final (latex, unicode) in latexReplacements) {
       out = out.replaceAll(latex, unicode);
     }
+    // Alignment markers and explicit LaTeX line breaks inside aligned/align
+    // environments become clean visual line breaks after the delimiters are
+    // stripped.
+    out = out.replaceAll('&=', '=');
+    out = out.replaceAll('\\\\', '<br/>');
     return out;
   }
 
@@ -654,8 +733,9 @@ class ResearchExportService {
   }) {
     final isEn = isEnglishReport(markdown);
     final resolvedTitle = resolveReportTitle(title, markdown);
+    final titled = ensureTitleHeading(markdown, resolvedTitle);
     final cleanMarkdown = sanitizeTextForPdf(
-      normalizeReferencesSection(markdown, isEnglish: isEn),
+      normalizeReferencesSection(_encodeFractions(titled), isEnglish: isEn),
     );
     final dir = isEn ? 'ltr' : 'rtl';
     final lang = isEn ? 'en' : 'ar';
@@ -774,6 +854,14 @@ class ResearchExportService {
     a { color: #0b5cad; text-decoration: none; word-break: break-all; }
     ol.toc li { margin-bottom: 6pt; font-size: 11pt; }
     li { margin-bottom: 3pt; }
+    sub, sup { font-size: 70%; line-height: 0; }
+    .frac { display: inline-flex; flex-direction: column; vertical-align: middle; text-align: center; margin: 0 2px; }
+    .frac .num { border-bottom: 1pt solid #1e293b; padding: 0 3px; line-height: 1.1; }
+    .frac .den { padding: 0 3px; line-height: 1.1; }
+    .math-callout { border: 1pt solid #3b6ea5; border-${isEn ? 'left' : 'right'}: 4pt solid #3b6ea5; background: #eef4fb; border-radius: 4pt; padding: 8pt 12pt; margin: 10pt 0; page-break-inside: avoid; }
+    .math-callout p { margin: 0; }
+    .chart-figure { margin: 12pt 0; text-align: center; page-break-inside: avoid; }
+    svg.chart { display: inline-block; max-width: 100%; height: auto; }
     hr { border: 0; border-top: 0.75pt solid #cbd5e1; margin: 14pt 0; }
   </style>
 </head>
@@ -797,10 +885,12 @@ $bodyContent
     return rawHtml.replaceAll(brToken, '<br/>');
   }
 
-  /// Adds `dir="auto"` to text blocks and table cells, and forces `<pre>` to
-  /// `dir="ltr"` with `white-space: pre-wrap`.
+  /// Adds `dir="auto"` to text blocks and table cells, forces `<pre>` to
+  /// `dir="ltr"` with `white-space: pre-wrap`, renders inline SVG charts from
+  /// structured `chart` blocks, and applies math typography (stacked
+  /// fractions, sub/superscripts, Proposition/Theorem callout boxes).
   static String _postProcessHtml(String html) {
-    var out = html;
+    var out = _replaceChartBlocks(html);
     for (final tag in ['p', 'li', 'td', 'th', 'blockquote']) {
       out = out.replaceAllMapped(
         RegExp('<$tag(\\s[^>]*)?>', caseSensitive: false),
@@ -819,8 +909,235 @@ $bodyContent
         return '<pre dir="ltr"$attrs>';
       },
     );
+    out = _applyMathTypography(out);
+    out = _wrapMathStatements(out);
     return out;
   }
+
+  static final RegExp _chartBlock = RegExp(
+    r'<pre[^>]*>\s*<code[^>]*class="[^"]*language-(?:chart|svg-chart)[^"]*"[^>]*>([\s\S]*?)</code>\s*</pre>',
+    caseSensitive: false,
+  );
+
+  static String _replaceChartBlocks(String html) => html.replaceAllMapped(
+    _chartBlock,
+    (match) {
+      final svg = buildSvgChartFromJson(
+        _decodeHtmlEntities(match.group(1) ?? ''),
+      );
+      return svg.isEmpty ? match.group(0)! : '<figure class="chart-figure">$svg</figure>';
+    },
+  );
+
+  /// Converts a structured JSON chart specification (bar or line) into a
+  /// lightweight inline SVG. Returns an empty string for invalid input.
+  static String buildSvgChartFromJson(String json) {
+    try {
+      final value = jsonDecode(json.trim());
+      if (value is! Map) return '';
+      return buildSvgChart(Map<String, dynamic>.from(value));
+    } on Object {
+      return '';
+    }
+  }
+
+  /// Builds an inline SVG bar or line chart from a structured specification:
+  /// `{"type":"bar|line","title":"...","labels":[...],"values":[...]}`.
+  static String buildSvgChart(Map<String, dynamic> spec) {
+    final type = (spec['type']?.toString() ?? 'bar').toLowerCase();
+    final title = (spec['title']?.toString() ?? '').trim();
+    final labels = (spec['labels'] as List?)
+            ?.map((item) => item.toString())
+            .toList() ??
+        const <String>[];
+    final values = (spec['values'] as List?)
+            ?.map((item) => num.tryParse(item.toString())?.toDouble())
+            .whereType<double>()
+            .toList() ??
+        const <double>[];
+    if (values.isEmpty) return '';
+    final width = (spec['width'] as num?)?.toDouble() ?? 640;
+    final height = (spec['height'] as num?)?.toDouble() ?? 320;
+    const left = 62.0;
+    const right = 22.0;
+    const top = 46.0;
+    const bottom = 54.0;
+    final plotW = width - left - right;
+    final plotH = height - top - bottom;
+    final maxValue = values.reduce((a, b) => a > b ? a : b);
+    final scaleMax = maxValue <= 0 ? 1.0 : maxValue * 1.15;
+    double yOf(double value) => top + plotH - (value / scaleMax) * plotH;
+    final n = values.length;
+    final step = plotW / n;
+    final buffer = StringBuffer()
+      ..write(
+        '<svg xmlns="http://www.w3.org/2000/svg" class="chart" '
+        'viewBox="0 0 ${width.toStringAsFixed(0)} ${height.toStringAsFixed(0)}" '
+        'width="${width.toStringAsFixed(0)}" height="${height.toStringAsFixed(0)}" '
+        'role="img" aria-label="${_escapeHtml(title.isEmpty ? 'chart' : title)}">',
+      );
+    if (title.isNotEmpty) {
+      buffer.write(
+        '<text x="${(width / 2).toStringAsFixed(1)}" y="24" text-anchor="middle" '
+        'font-size="15" font-weight="700" fill="#143252">${_escapeHtml(title)}</text>',
+      );
+    }
+    // Gridlines and Y tick labels.
+    for (var tick = 0; tick <= 4; tick++) {
+      final value = scaleMax * tick / 4;
+      final y = yOf(value);
+      buffer.write(
+        '<line x1="${left.toStringAsFixed(1)}" y1="${y.toStringAsFixed(1)}" '
+        'x2="${(left + plotW).toStringAsFixed(1)}" y2="${y.toStringAsFixed(1)}" '
+        'stroke="#e2e8f0" stroke-width="1"/>',
+      );
+      buffer.write(
+        '<text x="${(left - 8).toStringAsFixed(1)}" y="${(y + 4).toStringAsFixed(1)}" '
+        'text-anchor="end" font-size="10" fill="#64748b">'
+        '${value.toStringAsFixed(value >= 10 ? 0 : 1)}</text>',
+      );
+    }
+    // Axes.
+    buffer
+      ..write(
+        '<line x1="${left.toStringAsFixed(1)}" y1="${top.toStringAsFixed(1)}" '
+        'x2="${left.toStringAsFixed(1)}" y2="${(top + plotH).toStringAsFixed(1)}" '
+        'stroke="#94a3b8" stroke-width="1.2"/>',
+      )
+      ..write(
+        '<line x1="${left.toStringAsFixed(1)}" y1="${(top + plotH).toStringAsFixed(1)}" '
+        'x2="${(left + plotW).toStringAsFixed(1)}" y2="${(top + plotH).toStringAsFixed(1)}" '
+        'stroke="#94a3b8" stroke-width="1.2"/>',
+      );
+    if (type == 'line') {
+      final points = <String>[];
+      for (var i = 0; i < n; i++) {
+        final cx = left + step * (i + 0.5);
+        final cy = yOf(values[i]);
+        points.add('${cx.toStringAsFixed(1)},${cy.toStringAsFixed(1)}');
+      }
+      buffer.write(
+        '<polyline points="${points.join(' ')}" fill="none" '
+        'stroke="#3b6ea5" stroke-width="2.4" stroke-linejoin="round"/>',
+      );
+      for (var i = 0; i < n; i++) {
+        final cx = left + step * (i + 0.5);
+        final cy = yOf(values[i]);
+        buffer.write(
+          '<circle cx="${cx.toStringAsFixed(1)}" cy="${cy.toStringAsFixed(1)}" '
+          'r="3.4" fill="#3b6ea5"/>',
+        );
+      }
+    } else {
+      final barWidth = step * 0.62;
+      for (var i = 0; i < n; i++) {
+        final x = left + step * i + (step - barWidth) / 2;
+        final y = yOf(values[i]);
+        buffer.write(
+          '<rect x="${x.toStringAsFixed(1)}" y="${y.toStringAsFixed(1)}" '
+          'width="${barWidth.toStringAsFixed(1)}" '
+          'height="${(top + plotH - y).toStringAsFixed(1)}" '
+          'rx="2" fill="#3b6ea5"/>',
+        );
+      }
+    }
+    // Category labels.
+    for (var i = 0; i < n; i++) {
+      final label = i < labels.length ? labels[i] : '${i + 1}';
+      final cx = left + step * (i + 0.5);
+      buffer.write(
+        '<text x="${cx.toStringAsFixed(1)}" y="${(top + plotH + 18).toStringAsFixed(1)}" '
+        'text-anchor="middle" font-size="10" fill="#334155">'
+        '${_escapeHtml(label.length > 12 ? '${label.substring(0, 11)}…' : label)}</text>',
+      );
+      buffer.write(
+        '<text x="${cx.toStringAsFixed(1)}" y="${(yOf(values[i]) - 6).toStringAsFixed(1)}" '
+        'text-anchor="middle" font-size="9.5" fill="#0f2942">'
+        '${values[i].toStringAsFixed(values[i] >= 10 ? 0 : 1)}</text>',
+      );
+    }
+    buffer.write('</svg>');
+    return buffer.toString();
+  }
+
+  /// Applies stacked-fraction markers and clean sub/superscript HTML to text
+  /// nodes only, leaving `<pre>` / `<code>` content byte-for-byte intact.
+  static String _applyMathTypography(String html) {
+    final tagPattern = RegExp(r'<[^>]+>');
+    final buffer = StringBuffer();
+    var cursor = 0;
+    var skipDepth = 0;
+    void writeSegment(String text) {
+      buffer.write(skipDepth > 0 ? text : _transformMathText(text));
+    }
+
+    for (final match in tagPattern.allMatches(html)) {
+      writeSegment(html.substring(cursor, match.start));
+      final tag = match.group(0)!;
+      buffer.write(tag);
+      final lower = tag.toLowerCase();
+      if (RegExp(r'<(pre|code)\b').hasMatch(lower)) {
+        skipDepth++;
+      } else if (RegExp(r'</(pre|code)>').hasMatch(lower)) {
+        if (skipDepth > 0) skipDepth--;
+      }
+      cursor = match.end;
+    }
+    writeSegment(html.substring(cursor));
+    return buffer.toString();
+  }
+
+  static String _transformMathText(String text) {
+    var out = text.replaceAllMapped(
+      RegExp('\uE000FRAC\uE001([^\uE001]*)\uE001([^\uE002]*)\uE002'),
+      (m) =>
+          '<span class="frac"><span class="num">${m.group(1)}</span>'
+          '<span class="den">${m.group(2)}</span></span>',
+    );
+    out = out.replaceAllMapped(
+      RegExp(
+        r'(^|[^A-Za-z0-9\u0370-\u03FF])([A-Za-z\u0370-\u03FF])_\{([^{}<]+)\}',
+      ),
+      (m) => '${m.group(1)}${m.group(2)}<sub>${m.group(3)}</sub>',
+    );
+    out = out.replaceAllMapped(
+      RegExp(
+        r'(^|[^A-Za-z0-9\u0370-\u03FF])([A-Za-z\u0370-\u03FF])_([A-Za-z0-9]{1,3})(?![A-Za-z0-9])',
+      ),
+      (m) => '${m.group(1)}${m.group(2)}<sub>${m.group(3)}</sub>',
+    );
+    out = out.replaceAllMapped(
+      RegExp(
+        r'(^|[^A-Za-z0-9\u0370-\u03FF])([A-Za-z\u0370-\u03FF0-9\)])\^\{([^{}<]+)\}',
+      ),
+      (m) => '${m.group(1)}${m.group(2)}<sup>${m.group(3)}</sup>',
+    );
+    out = out.replaceAllMapped(
+      RegExp(
+        r'(^|[^A-Za-z0-9\u0370-\u03FF])([A-Za-z\u0370-\u03FF0-9\)])\^([A-Za-z0-9+\-]{1,3})(?![A-Za-z0-9])',
+      ),
+      (m) => '${m.group(1)}${m.group(2)}<sup>${m.group(3)}</sup>',
+    );
+    return out;
+  }
+
+  static final RegExp _mathStatementParagraph = RegExp(
+    r'<p dir="auto">((?:\s|<[^>]+>)*(?:Proposition|Theorem|Lemma|Corollary|Definition|Proof|نظرية|مبرهنة|مقترح|ليما|تعريف|برهان)\b[\s\S]*?)</p>',
+    caseSensitive: false,
+  );
+
+  static String _wrapMathStatements(String html) => html.replaceAllMapped(
+    _mathStatementParagraph,
+    (m) => '<div class="math-callout">${m.group(0)}</div>',
+  );
+
+  static String _decodeHtmlEntities(String value) => value
+      .replaceAll('&quot;', '"')
+      .replaceAll('&#39;', "'")
+      .replaceAll('&apos;', "'")
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&amp;', '&');
 
   static String _sanitizeHtml(String html) => html
       .replaceAll(

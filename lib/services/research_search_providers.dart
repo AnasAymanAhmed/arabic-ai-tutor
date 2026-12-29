@@ -137,6 +137,7 @@ class ResearchSearchProviders {
     bool includeTavily = true,
     bool includeOpenAlex = true,
     bool includeGoogle = true,
+    bool snowball = false,
     void Function(String stage)? onProgress,
   }) async {
     final queries = _uniqueQueries(
@@ -233,6 +234,34 @@ class ResearchSearchProviders {
         sources.addAll(result);
       }
     }
+    if (snowball && includeOpenAlex && sources.isNotEmpty) {
+      final seeds = <ResearchEvidenceCard>[];
+      final seenSeeds = <String>{};
+      for (final source in sources) {
+        final id = source.openAlexId;
+        if (id == null || id.isEmpty || !seenSeeds.add(id)) continue;
+        seeds.add(source);
+        if (seeds.length >= 5) break;
+      }
+      if (seeds.isNotEmpty) {
+        onProgress?.call(
+          '🕸️ تتبّع الاستشهادات: مراجع خلفية + استشهادات أمامية (2024–2026) '
+          '+ أعمال ذات صلة لـ ${seeds.length} ورقة محورية...',
+        );
+        final linked = await snowballCitations(
+          seeds: seeds,
+          errors: errors,
+          topicProfile: topicProfile,
+        );
+        if (linked.isNotEmpty) {
+          sources.addAll(linked);
+          onProgress?.call(
+            '🕸️ أُضيفت ${linked.length} ورقة من شبكة الاستشهادات '
+            '(أمامية/خلفية/ذات صلة).',
+          );
+        }
+      }
+    }
     final unique = <ResearchEvidenceCard>[];
     final seen = <String>{};
     for (final source in sources) {
@@ -309,7 +338,7 @@ class ResearchSearchProviders {
         'select':
             'id,doi,title,publication_year,publication_date,authorships,'
             'abstract_inverted_index,primary_location,biblio,cited_by_count,'
-            'open_access,type',
+            'open_access,type,referenced_works,related_works',
         'sort': 'relevance_score:desc',
       });
       final response = await _client
@@ -330,6 +359,120 @@ class ResearchSearchProviders {
       ];
     } on Object catch (error) {
       errors.add('OpenAlex: $error');
+      return const [];
+    }
+  }
+
+  /// Citation snowballing: takes the top academic seeds and runs one targeted
+  /// second pass over OpenAlex to collect forward citations (works that cite
+  /// the seeds, restricted to 2024–2026), backward references (seminal works
+  /// cited by the seeds), and semantically related work computed by OpenAlex.
+  Future<List<ResearchEvidenceCard>> snowballCitations({
+    required List<ResearchEvidenceCard> seeds,
+    required List<String> errors,
+    ResearchTopicProfile? topicProfile,
+    int perPass = 6,
+  }) async {
+    final seedIds = <String>[];
+    final backward = <String>[];
+    final related = <String>[];
+    for (final seed in seeds) {
+      final id = seed.openAlexId;
+      if (id != null && id.isNotEmpty && !seedIds.contains(id)) {
+        seedIds.add(id);
+      }
+      for (final work in seed.referencedWorks) {
+        if (!backward.contains(work) && work != id) backward.add(work);
+      }
+      for (final work in seed.relatedWorks) {
+        if (!related.contains(work) &&
+            work != id &&
+            !backward.contains(work)) {
+          related.add(work);
+        }
+      }
+    }
+    if (seedIds.isEmpty) return const [];
+    final query = seeds.first.query ?? seeds.first.title;
+    final passes = <Future<List<ResearchEvidenceCard>>>[
+      _searchOpenAlexFiltered(
+        filter:
+            'cites:${seedIds.join('|')},from_publication_date:2024-01-01',
+        query: query,
+        perPage: perPass,
+        sort: 'publication_date:desc',
+        label: 'استشهادات أمامية',
+        errors: errors,
+        topicProfile: topicProfile,
+      ),
+      if (backward.isNotEmpty)
+        _searchOpenAlexFiltered(
+          filter: 'openalex:${backward.take(perPass).join('|')}',
+          query: query,
+          perPage: perPass,
+          sort: 'cited_by_count:desc',
+          label: 'مراجع خلفية',
+          errors: errors,
+          topicProfile: topicProfile,
+        ),
+      if (related.isNotEmpty)
+        _searchOpenAlexFiltered(
+          filter: 'openalex:${related.take(perPass).join('|')}',
+          query: query,
+          perPage: perPass,
+          label: 'أعمال ذات صلة',
+          errors: errors,
+          topicProfile: topicProfile,
+        ),
+    ];
+    final results = await Future.wait(passes.map((task) async {
+      try {
+        return await task.timeout(const Duration(seconds: 30));
+      } on Object catch (error) {
+        errors.add('snowball: $error');
+        return const <ResearchEvidenceCard>[];
+      }
+    }));
+    return [for (final batch in results) ...batch];
+  }
+
+  Future<List<ResearchEvidenceCard>> _searchOpenAlexFiltered({
+    required String filter,
+    required String query,
+    required int perPage,
+    required String label,
+    required List<String> errors,
+    ResearchTopicProfile? topicProfile,
+    String? sort,
+  }) async {
+    try {
+      final uri = Uri.https('api.openalex.org', '/works', {
+        'filter': filter,
+        'per-page': '${perPage.clamp(1, 10)}',
+        'select':
+            'id,doi,title,publication_year,publication_date,authorships,'
+            'abstract_inverted_index,primary_location,biblio,cited_by_count,'
+            'open_access,type,referenced_works,related_works',
+        if (sort != null) 'sort': sort,
+      });
+      final response = await _client
+          .get(uri)
+          .timeout(const Duration(seconds: 30));
+      final payload = _decode(response);
+      final results = payload['results'];
+      if (results is! List) return const [];
+      return [
+        for (final item in results.whereType<Map>())
+          if (_validUri(_openAlexUri(item)) != null)
+            if (_relevant(
+              topicProfile,
+              item['title']?.toString(),
+              _abstract(item['abstract_inverted_index']),
+            ))
+              _openAlexCard(item, '$query [$label]'),
+      ];
+    } on Object catch (error) {
+      errors.add('OpenAlex ($label): $error');
       return const [];
     }
   }
@@ -456,7 +599,32 @@ class ResearchSearchProviders {
           : _truncate(abstract, researchCardContentBudget),
       query: query,
       provider: 'openalex',
+      openAlexId: _openAlexWorkId(item['id']),
+      citationCount: item['cited_by_count'] is int
+          ? item['cited_by_count'] as int
+          : null,
+      referencedWorks: _workIdList(item['referenced_works'], 12),
+      relatedWorks: _workIdList(item['related_works'], 12),
     );
+  }
+
+  String? _openAlexWorkId(Object? value) {
+    final raw = value?.toString().trim() ?? '';
+    if (raw.isEmpty) return null;
+    final match = RegExp(r'(W\d+)').firstMatch(raw);
+    return match == null ? null : match.group(1);
+  }
+
+  List<String> _workIdList(Object? value, int limit) {
+    if (value is! List) return const [];
+    final ids = <String>[];
+    for (final item in value) {
+      final id = _openAlexWorkId(item);
+      if (id == null || ids.contains(id)) continue;
+      ids.add(id);
+      if (ids.length >= limit) break;
+    }
+    return ids;
   }
 
   Map<String, dynamic> _decode(http.Response response) {
