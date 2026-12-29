@@ -916,69 +916,41 @@ class ChatController extends ChangeNotifier {
         },
       );
       if (!_isCurrentResearch(chat, message, generation)) return;
-      final chapters = message['researchChapters'] is List
-          ? (message['researchChapters'] as List).whereType<Map>().toList()
-          : const <Map>[];
-      final hasFailedChapters = chapters.any((c) => c['status'] == 'failed');
+      final recovery = result.recovery;
+      final hasMissingChapters = recovery?.hasMissingChapters ?? false;
       final isAcademicHigh =
           path == ResearchPath.academic && depth == ResearchDepth.high;
       message.addAll(result.toMetadata());
       message['researchFullMarkdown'] = result.text;
+      message['researchRecovery'] = recovery?.toJson();
+      if (hasMissingChapters) {
+        message['researchDirectPdf'] = false;
+        message['text'] = result.text;
+      }
 
-      if (isAcademicHigh) {
-        _setResearchStage(
-          message,
-          'توليد وتنسيق وثيقة الـ PDF الأكاديمية...',
-          generation,
+      if (isAcademicHigh && !hasMissingChapters) {
+        await _finalizeAcademicHighExport(
+          chat: chat,
+          message: message,
+          prompt: prompt,
+          result: result,
+          generation: generation,
         );
-        notifyListeners();
-        final exportTitle = ResearchExportService.resolveReportTitle(
-          _researchTitle(message, prompt),
-          result.text,
-        );
-        final exportMarkdown = _researchExportMarkdown(
-          result.text,
-          message['researchSources'],
-        );
-        final pageCount = ResearchExportService.estimatePageCount(result.text);
-        final abstractText = ResearchExportService.extractExecutiveAbstract(
-          result.text,
-          maxWords: 200,
-        );
-        try {
-          final pdfFile = await ResearchExportService.exportPdf(
-            title: exportTitle,
-            markdown: exportMarkdown,
-            landscapeSlides: false,
-          );
-          if (!_isCurrentResearch(chat, message, generation)) return;
-          message['researchExport'] = {
-            'path': pdfFile.path,
-            'name': pdfFile.uri.pathSegments.last,
-            'format': 'pdf',
-            'pageCount': pageCount,
-          };
-        } catch (pdfError) {
-          debugPrint('تعذر توليد ملف PDF تلقائيًا: $pdfError');
-        }
-        message
-          ..['researchDirectPdf'] = true
-          ..['researchDocumentTitle'] = exportTitle
-          ..['researchPageCount'] = pageCount
-          ..['researchAbstract'] = abstractText
-          ..['text'] = abstractText.isNotEmpty
-              ? abstractText
-              : exportTitle
-          ..['researchStatus'] = null
-          ..['researchPlanPending'] = false
-          ..['researchPhase'] = hasFailedChapters ? 'partial' : 'completed';
+        if (!_isCurrentResearch(chat, message, generation)) return;
       } else {
-        message
-          ..['researchDirectPdf'] = false
-          ..['text'] = result.text
-          ..['researchStatus'] = null
-          ..['researchPlanPending'] = false
-          ..['researchPhase'] = hasFailedChapters ? 'partial' : 'completed';
+        if (isAcademicHigh) {
+          message
+            ..['researchStatus'] = null
+            ..['researchPlanPending'] = false
+            ..['researchPhase'] = 'partial';
+        } else {
+          message
+            ..['researchDirectPdf'] = false
+            ..['text'] = result.text
+            ..['researchStatus'] = null
+            ..['researchPlanPending'] = false
+            ..['researchPhase'] = hasMissingChapters ? 'partial' : 'completed';
+        }
       }
       await _saveResearchRun(chat, message, 'completed');
       isLoading = false;
@@ -1000,6 +972,186 @@ class ChatController extends ChangeNotifier {
       notifyListeners();
       await AppStorage.saveSession(chat);
       showMessage('تعذر تنفيذ خطة البحث: $safeError');
+    }
+  }
+
+  Future<void> _finalizeAcademicHighExport({
+    required Map<String, dynamic> chat,
+    required Map<String, dynamic> message,
+    required String prompt,
+    required ResearchResult result,
+    required int generation,
+  }) async {
+    _setResearchStage(
+      message,
+      'توليد وتنسيق وثيقة الـ PDF الأكاديمية...',
+      generation,
+    );
+    notifyListeners();
+    final exportTitle = ResearchExportService.resolveReportTitle(
+      _researchTitle(message, prompt),
+      result.text,
+    );
+    final exportMarkdown = _researchExportMarkdown(
+      result.text,
+      message['researchSources'],
+    );
+    final pageCount = ResearchExportService.estimatePageCount(result.text);
+    final abstractText = ResearchExportService.extractExecutiveAbstract(
+      result.text,
+      maxWords: 200,
+    );
+    try {
+      final pdfFile = await ResearchExportService.exportPdf(
+        title: exportTitle,
+        markdown: exportMarkdown,
+        landscapeSlides: false,
+      );
+      if (!_isCurrentResearch(chat, message, generation)) return;
+      message['researchExport'] = {
+        'path': pdfFile.path,
+        'name': pdfFile.uri.pathSegments.last,
+        'format': 'pdf',
+        'pageCount': pageCount,
+      };
+    } catch (pdfError) {
+      debugPrint('تعذر توليد ملف PDF تلقائيًا: $pdfError');
+    }
+    message
+      ..['researchDirectPdf'] = true
+      ..['researchDocumentTitle'] = exportTitle
+      ..['researchPageCount'] = pageCount
+      ..['researchAbstract'] = abstractText
+      ..['text'] = abstractText.isNotEmpty ? abstractText : exportTitle
+      ..['researchStatus'] = null
+      ..['researchPlanPending'] = false
+      ..['researchRecovery'] = null
+      ..['researchPhase'] = 'completed';
+  }
+
+  /// True resume for a partially written Academic HIGH run: regenerates only
+  /// the missing chapters from the locked plan/sources, keeps every completed
+  /// chapter verbatim, rebuilds the integrity report and re-exports the PDF.
+  /// It never resends the research question or rebuilds the plan.
+  Future<void> resumeMissingChapters(
+    Map<String, dynamic> message, {
+    required ValueChanged<String> showMessage,
+  }) async {
+    if (isLoading || activeChat == null) return;
+    final rawRecovery = message['researchRecovery'];
+    final recovery = rawRecovery is Map
+        ? ResearchRecoveryState.fromJson(
+            Map<String, dynamic>.from(rawRecovery),
+          )
+        : const ResearchRecoveryState();
+    if (!recovery.hasMissingChapters) {
+      showMessage('كل الفصول مكتملة بالفعل.');
+      return;
+    }
+    final prompt = (message['researchPrompt'] as String? ?? '').trim();
+    final plan = recovery.lockedPlan.trim().isNotEmpty
+        ? recovery.lockedPlan
+        : message['researchPlan'] as String? ?? message['text'] as String? ?? '';
+    if (prompt.isEmpty || plan.trim().isEmpty) {
+      showMessage('تعذر استكمال الفصول الناقصة لأن الخطة المحفوظة غير متوفرة.');
+      return;
+    }
+    final chat = activeChat!;
+    final path = message['researchPath'] == ResearchPath.academic.name
+        ? ResearchPath.academic
+        : ResearchPath.school;
+    final depth = switch (message['researchDepth']) {
+      'high' => ResearchDepth.high,
+      'medium' => ResearchDepth.medium,
+      _ => ResearchDepth.medium,
+    };
+    final lockedSources = recovery.lockedSources.isNotEmpty
+        ? recovery.lockedSources
+        : [
+            for (final raw in (message['researchSources'] as List?) ?? const [])
+              if (raw is Map) ResearchSource.fromJson(raw),
+          ];
+    final package = await _packageForMessage(message);
+    final generation = ++_researchGeneration;
+    isLoading = true;
+    message
+      ..['researchPhase'] = 'writing'
+      ..['researchStartedAt'] ??= DateTime.now().millisecondsSinceEpoch;
+    _setResearchStage(
+      message,
+      '♻️ استكمال الفصول الناقصة (${recovery.missingChapters.join('، ')}) دون إعادة توليد المكتملة...',
+      generation,
+    );
+    notifyListeners();
+    try {
+      final result = await _researchService.resumeMissingChapters(
+        prompt: prompt,
+        plan: plan,
+        path: path,
+        depth: depth,
+        keys: ResearchKeys.fromSettings(settings),
+        lockedSources: lockedSources,
+        completedChapters: recovery.completedChapters,
+        missingChapters: recovery.missingChapters,
+        evidence: message['researchEvidence'] as String?,
+        evidenceCards: package?.cards ?? const [],
+        package: package,
+        onProgress: (stage) => _setResearchStage(message, stage, generation),
+        onChaptersUpdate: (chapters) {
+          if (!_isCurrentResearch(chat, message, generation)) return;
+          message['researchChapters'] = chapters;
+          notifyListeners();
+        },
+      );
+      if (!_isCurrentResearch(chat, message, generation)) return;
+      final updated = result.recovery;
+      final stillMissing = updated?.hasMissingChapters ?? false;
+      message.addAll(result.toMetadata());
+      message['researchFullMarkdown'] = result.text;
+      message['researchRecovery'] = updated?.toJson();
+      if (stillMissing) {
+        message
+          ..['researchDirectPdf'] = false
+          ..['text'] = result.text
+          ..['researchStatus'] = null
+          ..['researchPlanPending'] = false
+          ..['researchPhase'] = 'partial';
+      } else if (path == ResearchPath.academic && depth == ResearchDepth.high) {
+        await _finalizeAcademicHighExport(
+          chat: chat,
+          message: message,
+          prompt: prompt,
+          result: result,
+          generation: generation,
+        );
+        if (!_isCurrentResearch(chat, message, generation)) return;
+      } else {
+        message
+          ..['researchDirectPdf'] = false
+          ..['text'] = result.text
+          ..['researchStatus'] = null
+          ..['researchPlanPending'] = false
+          ..['researchPhase'] = 'completed';
+      }
+      await _saveResearchRun(chat, message, 'completed');
+      isLoading = false;
+      notifyListeners();
+      await AppStorage.saveSession(chat);
+      showMessage(
+        stillMissing
+            ? 'لم تكتمل الفصول ${updated?.missingChapters.join('، ')} بعد. يمكنك إعادة المحاولة.'
+            : 'اكتملت جميع الفصول بنجاح.',
+      );
+    } catch (error) {
+      if (!_isCurrentResearch(chat, message, generation)) return;
+      final safeError = ResearchService.sanitizeErrorMessage(error);
+      message
+        ..['researchStatus'] = null
+        ..['researchPhase'] = 'partial';
+      isLoading = false;
+      notifyListeners();
+      await AppStorage.saveSession(chat);
+      showMessage('تعذر استكمال الفصول الناقصة: $safeError');
     }
   }
 

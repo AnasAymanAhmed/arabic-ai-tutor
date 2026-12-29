@@ -388,7 +388,8 @@ class MessageBubble extends StatelessWidget {
             if (isResearchResponse &&
                 (msg['researchStatus'] is String ||
                     (msg['researchChapters'] is List &&
-                        (msg['researchChapters'] as List).isNotEmpty)))
+                        (msg['researchChapters'] as List).isNotEmpty) ||
+                    _recoveryMissingChapters().isNotEmpty))
               _buildResearchLiveCanvas(msg, colorScheme),
             if (isResearchResponse &&
                 msg['researchPlanPending'] == true &&
@@ -1532,6 +1533,9 @@ class MessageBubble extends StatelessWidget {
     final startedAtMs = msg['researchStartedAt'] as int?;
     final isAcademicHigh =
         msg['researchPath'] == 'academic' && msg['researchDepth'] == 'high';
+    final missingChapters = _recoveryMissingChapters();
+    final canTrueResume =
+        msg['researchRecovery'] is Map && missingChapters.isNotEmpty;
     return ResearchProgressTracker(
       isRunning: isRunning,
       status: status,
@@ -1540,10 +1544,40 @@ class MessageBubble extends StatelessWidget {
       startedAtMs: startedAtMs,
       colorScheme: colorScheme,
       isAcademicHigh: isAcademicHigh,
-      onRetryRemaining: msg['researchPhase'] == 'partial'
-          ? () => onResearchAction?.call('execute-plan')
+      missingChapters: missingChapters,
+      onRetryRemaining: missingChapters.isNotEmpty && !isRunning
+          ? () => onResearchAction?.call(
+              canTrueResume ? 'resume-missing' : 'execute-plan',
+            )
           : null,
     );
+  }
+
+  /// Chapter numbers still missing for a partially written research run,
+  /// persisted with the message so the recovery card survives app restarts.
+  List<int> _recoveryMissingChapters() {
+    final rawRecovery = msg['researchRecovery'];
+    if (rawRecovery is Map) {
+      final rawMissing = rawRecovery['missingChapters'];
+      if (rawMissing is List) {
+        final missing = rawMissing
+            .whereType<num>()
+            .map((number) => number.toInt())
+            .where((number) => number > 0)
+            .toList(growable: false);
+        if (missing.isNotEmpty) return missing;
+      }
+    }
+    // Runs persisted before the recovery state existed only know which chapter
+    // states failed; they fall back to a full plan execution.
+    if (msg['researchPhase'] != 'partial') return const [];
+    final rawChapters = msg['researchChapters'];
+    if (rawChapters is! List) return const [];
+    return [
+      for (final chapter in rawChapters.whereType<Map>())
+        if (chapter['status'] == 'failed' && chapter['index'] is num)
+          (chapter['index'] as num).toInt() + 1,
+    ];
   }
 
   Widget _buildResearchApprovalGate(

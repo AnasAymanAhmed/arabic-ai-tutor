@@ -163,6 +163,7 @@ class ResearchResult {
   final String? evidence;
   final ResearchPackage? package;
   final List<String> log;
+  final ResearchRecoveryState? recovery;
 
   const ResearchResult({
     required this.text,
@@ -172,6 +173,7 @@ class ResearchResult {
     this.evidence,
     this.package,
     this.log = const [],
+    this.recovery,
   });
 
   Map<String, dynamic> toMetadata() => {
@@ -181,11 +183,90 @@ class ResearchResult {
     if (evidence != null) 'researchEvidence': evidence,
     if (package != null) 'researchPackage': package!.toJson(),
     if (log.isNotEmpty) 'researchLog': log,
+    if (recovery != null) 'researchRecovery': recovery!.toJson(),
   };
 }
 
+/// Persisted snapshot of an unfinished research run so the UI can always offer
+/// a true resume (missing chapters only) after a restart.
+///
+/// Chapter numbers are 1-based everywhere, matching what the user sees.
+class ResearchRecoveryState {
+  final List<int> missingChapters;
+  final Map<int, String> completedChapters;
+  final String lockedPlan;
+  final List<ResearchSource> lockedSources;
+
+  const ResearchRecoveryState({
+    this.missingChapters = const [],
+    this.completedChapters = const {},
+    this.lockedPlan = '',
+    this.lockedSources = const [],
+  });
+
+  bool get hasMissingChapters => missingChapters.isNotEmpty;
+
+  int get completedCount => completedChapters.length;
+
+  int get totalChapters {
+    final numbers = [...missingChapters, ...completedChapters.keys];
+    if (numbers.isEmpty) return 0;
+    return numbers.reduce((a, b) => a > b ? a : b);
+  }
+
+  Map<String, dynamic> toJson() => {
+    'missingChapters': missingChapters,
+    'completedChapters': {
+      for (final entry in completedChapters.entries) '${entry.key}': entry.value,
+    },
+    'lockedPlan': lockedPlan,
+    'lockedSources': [
+      for (final source in lockedSources) source.toJson(),
+    ],
+  };
+
+  factory ResearchRecoveryState.fromJson(Map value) {
+    final rawCompleted = value['completedChapters'];
+    final completed = <int, String>{};
+    if (rawCompleted is Map) {
+      for (final entry in rawCompleted.entries) {
+        final chapter = int.tryParse('${entry.key}');
+        final text = entry.value?.toString() ?? '';
+        if (chapter != null && chapter > 0 && text.trim().isNotEmpty) {
+          completed[chapter] = text;
+        }
+      }
+    }
+    final rawSources = value['lockedSources'];
+    return ResearchRecoveryState(
+      missingChapters: (value['missingChapters'] as List?)
+              ?.whereType<num>()
+              .map((number) => number.toInt())
+              .where((number) => number > 0)
+              .toList(growable: false) ??
+          const [],
+      completedChapters: completed,
+      lockedPlan: value['lockedPlan']?.toString() ?? '',
+      lockedSources: rawSources is List
+          ? rawSources
+                .whereType<Map>()
+                .map(ResearchSource.fromJson)
+                .toList(growable: false)
+          : const [],
+    );
+  }
+}
+
 class ResearchService {
-  ResearchService({http.Client? client}) : _client = client ?? http.Client() {
+  static const defaultChapterTimeout = Duration(seconds: 110);
+
+  ResearchService({
+    http.Client? client,
+    Duration? chapterTimeout,
+    Duration? recoveryChapterTimeout,
+  }) : _client = client ?? http.Client(),
+       _chapterTimeout = chapterTimeout ?? defaultChapterTimeout,
+       _recoveryChapterTimeout = recoveryChapterTimeout ?? defaultChapterTimeout {
     _searchProviders = ResearchSearchProviders(client: _client);
     _collector = EvidenceCollector(providers: _searchProviders);
     _adaptiveResearcher = AdaptiveResearcher(collector: _collector);
@@ -204,6 +285,8 @@ class ResearchService {
   ];
 
   final http.Client _client;
+  final Duration _chapterTimeout;
+  final Duration _recoveryChapterTimeout;
   late final ResearchSearchProviders _searchProviders;
   late final EvidenceCollector _collector;
   late final AdaptiveResearcher _adaptiveResearcher;
@@ -786,6 +869,11 @@ class ResearchService {
   /// Writes the approved plan chapter by chapter, in parallel, on every
   /// available provider. Every chapter receives its own evidence cards, and
   /// the bibliography is generated deterministically from the drawer.
+  ///
+  /// Academic HIGH runs get an automatic recovery pass right after the main
+  /// pass: any chapter that timed out or failed is retried on a different
+  /// provider, and only a run that still has missing chapters reports
+  /// [ResearchResult.recovery] so the UI can offer a true resume.
   Future<ResearchResult> executePlan({
     required String prompt,
     required String plan,
@@ -797,6 +885,8 @@ class ResearchService {
     List<ResearchEvidenceCard> evidenceCards = const [],
     ResearchPackage? package,
     Map<int, String> existingDrafts = const {},
+    Set<int>? onlyChapterIndices,
+    bool allowRecoveryPass = true,
     void Function(String stage)? onProgress,
     void Function(List<Map<String, dynamic>> chapters)? onChaptersUpdate,
   }) async {
@@ -879,7 +969,11 @@ class ResearchService {
         {
           'index': i,
           'title': working.plan.chapters[i].title,
-          'status': existingDrafts.containsKey(i) ? 'done' : 'queued',
+          'status': existingDrafts.containsKey(i)
+              ? 'done'
+              : onlyChapterIndices != null && !onlyChapterIndices.contains(i)
+              ? 'missing'
+              : 'queued',
           'words': existingDrafts.containsKey(i)
               ? existingDrafts[i]!
                     .trim()
@@ -969,18 +1063,34 @@ class ResearchService {
     );
 
     final drafts = List<String?>.filled(chapterCount, null);
-    final failedIndices = <int>[];
+    for (final entry in existingDrafts.entries) {
+      if (entry.key >= 0 && entry.key < chapterCount) {
+        drafts[entry.key] = entry.value;
+      }
+    }
     Object? lastChapterError;
 
-    Future<void> runChapter(int index) async {
+    Future<void> runChapter(int index, {bool recovery = false}) async {
+      if (onlyChapterIndices != null && !onlyChapterIndices.contains(index)) {
+        return;
+      }
       if (existingDrafts.containsKey(index)) {
         drafts[index] = existingDrafts[index];
         return;
       }
       final chapter = working.plan.chapters[index];
-      final preferred = _preferredFor(keys, index);
+      final previousProvider = chapterStates[index]['provider'] as String? ?? '';
+      final preferred = recovery
+          ? _recoveryProviderFor(keys, index, failedProvider: previousProvider)
+          : _preferredFor(keys, index);
+      final chapterKeys = _chapterKeys(
+        keys,
+        recovery ? index + chapterCount : index,
+      );
       chapterStates[index]['status'] = 'writing';
-      chapterStates[index]['provider'] = preferred?.name ?? '';
+      chapterStates[index]['provider'] = preferred == null
+          ? ''
+          : _providerLabel(preferred);
       emitChapters();
       progress(
         isEnglishReport
@@ -998,7 +1108,7 @@ class ResearchService {
           topic: prompt,
           chapter: chapter,
           cards: working.cardsFor(chapter),
-          keys: _chapterKeys(keys, index),
+          keys: chapterKeys,
           index: index,
           total: chapterCount,
           path: path,
@@ -1012,6 +1122,8 @@ class ResearchService {
           notationContract: notationContract,
           evidenceMatrix: evidenceMatrixBlock,
           structuralEquation: structuralEquation,
+          preferredProviderOverride: recovery ? preferred : null,
+          timeout: recovery ? _recoveryChapterTimeout : null,
           onStage: progress,
           onProviderUsed: (key) {
             chapterStates[index]['provider'] = _providerName(key);
@@ -1034,7 +1146,7 @@ class ResearchService {
               topic: prompt,
               chapter: chapter,
               cards: working.cardsFor(chapter),
-              keys: _chapterKeys(keys, index),
+              keys: chapterKeys,
               index: index,
               total: chapterCount,
               path: path,
@@ -1049,6 +1161,8 @@ class ResearchService {
               evidenceMatrix: evidenceMatrixBlock,
               structuralEquation: structuralEquation,
               revisionFeedback: equationAudit.issues.join('; '),
+              preferredProviderOverride: recovery ? preferred : null,
+              timeout: recovery ? _recoveryChapterTimeout : null,
               onStage: progress,
               onProviderUsed: (key) {
                 chapterStates[index]['provider'] = _providerName(key);
@@ -1078,6 +1192,7 @@ class ResearchService {
         chapterStates[index]['status'] = 'done';
         chapterStates[index]['words'] = words;
         chapterStates[index]['preview'] = _extractChapterPreview(text);
+        chapterStates[index].remove('error');
         emitChapters();
         progress(
           isEnglishReport
@@ -1086,7 +1201,6 @@ class ResearchService {
         );
       } on Object catch (error) {
         lastChapterError = error;
-        failedIndices.add(index);
         chapterStates[index]['status'] = 'failed';
         chapterStates[index]['error'] = sanitizeErrorMessage(error);
         emitChapters();
@@ -1141,6 +1255,43 @@ class ResearchService {
       ]);
     }
 
+    List<int> missingChapterIndexes() => [
+      for (var i = 0; i < chapterCount; i++)
+        if (drafts[i] == null || drafts[i]!.trim().isEmpty) i,
+    ];
+
+    var missing = missingChapterIndexes();
+    if (isAcademicHigh && allowRecoveryPass && missing.isNotEmpty) {
+      progress(
+        isEnglishReport
+            ? 'Auto-recovery pass: retrying ${missing.length} unfinished section(s) on a different provider...'
+            : '🔁 جولة استكمال تلقائية: إعادة محاولة ${missing.length} فصلاً غير مكتمل على مزوّد مختلف...',
+      );
+      // The pass that just timed out should not poison the retry: give every
+      // provider a clean slate, then prefer a provider other than the one that
+      // stalled the chapter.
+      _health.reset();
+      const recoveryBatchSize = 3;
+      for (var start = 0; start < missing.length; start += recoveryBatchSize) {
+        final end = (start + recoveryBatchSize).clamp(0, missing.length);
+        final batchIndices = missing.sublist(start, end);
+        final rangeLabel = batchIndices.length == 1
+            ? '${batchIndices.first + 1}'
+            : '${batchIndices.first + 1}–${batchIndices.last + 1}';
+        progress(
+          isEnglishReport
+              ? 'Recovering Sections $rangeLabel with a '
+                    '${_recoveryChapterTimeout.inSeconds}s per-section cap...'
+              : '♻️ استكمال المحاور $rangeLabel بمهلة '
+                    '${_recoveryChapterTimeout.inSeconds} ثانية لكل فصل...',
+        );
+        await Future.wait([
+          for (final index in batchIndices) runChapter(index, recovery: true),
+        ]);
+      }
+      missing = missingChapterIndexes();
+    }
+
     final completedDrafts = <String>[
       for (var i = 0; i < chapterCount; i++)
         if (drafts[i] != null && drafts[i]!.trim().isNotEmpty) drafts[i]!,
@@ -1182,6 +1333,24 @@ class ResearchService {
     }
     text = _sanitizeReferences(text, resolvedSources);
     text = ResearchEvidenceDrawer(cards).appendReferences(text);
+    final recovery = missing.isEmpty
+        ? null
+        : ResearchRecoveryState(
+            missingChapters: [for (final index in missing) index + 1],
+            completedChapters: {
+              for (var i = 0; i < chapterCount; i++)
+                if (drafts[i] != null && drafts[i]!.trim().isNotEmpty) i + 1: drafts[i]!,
+            },
+            lockedPlan: plan,
+            lockedSources: resolvedSources,
+          );
+    if (recovery != null) {
+      progress(
+        isEnglishReport
+            ? 'Sections ${recovery.missingChapters.join(', ')} are still incomplete — resume them without regenerating the finished sections.'
+            : '⚠️ لم تكتمل الفصول ${recovery.missingChapters.join('، ')} — يمكنك استكمالها دون إعادة توليد الفصول المكتملة.',
+      );
+    }
     return ResearchResult(
       text: text,
       sources: resolvedSources,
@@ -1189,6 +1358,55 @@ class ResearchService {
       provider: 'parallel-writers',
       package: working,
       log: log,
+      recovery: recovery,
+    );
+  }
+
+  /// True resume: regenerates only the missing chapters, keeps every already
+  /// completed chapter verbatim, then re-merges in strict 1..N order so the
+  /// caller can rebuild the integrity report and the PDF/Word export.
+  ///
+  /// [completedChapters] and [missingChapters] use 1-based chapter numbers.
+  Future<ResearchResult> resumeMissingChapters({
+    required String prompt,
+    required String plan,
+    required ResearchPath path,
+    required ResearchDepth depth,
+    required ResearchKeys keys,
+    required List<ResearchSource> lockedSources,
+    required Map<int, String> completedChapters,
+    required List<int> missingChapters,
+    String? evidence,
+    List<ResearchEvidenceCard> evidenceCards = const [],
+    ResearchPackage? package,
+    void Function(String stage)? onProgress,
+    void Function(List<Map<String, dynamic>> chapters)? onChaptersUpdate,
+  }) async {
+    final missing = <int>{
+      for (final chapter in missingChapters)
+        if (chapter > 0) chapter - 1,
+    };
+    if (missing.isEmpty) {
+      throw StateError('لا توجد فصول ناقصة لاستكمالها.');
+    }
+    final existing = <int, String>{
+      for (final entry in completedChapters.entries)
+        if (entry.key > 0 && entry.value.trim().isNotEmpty) entry.key - 1: entry.value,
+    };
+    return executePlan(
+      prompt: prompt,
+      plan: plan,
+      path: path,
+      depth: depth,
+      keys: keys,
+      sources: lockedSources,
+      evidence: evidence,
+      evidenceCards: evidenceCards,
+      package: package,
+      existingDrafts: existing,
+      onlyChapterIndices: missing,
+      onProgress: onProgress,
+      onChaptersUpdate: onChaptersUpdate,
     );
   }
 
@@ -1284,6 +1502,8 @@ class ResearchService {
     String evidenceMatrix = '',
     String structuralEquation = '',
     String? revisionFeedback,
+    ResearchProvider? preferredProviderOverride,
+    Duration? timeout,
     void Function(String stage)? onStage,
     void Function(String key)? onProviderUsed,
   }) async {
@@ -1380,16 +1600,17 @@ class ResearchService {
       user: user,
       onStage: onStage,
       onProviderUsed: onProviderUsed,
-      preferredProvider: _preferredFor(keys, index),
+      preferredProvider: preferredProviderOverride ?? _preferredFor(keys, index),
       preferredOpenRouterModel: depth == ResearchDepth.high
           ? _openRouterModels[index % _openRouterModels.length]
           : null,
     );
     // Academic HIGH sections are long; cap a single attempt so one stalled
     // provider cannot hang the whole run for 30 minutes.
-    return isAcademicHigh
-        ? generation.timeout(const Duration(seconds: 110))
-        : generation;
+    final effectiveTimeout = timeout ?? (isAcademicHigh ? _chapterTimeout : null);
+    return effectiveTimeout == null
+        ? generation
+        : generation.timeout(effectiveTimeout);
   }
 
   Future<String> _generateNotationContract({
@@ -1652,6 +1873,34 @@ class ResearchService {
     if (available.isEmpty) return null;
     return available[index % available.length];
   }
+
+  /// Picks the provider for a recovery attempt: anything except the provider
+  /// that just stalled the chapter, so the retry does not hit the same wall.
+  static ResearchProvider? _recoveryProviderFor(
+    ResearchKeys keys,
+    int index, {
+    String failedProvider = '',
+  }) {
+    final available = keys.availableProviders;
+    if (available.isEmpty) return null;
+    if (available.length == 1) return available.first;
+    final preferred = _preferredFor(keys, index);
+    for (final provider in available) {
+      if (provider != preferred && _providerLabel(provider) != failedProvider) {
+        return provider;
+      }
+    }
+    for (final provider in available) {
+      if (_providerLabel(provider) != failedProvider) return provider;
+    }
+    return preferred;
+  }
+
+  static String _providerLabel(ResearchProvider provider) => switch (provider) {
+    ResearchProvider.google => 'google',
+    ResearchProvider.groq => 'groq',
+    ResearchProvider.openRouter => 'openrouter',
+  };
 
   static String _providerName(String? key) => switch (key == null
       ? null
