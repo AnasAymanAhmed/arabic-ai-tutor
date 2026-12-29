@@ -779,6 +779,15 @@ class ChatController extends ChangeNotifier {
     }
     final rawLog = message['researchLog'];
     final log = rawLog is List ? List<String>.from(rawLog) : <String>[];
+    final isRetryNotice = stage.contains('تذبذب في الشبكة') ||
+        stage.toLowerCase().contains('retrying');
+    if (!isRetryNotice) {
+      log.removeWhere(
+        (entry) =>
+            entry.contains('تذبذب في الشبكة') ||
+            entry.toLowerCase().contains('retrying'),
+      );
+    }
     if (log.isEmpty || log.last != stage) log.add(stage);
     if (log.length > 40) log.removeRange(0, log.length - 40);
     message['researchLog'] = log;
@@ -1237,6 +1246,10 @@ class ChatController extends ChangeNotifier {
         final chat = activeChat;
         if (chat != null) await AppStorage.saveSession(chat);
         if (!_disposed) notifyListeners();
+        await Share.shareXFiles(
+          [XFile(file.path)],
+          subject: exportTitle,
+        );
       } catch (error) {
         showMessage('تعذر إنشاء ملف Word: $error');
       }
@@ -1298,17 +1311,39 @@ class ChatController extends ChangeNotifier {
   }
 
   String _researchTitle(Map<String, dynamic> message, String fallback) {
+    final docTitle = message['researchDocumentTitle'];
+    if (docTitle is String &&
+        docTitle.trim().isNotEmpty &&
+        docTitle.trim().toLowerCase() != 'academic research report') {
+      return docTitle.trim();
+    }
     final rawPackage = message['researchPackage'];
     if (rawPackage is Map && rawPackage['plan'] is Map) {
       final title = (rawPackage['plan'] as Map)['title'];
-      if (title is String && title.trim().isNotEmpty) return title.trim();
+      if (title is String && title.trim().isNotEmpty) {
+        return title
+            .replaceFirst(
+              RegExp(
+                r'^(?:خطة البحث|Research Plan)\s*[:：]\s*',
+                caseSensitive: false,
+              ),
+              '',
+            )
+            .trim();
+      }
     }
     final plan = message['researchPlan'] as String?;
     if (plan != null) {
       for (final line in plan.split('\n')) {
         final clean = line
             .replaceFirst(RegExp(r'^#{1,4}\s*'), '')
-            .replaceFirst(RegExp(r'^خطة البحث\s*[:：]\s*'), '')
+            .replaceFirst(
+              RegExp(
+                r'^(?:خطة البحث|Research Plan)\s*[:：]\s*',
+                caseSensitive: false,
+              ),
+              '',
+            )
             .trim();
         if (clean.isNotEmpty) return clean;
       }

@@ -365,6 +365,149 @@ Identifiability condition requires ∑ γ_j = 0 across period S.
     expect(summary, contains('y_t = θ_t + γ_t + ε_t'));
     expect(summary, contains('Identifiability condition'));
   });
+
+  test('7-section conference plan with RQ1-RQ4 parses to exactly 7 chapters', () {
+    const markdown = '''
+# Research Plan: Bayesian Analysis of Multiple-Seasonal Time Series
+
+## Core Research Questions
+- **RQ1:** How do hierarchical priors stabilize multiple seasonal components?
+- **RQ2:** What is the complexity of HMC vs variational inference?
+- **RQ3:** How does missing data impact out-of-sample CRPS?
+- **RQ4:** Which identifiability constraints prevent confounding?
+
+## Global Notation Contract
+- y_t: observed series at time t
+- θ_t: latent state vector
+
+## Peer-Reviewed Conference Paper Structure (7 Sections)
+1. Problem Formulation — define scope and gap
+2. Hierarchical Model Specification — state equations and priors
+3. Posterior Inference Algorithms — HMC and VI complexity
+4. Comparative Methodological Matrix — baseline trade-offs
+5. Simulation & Empirical Protocol — CRPS, ELPD-LOO, MASE
+6. Reproducible Code Pipeline — Stan and Python code
+7. Critical Limitations & Frontiers — open research directions
+''';
+    final parsed = ResearchPlan.fromMarkdown(
+      markdown,
+      topic: 'Bayesian Analysis of Multiple-Seasonal Time Series',
+      pathName: 'academic',
+      depthName: 'high',
+    );
+    expect(parsed.chapters, hasLength(7));
+    expect(parsed.title, 'Bayesian Analysis of Multiple-Seasonal Time Series');
+    expect(parsed.questions, hasLength(4));
+    expect(parsed.notationContract, contains('θ_t'));
+  });
+
+  test('detectReportLanguage detects English intent keywords and >45% Latin ratio', () {
+    expect(
+      ResearchService.detectReportLanguage(
+        'اعمل بحث أكاديمي عن السلاسل الزمنية بالإنجليزية',
+      ),
+      'en',
+    );
+    expect(
+      ResearchService.detectReportLanguage(
+        'أريد بحث عن time series analysis',
+      ),
+      'en',
+    );
+    expect(
+      ResearchService.detectReportLanguage(
+        'أثر التغير المناخي على الزراعة في مصر',
+      ),
+      'ar',
+    );
+  });
+
+  test(
+    'Academic HIGH runs Sections 1-2 sequentially then batches 3-7 in exact order with shared notation',
+    () async {
+      final requestedPrompts = <String>[];
+      final chapterOrder = <int>[];
+      final client = MockClient((request) async {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        final userContent = (body['messages'] as List)
+            .whereType<Map>()
+            .map((m) => m['content']?.toString() ?? '')
+            .join('\n');
+        requestedPrompts.add(userContent);
+        final match = RegExp(r'الفصل (\d+) من 7').firstMatch(userContent);
+        if (match != null) {
+          final num = int.parse(match.group(1)!);
+          chapterOrder.add(num);
+          return httpResponse({
+            'choices': [
+              {
+                'message': {
+                  'content':
+                      '## Section $num Title\n\nAnalysis for section $num with y_t = θ_t + ε_t [1].',
+                },
+              },
+            ],
+          });
+        }
+        return httpResponse({
+          'choices': [
+            {
+              'message': {'content': '- y_t: observation\n- θ_t: latent state'},
+            },
+          ],
+        });
+      });
+
+      final service = ResearchService(client: client);
+      addTearDown(service.close);
+
+      const plan = '''
+# Research Plan: Bayesian Time Series
+
+## Core Research Questions
+- **RQ1:** How do priors affect seasonal forecasts?
+
+## Notation & Deliverables Contract
+- y_t: observed value
+
+## 7-Section Conference Paper Outline
+1. Problem Formulation
+2. Model Specification
+3. Posterior Inference
+4. Methodological Comparison
+5. Empirical Validation
+6. Reproducible Pipeline
+7. Critical Limitations
+''';
+
+      final result = await service.executePlan(
+        prompt: 'Bayesian Time Series Analysis',
+        plan: plan,
+        path: ResearchPath.academic,
+        depth: ResearchDepth.high,
+        keys: const ResearchKeys(groq: ['gsk-key-1', 'gsk-key-2']),
+        sources: const [],
+      );
+
+      // Sections 1 and 2 must be written sequentially before Sections 3–7.
+      expect(chapterOrder.take(2).toList(), [1, 2]);
+      expect(chapterOrder.toSet(), {1, 2, 3, 4, 5, 6, 7});
+      // Assembled output must preserve exact order 1..7.
+      var lastIndex = -1;
+      for (var i = 1; i <= 7; i++) {
+        final idx = result.text.indexOf('Analysis for section $i');
+        expect(idx, greaterThan(lastIndex), reason: 'Section $i out of order');
+        lastIndex = idx;
+      }
+      // Shared notation context must be injected into later sections.
+      final section3Prompt = requestedPrompts.firstWhere(
+        (p) => p.contains('الفصل 3 من 7'),
+      );
+      expect(section3Prompt, contains('y_t: observed value'));
+      expect(section3Prompt, contains('RQ1'));
+      expect(section3Prompt, contains('LOCKED NOTATION & ASSUMPTIONS'));
+    },
+  );
 }
 
 const normalizerProfile = {

@@ -727,6 +727,7 @@ class ResearchService {
       cards: collection.cards,
       chapterCount: chapterCount,
       topicProfile: profile,
+      isEnglishOverride: detectReportLanguage(prompt) == 'en',
       complete: (system, user, offset) => _completeWithFallback(
         _chapterKeys(keys, offset),
         system: system,
@@ -847,7 +848,14 @@ class ResearchService {
       fallbackChapters: basePackage.plan.chapters,
     );
     final effectivePlan = parsedPlan.chapters.length >= 2
-        ? parsedPlan
+        ? parsedPlan.copyWith(
+            notationContract: parsedPlan.notationContract.trim().isNotEmpty
+                ? parsedPlan.notationContract
+                : basePackage.plan.notationContract,
+            questions: parsedPlan.questions.isNotEmpty
+                ? parsedPlan.questions
+                : basePackage.plan.questions,
+          )
         : basePackage.plan;
     var working = basePackage.copyWith(plan: effectivePlan);
     working = working.copyWith(
@@ -876,6 +884,9 @@ class ResearchService {
                     .length
               : 0,
           'provider': '',
+          'preview': existingDrafts.containsKey(i)
+              ? _extractChapterPreview(existingDrafts[i]!)
+              : '',
         },
     ];
     void emitChapters() {
@@ -888,14 +899,30 @@ class ResearchService {
     final isAcademicHigh =
         path == ResearchPath.academic && depth == ResearchDepth.high;
     final isEnglishReport = detectReportLanguage(prompt) == 'en';
-    var notationContract = working.plan.notationContract;
-    if (isAcademicHigh && notationContract.trim().isEmpty) {
+    final sharedQuestionsBlock = working.plan.questions.isNotEmpty
+        ? [
+            isEnglishReport
+                ? 'CORE RESEARCH QUESTIONS (address across assigned section):'
+                : 'الأسئلة البحثية المحورية (التزم بها في سياق هذا المحور):',
+            for (var i = 0; i < working.plan.questions.length; i++)
+              '- RQ${i + 1}: ${working.plan.questions[i].text}',
+          ].join('\n')
+        : '';
+    var notationContract = working.plan.notationContract.trim();
+    if (sharedQuestionsBlock.isNotEmpty &&
+        !notationContract.contains('RQ1')) {
+      notationContract = [
+        sharedQuestionsBlock,
+        if (notationContract.isNotEmpty) notationContract,
+      ].join('\n\n');
+    }
+    if (isAcademicHigh && working.plan.notationContract.trim().isEmpty) {
       progress(
         isEnglishReport
             ? 'Generating Unified Notation & Terminology Contract...'
             : 'إعداد ميثاق الرموز والمصطلحات الموحّد لضمان اتساق الفصول...',
       );
-      notationContract = await _generateNotationContract(
+      final generatedContract = await _generateNotationContract(
         topic: prompt,
         planTitles: working.plan.chapters
             .map((c) => c.title)
@@ -903,10 +930,18 @@ class ResearchService {
         keys: keys,
         isEnglish: isEnglishReport,
       );
+      if (generatedContract.trim().isNotEmpty) {
+        notationContract = [
+          if (notationContract.isNotEmpty) notationContract,
+          generatedContract.trim(),
+        ].join('\n\n');
+      }
     }
     progress(
       isAcademicHigh
-          ? '✍️ كتابة المحورين 1–2 أولاً لتثبيت الرموز والافتراضات...'
+          ? (isEnglishReport
+                ? 'Drafting Sections 1–2 sequentially to lock notation...'
+                : '✍️ كتابة المحورين 1–2 بالتتابع لتثبيت الرموز والافتراضات...')
           : '✍️ كتابة $chapterCount فصلاً بالتوازي على '
                 '${keys.availableProviders.length} مزوّد...',
     );
@@ -925,7 +960,11 @@ class ResearchService {
       chapterStates[index]['status'] = 'writing';
       chapterStates[index]['provider'] = preferred?.name ?? '';
       emitChapters();
-      progress('صياغة المحور ${index + 1}: ${chapter.title}...');
+      progress(
+        isEnglishReport
+            ? 'Drafting Section ${index + 1}: ${chapter.title}...'
+            : 'صياغة المحور ${index + 1}: ${chapter.title}...',
+      );
       try {
         final text = await _writeChapter(
           topic: prompt,
@@ -957,7 +996,13 @@ class ResearchService {
             .length;
         chapterStates[index]['status'] = 'done';
         chapterStates[index]['words'] = words;
+        chapterStates[index]['preview'] = _extractChapterPreview(text);
         emitChapters();
+        progress(
+          isEnglishReport
+              ? 'Completed Section ${index + 1}: ${chapter.title} ($words words)'
+              : 'اكتمل المحور ${index + 1}: ${chapter.title} ($words كلمة)',
+        );
       } on Object catch (error) {
         lastChapterError = error;
         failedIndices.add(index);
@@ -971,8 +1016,9 @@ class ResearchService {
     }
 
     if (isAcademicHigh && chapterCount > 2) {
-      // Phase 1: write Sections 1 & 2 first to establish notation & assumptions.
-      await Future.wait([runChapter(0), runChapter(1)]);
+      // Phase 1: write Sections 1 & 2 sequentially to establish notation & assumptions.
+      await runChapter(0);
+      await runChapter(1);
       final anchorText = [drafts[0] ?? '', drafts[1] ?? '']
           .where((part) => part.trim().isNotEmpty)
           .join('\n\n');
@@ -993,13 +1039,21 @@ class ResearchService {
           );
         }
       }
-      // Phase 2: write Sections 3–7 in parallel with the locked notation summary.
-      progress(
-        '✍️ كتابة المحاور ${3}–$chapterCount بالتوازي مع الالتزام بميثاق الرموز...',
-      );
-      await Future.wait([
-        for (var index = 2; index < chapterCount; index++) runChapter(index),
-      ]);
+      // Phase 2: write remaining chapters (Sections 3–7) in parallel batches of up to 3.
+      const batchSize = 3;
+      for (var start = 2; start < chapterCount; start += batchSize) {
+        final end = (start + batchSize).clamp(0, chapterCount);
+        final batchIndices = [for (var i = start; i < end; i++) i];
+        final rangeLabel = batchIndices.length == 1
+            ? '${batchIndices.first + 1}'
+            : '${batchIndices.first + 1}–${batchIndices.last + 1}';
+        progress(
+          isEnglishReport
+              ? 'Drafting Sections $rangeLabel in parallel...'
+              : '✍️ صياغة المحاور $rangeLabel بالتوازي مع الالتزام بميثاق الرموز...',
+        );
+        await Future.wait([for (final index in batchIndices) runChapter(index)]);
+      }
     } else {
       await Future.wait([
         for (var index = 0; index < chapterCount; index++) runChapter(index),
@@ -1564,11 +1618,47 @@ class ResearchService {
     }
   }
 
+  /// Extracts a clean 2-line preview snippet from a drafted chapter for the
+  /// live activity box inside the progress tracker.
+  static String _extractChapterPreview(String text) {
+    final cleanedLines = <String>[];
+    var inCodeBlock = false;
+    for (final rawLine in text.replaceAll('\r\n', '\n').split('\n')) {
+      final line = rawLine.trim();
+      if (line.startsWith('```')) {
+        inCodeBlock = !inCodeBlock;
+        continue;
+      }
+      if (inCodeBlock || line.isEmpty || line.startsWith('#') || line.startsWith('|')) {
+        continue;
+      }
+      if (RegExp(r'^[-*_]{3,}$').hasMatch(line)) continue;
+      final plain = line
+          .replaceAll(RegExp(r'\*\*|__|`'), '')
+          .replaceAll(RegExp(r'^[-*•>]\s*'), '')
+          .trim();
+      if (plain.length < 8) continue;
+      cleanedLines.add(plain);
+      if (cleanedLines.length >= 2) break;
+    }
+    final joined = cleanedLines.join(' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (joined.length <= 180) return joined;
+    return '${joined.substring(0, 177).trimRight()}...';
+  }
+
   /// Tries every healthy provider/key/model for one completion. A failing
   /// provider or key is marked temporarily unhealthy for the current run so
   /// parallel chapter writers fail over instead of crashing together.
   static String detectReportLanguage(String prompt) {
     final lower = prompt.toLowerCase();
+    if (lower.contains('بالإنجليزية') ||
+        lower.contains('بالانجليزي') ||
+        lower.contains('انجليزي') ||
+        lower.contains('إنجليزي') ||
+        lower.contains('in english') ||
+        lower.contains('english')) {
+      return 'en';
+    }
     if (lower.contains('بالعربي') ||
         lower.contains('بالعربية') ||
         lower.contains('in arabic')) {
@@ -1578,7 +1668,7 @@ class ResearchService {
     final arabicCount = RegExp(r'[\u0600-\u06FF]').allMatches(prompt).length;
     final total = latinCount + arabicCount;
     if (total == 0) return 'ar';
-    return (latinCount / total) > 0.60 ? 'en' : 'ar';
+    return (latinCount / total) > 0.45 ? 'en' : 'ar';
   }
 
   static String sanitizeErrorMessage(Object error) =>

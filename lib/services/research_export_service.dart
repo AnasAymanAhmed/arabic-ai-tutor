@@ -96,6 +96,15 @@ class ResearchExportService {
   /// stray Arabic characters instead of falling back to an Arabic prompt title.
   static String resolveReportTitle(String fallbackTitle, String markdown) {
     final isEn = isEnglishReport(markdown);
+    final strippedFallback = fallbackTitle
+        .replaceFirst(
+          RegExp(
+            r'^(?:خطة البحث|Research Plan)\s*[:：]\s*',
+            caseSensitive: false,
+          ),
+          '',
+        )
+        .trim();
     if (isEn) {
       final h1 = _firstTopLevelHeading(markdown);
       if (h1 != null) {
@@ -103,9 +112,12 @@ class ResearchExportService {
             .replaceAll(_arabicChars, '')
             .replaceAll(RegExp(r'\s+'), ' ')
             .trim();
-        if (cleaned.length >= 3) return sanitizeTextForPdf(cleaned);
+        if (cleaned.length >= 3 &&
+            cleaned.toLowerCase() != 'academic research report') {
+          return sanitizeTextForPdf(cleaned);
+        }
       }
-      final fallbackClean = fallbackTitle
+      final fallbackClean = strippedFallback
           .replaceAll(_arabicChars, '')
           .replaceAll(RegExp(r'\s+'), ' ')
           .trim();
@@ -113,7 +125,7 @@ class ResearchExportService {
           ? sanitizeTextForPdf(fallbackClean)
           : 'Academic Research Report';
     }
-    return sanitizeTextForPdf(fallbackTitle);
+    return sanitizeTextForPdf(strippedFallback);
   }
 
   static String? _firstTopLevelHeading(String markdown) {
@@ -278,24 +290,68 @@ class ResearchExportService {
     return chapters;
   }
 
-  /// Cleans LaTeX math to readable Unicode outside fenced code blocks,
-  /// processing `\left` / `\right` BEFORE `\le` so `<=ft(` never occurs.
+  static const Set<String> _codeBlockLanguages = {
+    'python',
+    'py',
+    'r',
+    'stan',
+    'sql',
+    'dart',
+    'js',
+    'javascript',
+    'ts',
+    'typescript',
+    'json',
+    'yaml',
+    'yml',
+    'bash',
+    'sh',
+    'shell',
+    'zsh',
+    'c',
+    'cpp',
+    'java',
+    'kotlin',
+    'swift',
+    'go',
+    'rust',
+    'html',
+    'css',
+    'xml',
+    'matlab',
+    'julia',
+    'latex',
+    'tex',
+    'pseudocode',
+    'algo',
+  };
+
+  /// Cleans LaTeX math to readable Unicode outside programming code blocks,
+  /// and also cleans ASCII diagram blocks (fenced blocks without a code
+  /// language tag). Processes `\left` / `\right` BEFORE `\le` and `\top`
+  /// BEFORE `\to`.
   static String sanitizeTextForPdf(String text) {
-    final fencePattern = RegExp(r'```[\s\S]*?```');
+    final fencePattern = RegExp(r'```([^\n`]*)\n([\s\S]*?)```');
     final buffer = StringBuffer();
     var cursor = 0;
     for (final match in fencePattern.allMatches(text)) {
       if (match.start > cursor) {
         buffer.write(_sanitizeProseSegment(text.substring(cursor, match.start)));
       }
-      // Preserve code block content verbatim (except HTML entity decoding)
-      buffer.write(
-        match
-            .group(0)!
-            .replaceAll('&lt;', '<')
-            .replaceAll('&gt;', '>')
-            .replaceAll('&amp;', '&'),
-      );
+      final rawLang = (match.group(1) ?? '').trim().toLowerCase();
+      final body = (match.group(2) ?? '')
+          .replaceAll('&lt;', '<')
+          .replaceAll('&gt;', '>')
+          .replaceAll('&amp;', '&');
+      if (rawLang.isNotEmpty && _codeBlockLanguages.contains(rawLang)) {
+        // Preserve programming code block content verbatim.
+        buffer.write('```$rawLang\n$body```');
+      } else {
+        // Clean Unicode math symbols inside ASCII diagram blocks while
+        // preserving line breaks and alignment spacing.
+        final cleanedBody = _sanitizeMathSymbols(body);
+        buffer.write('```$rawLang\n$cleanedBody```');
+      }
       cursor = match.end;
     }
     if (cursor < text.length) {
@@ -323,9 +379,6 @@ class ResearchExportService {
         .replaceAll(RegExp(r'\\end\{cases\}'), '}')
         .replaceAll(RegExp(r'\\begin\{(?:align|equation|gather)\*?\}'), '')
         .replaceAll(RegExp(r'\\end\{(?:align|equation|gather)\*?\}'), '')
-        // Process \left and \right BEFORE \le / \ge so `<=ft(` never occurs!
-        .replaceAll(r'\left', '')
-        .replaceAll(r'\right', '')
         // Strip raw LaTeX delimiters
         .replaceAll(r'$$', '')
         .replaceAll(r'\[', '')
@@ -333,20 +386,59 @@ class ResearchExportService {
         .replaceAll(r'\(', '')
         .replaceAll(r'\)', '')
         .replaceAll(r'$', '');
+    return _sanitizeMathSymbols(out);
+  }
+
+  static String _sanitizeMathSymbols(String text) {
+    var out = text
+        // Process \left and \right BEFORE \le / \ge so `<=ft(` never occurs!
+        .replaceAll(r'\left', '')
+        .replaceAll(r'\right', '')
+        // Sizing delimiters \bigl(, \bigr), \Bigl(, \Bigr), \big(, \big), etc.
+        .replaceAll(r'\Biggl', '')
+        .replaceAll(r'\Biggr', '')
+        .replaceAll(r'\biggl', '')
+        .replaceAll(r'\biggr', '')
+        .replaceAll(r'\Bigl', '')
+        .replaceAll(r'\Bigr', '')
+        .replaceAll(r'\bigl', '')
+        .replaceAll(r'\bigr', '')
+        .replaceAll(r'\Bigg', '')
+        .replaceAll(r'\bigg', '')
+        .replaceAll(r'\Big', '')
+        .replaceAll(r'\big', '');
+
+    // Convert \underbrace{A}_{B} or \underbrace{A}{B} -> A [B]
+    out = out.replaceAllMapped(
+      RegExp(r'\\underbrace\{([^{}]+)\}_?\{([^{}]+)\}'),
+      (m) => '${m.group(1)} [${m.group(2)}]',
+    );
+
+    // Explicit operator macros
+    out = out
+        .replaceAll(r'\operatorname{diag}', 'diag')
+        .replaceAll(r'\operatorname{Var}', 'Var')
+        .replaceAll(r'\operatorname{Cov}', 'Cov');
 
     // Unwrap common LaTeX formatting macros to their inner text
-    out = out.replaceAllMapped(
-      RegExp(
-        r'\\(?:mathbf|boldsymbol|mathrm|text|mathcal|mathbb|operatorname|hat|tilde|bar|vec|overline|underline)\{([^{}]+)\}',
-      ),
-      (m) {
-        final full = m.group(0) ?? '';
-        final inner = m.group(1) ?? '';
-        if (full.startsWith(r'\hat{R}')) return 'R̂';
-        if (full.startsWith(r'\hat{')) return '$inner̂';
-        return inner;
-      },
-    );
+    for (var pass = 0; pass < 2; pass++) {
+      out = out.replaceAllMapped(
+        RegExp(
+          r'\\(?:mathbf|boldsymbol|mathrm|text|mathcal|mathbb|operatorname|hat|tilde|bar|vec|overline|underline)\{([^{}]+)\}',
+        ),
+        (m) {
+          final full = m.group(0) ?? '';
+          final inner = m.group(1) ?? '';
+          if (full.startsWith(r'\hat{R}')) return 'R̂';
+          if (full.startsWith(r'\hat{')) return '$inner\u0302';
+          if (full.startsWith(r'\tilde{')) return '$inner\u0303';
+          if (full.startsWith(r'\bar{')) return '$inner\u0304';
+          if (full.startsWith(r'\overline{')) return '$inner\u0304';
+          return inner;
+        },
+      );
+    }
+
     // Convert \frac{a}{b} -> (a)/(b)
     out = out.replaceAllMapped(
       RegExp(r'\\frac\{([^{}]+)\}\{([^{}]+)\}'),
@@ -394,6 +486,10 @@ class ResearchExportService {
       (r'\pi', 'π'),
       (r'\Pi', 'Π'),
       (r'\chi', 'χ'),
+      // Transpose MUST precede \to so \top never turns into →p!
+      (r'^\top', 'ᵀ'),
+      (r'\top', 'ᵀ'),
+      (r'^T', 'ᵀ'),
       // Relations & operators (longer commands first)
       (r'\notin', '∉'),
       (r'\subseteq', '⊆'),
@@ -432,16 +528,13 @@ class ResearchExportService {
       (r'\pm', '±'),
       (r'\mp', '∓'),
       (r'\in', '∈'),
-      (r'\to', '→'),
       (r'\rightarrow', '→'),
       (r'\leftarrow', '←'),
       (r'\Rightarrow', '⇒'),
       (r'\Leftrightarrow', '⇔'),
+      (r'\to', '→'),
       (r'\sim', '∼'),
       (r'\mid', '|'),
-      (r'^\top', 'ᵀ'),
-      (r'^T', 'ᵀ'),
-      (r'\top', 'ᵀ'),
       (r'\mathcal{O}', 'O'),
       (r'\hat{R}', 'R̂'),
     ];

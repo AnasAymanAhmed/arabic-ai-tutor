@@ -332,6 +332,11 @@ class MessageBubble extends StatelessWidget {
                 ),
               )
             else if (isResearchResponse &&
+                msg['researchStatus'] is String &&
+                msg['researchPlanPending'] != true &&
+                msg['researchPhase'] == 'writing')
+              const SizedBox.shrink()
+            else if (isResearchResponse &&
                 msg['researchDirectPdf'] == true &&
                 msg['researchStatus'] == null &&
                 msg['researchPlanPending'] != true)
@@ -387,7 +392,11 @@ class MessageBubble extends StatelessWidget {
                 msg['researchPlanPending'] == true &&
                 msg['researchStatus'] == null)
               _buildResearchApprovalGate(context, msg, colorScheme),
-            if (isResearchResponse && msg['researchPackage'] is Map)
+            if (isResearchResponse &&
+                msg['researchPackage'] is Map &&
+                !(msg['researchStatus'] is String &&
+                    msg['researchPlanPending'] != true &&
+                    msg['researchPhase'] == 'writing'))
               _buildResearchPackage(context, msg, colorScheme),
             if (isResearchResponse &&
                 msg['researchDirectPdf'] != true &&

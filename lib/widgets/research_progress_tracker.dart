@@ -279,9 +279,6 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
           ? 'توليد وتنسيق وثيقة الـ PDF الأكاديمية'
           : 'تنسيق المراجع والـ PDF',
     ];
-    final recent = widget.log.length <= 3
-        ? widget.log
-        : widget.log.sublist(widget.log.length - 3);
     final elapsedText = widget.isRunning ? _formatElapsed() : '';
 
     return AnimatedContainer(
@@ -428,37 +425,161 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
             for (final chapter in widget.chapters)
               _buildChapterRow(chapter, cs),
           ],
-          // Compact active log snippet
-          if (widget.isRunning && recent.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: cs.primary.withValues(alpha: 0.06),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  for (final entry in recent)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 1.5),
-                      child: Text(
-                        '• $entry',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontFamily: 'Cairo',
-                          fontSize: 10.5,
-                          color: cs.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
+          // Animated Real-Time Live Activity Box (replaces duplicate bottom lines)
+          if (widget.isRunning) ...[
+            const SizedBox(height: 10),
+            _buildLiveActivityBox(cs),
           ],
         ],
+      ),
+    );
+  }
+
+  static bool _isEnglishText(String text) {
+    final latin = RegExp(r'[A-Za-z]').allMatches(text).length;
+    final arabic = RegExp(r'[\u0600-\u06FF]').allMatches(text).length;
+    if (latin == 0 && arabic == 0) return false;
+    return latin > arabic;
+  }
+
+  static bool _isRetryNotice(String text) {
+    final lower = text.toLowerCase();
+    return text.contains('تذبذب في الشبكة') ||
+        lower.contains('retrying') ||
+        lower.contains('network');
+  }
+
+  String _liveHeadline() {
+    final activeIndices = <int>[];
+    for (var i = 0; i < widget.chapters.length; i++) {
+      if (widget.chapters[i]['status'] == 'writing') {
+        activeIndices.add(i + 1);
+      }
+    }
+    final chaptersAreEnglish = widget.chapters.any(
+      (c) => _isEnglishText(c['title'] as String? ?? ''),
+    );
+    if (activeIndices.length > 1) {
+      final first = activeIndices.first;
+      final last = activeIndices.last;
+      final label = last - first == activeIndices.length - 1
+          ? '$first–$last'
+          : activeIndices.join(', ');
+      return chaptersAreEnglish
+          ? 'Drafting Sections $label in parallel...'
+          : 'صياغة المحاور $label بالتوازي...';
+    }
+    if (activeIndices.length == 1) {
+      final idx = activeIndices.first;
+      return chaptersAreEnglish
+          ? 'Drafting Section $idx...'
+          : 'جاري صياغة المحور $idx...';
+    }
+    if (widget.status.isNotEmpty && !_isRetryNotice(widget.status)) {
+      return widget.status;
+    }
+    return chaptersAreEnglish
+        ? 'Preparing next step...'
+        : 'جاري تجهيز الخطوة التالية...';
+  }
+
+  String _livePreviewSnippet() {
+    // Prefer the latest non-empty preview from completed/active chapters.
+    for (var i = widget.chapters.length - 1; i >= 0; i--) {
+      final preview = (widget.chapters[i]['preview'] as String? ?? '').trim();
+      if (preview.isNotEmpty) return preview;
+    }
+    // Otherwise show the latest non-retry, non-chapter-duplicating log entry.
+    for (var i = widget.log.length - 1; i >= 0; i--) {
+      final entry = widget.log[i].trim();
+      if (entry.isEmpty) continue;
+      if (_isRetryNotice(entry) && !_isRetryNotice(widget.status)) continue;
+      if (RegExp(r'^صياغة المحور\s+\d+').hasMatch(entry)) continue;
+      if (RegExp(r'^Drafting Section\s+\d+:').hasMatch(entry)) continue;
+      return entry;
+    }
+    return '';
+  }
+
+  Widget _buildLiveActivityBox(ColorScheme cs) {
+    final headline = _liveHeadline();
+    final preview = _livePreviewSnippet();
+    final isEnHeadline = _isEnglishText(headline);
+    final isEnPreview = _isEnglishText(preview);
+    final showRetryBanner = _isRetryNotice(widget.status);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+      decoration: BoxDecoration(
+        color: showRetryBanner
+            ? Colors.amber.withValues(alpha: 0.12)
+            : cs.primary.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: showRetryBanner
+              ? Colors.amber.withValues(alpha: 0.35)
+              : cs.primary.withValues(alpha: 0.18),
+        ),
+      ),
+      child: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 260),
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeInCubic,
+        child: Column(
+          key: ValueKey('$headline|$preview|$showRetryBanner'),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  showRetryBanner
+                      ? Icons.wifi_tethering_error_rounded
+                      : Icons.auto_awesome_motion_rounded,
+                  size: 14,
+                  color: showRetryBanner ? Colors.amber.shade800 : cs.primary,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Directionality(
+                    textDirection:
+                        isEnHeadline ? TextDirection.ltr : TextDirection.rtl,
+                    child: Text(
+                      showRetryBanner ? widget.status : headline,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: 'Cairo',
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: showRetryBanner
+                            ? Colors.amber.shade900
+                            : cs.primary,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (preview.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Directionality(
+                textDirection:
+                    isEnPreview ? TextDirection.ltr : TextDirection.rtl,
+                child: Text(
+                  preview,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: 'Cairo',
+                    fontSize: 10.5,
+                    height: 1.4,
+                    color: cs.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }
@@ -624,18 +745,30 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
           SizedBox(width: 18, child: Center(child: icon)),
           const SizedBox(width: 8),
           Expanded(
-            child: Text(
-              title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontFamily: 'Cairo',
-                fontSize: 11.5,
-                fontWeight: status == 'writing'
-                    ? FontWeight.w700
-                    : FontWeight.w400,
-                color: status == 'queued' ? cs.onSurfaceVariant : cs.onSurface,
-              ),
+            child: Builder(
+              builder: (_) {
+                final isEnTitle = _isEnglishText(title);
+                return Directionality(
+                  textDirection:
+                      isEnTitle ? TextDirection.ltr : TextDirection.rtl,
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: isEnTitle ? TextAlign.left : TextAlign.right,
+                    style: TextStyle(
+                      fontFamily: 'Cairo',
+                      fontSize: 11.5,
+                      fontWeight: status == 'writing'
+                          ? FontWeight.w700
+                          : FontWeight.w400,
+                      color: status == 'queued'
+                          ? cs.onSurfaceVariant
+                          : cs.onSurface,
+                    ),
+                  ),
+                );
+              },
             ),
           ),
           if (status == 'done' && words > 0)

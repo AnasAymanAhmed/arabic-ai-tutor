@@ -147,4 +147,55 @@ More text.
     expect(capturedHtml, contains('θ ≈ μ'));
     expect(capturedFormat, PdfPageFormat.a4);
   });
+
+  test('uses real plan.title on cover instead of generic Academic Research Report', () {
+    const markdown = '''
+## 1. Formulation
+Let y_t = F^\\top \\theta_t + \\varepsilon_t.
+''';
+    final html = ResearchExportService.buildDocumentHtml(
+      'Research Plan: Bayesian Analysis of Multiple-Seasonal Time Series',
+      markdown,
+    );
+
+    expect(html, contains('Bayesian Analysis of Multiple-Seasonal Time Series'));
+    expect(html, isNot(contains('Academic Research Report')));
+    expect(html, isNot(contains('Research Plan:')));
+  });
+
+  test(
+    'converts \\top before \\to and cleans \\tilde, \\hat, \\bar, \\bigl, \\underbrace, \\operatorname and ASCII diagrams',
+    () {
+      const text = r'''
+Model: $y_t = F^\top \theta_t + \varepsilon_t$, $\tilde{x}$, $\hat{x}$, $\bar{x}$, $\overline{y}$.
+Bracing: $\underbrace{A + B}_{trend}$ and $\underbrace{C}{seasonal}$.
+Sizing: $\bigl(\Bigl(\big(x\big)\Bigr)\bigr)$ with $\operatorname{diag}(W)$, $\operatorname{Var}(y_t)$, $\operatorname{Cov}(a,b)$.
+Transition: $\theta_t \to \theta_{t+1}$.
+
+```
+[ \theta_t ] ---> [ W = \operatorname{diag}(\sigma_1^2) ] ---> [ \varepsilon_t ]
+```
+''';
+
+      final cleaned = ResearchExportService.sanitizeTextForPdf(text);
+      expect(cleaned, contains('Fᵀ'));
+      expect(cleaned, isNot(contains(r'^\rightarrow p')));
+      expect(cleaned, isNot(contains('^→p')));
+      expect(cleaned, contains('x\u0303'));
+      expect(cleaned, contains('x\u0302'));
+      expect(cleaned, contains('x\u0304'));
+      expect(cleaned, contains('y\u0304'));
+      expect(cleaned, contains('A + B [trend]'));
+      expect(cleaned, contains('C [seasonal]'));
+      expect(cleaned, contains('(((x)))'));
+      expect(cleaned, contains('diag(W)'));
+      expect(cleaned, contains('Var(y_t)'));
+      expect(cleaned, contains('Cov(a,b)'));
+      expect(cleaned, contains('θ_t → θ_{t+1}'));
+      // ASCII diagram block without language tag should also be cleaned
+      expect(cleaned, contains('[ θ_t ]'));
+      expect(cleaned, contains('[ W = diag(σ_1^2) ]'));
+      expect(cleaned, contains('[ ε_t ]'));
+    },
+  );
 }
