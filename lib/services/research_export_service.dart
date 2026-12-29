@@ -611,10 +611,41 @@ class ResearchExportService {
       (r'\mid', '|'),
       (r'\mathcal{O}', 'O'),
       (r'\hat{R}', 'R̂'),
+      // Proof / math operators
+      (r'\blacksquare', '■'),
+      (r'\square', '□'),
+      (r'\log', 'log'),
+      (r'\ln', 'ln'),
+      (r'\exp', 'exp'),
+      (r'\argmax', 'argmax'),
+      (r'\argmin', 'argmin'),
+      (r'\det', 'det'),
+      (r'\max', 'max'),
+      (r'\min', 'min'),
+      (r'\lim', 'lim'),
+      (r'\ell', 'ℓ'),
+      (r'\hbar', 'ℏ'),
     ];
     for (final (latex, unicode) in latexReplacements) {
       out = out.replaceAll(latex, unicode);
     }
+    // Final safety net: any remaining raw LaTeX command outside code blocks is
+    // stripped so exported PDF/Word never shows `\foo` tokens.
+    out = out.replaceAllMapped(
+      RegExp(r'\\([A-Za-z]+)\s*'),
+      (m) => const {
+        'blacksquare': '■',
+        'square': '□',
+        'log': 'log',
+        'ln': 'ln',
+        'exp': 'exp',
+        'sum': '∑',
+        'gamma': 'γ',
+        'epsilon': 'ε',
+        'times': '×',
+      }[m.group(1)!] ??
+          '',
+    );
     // Alignment markers and explicit LaTeX line breaks inside aligned/align
     // environments become clean visual line breaks after the delimiters are
     // stripped.

@@ -11,6 +11,7 @@ import '../storage/app_storage.dart';
 import 'curriculum_context_service.dart';
 import 'research_audit.dart';
 import 'research_evidence_engine.dart';
+import 'research_integrity_validator.dart';
 import 'research_search_providers.dart';
 
 enum ResearchProvider { google, groq, openRouter }
@@ -987,7 +988,13 @@ class ResearchService {
             : 'صياغة المحور ${index + 1}: ${chapter.title}...',
       );
       try {
-        final text = await _writeChapter(
+        final structuralEquation = isAcademicHigh && index == 5
+            ? extractStructuralEquation(
+                drafts[1] ?? '',
+                isEnglish: isEnglishReport,
+              )
+            : '';
+        var text = await _writeChapter(
           topic: prompt,
           chapter: chapter,
           cards: working.cardsFor(chapter),
@@ -1004,12 +1011,64 @@ class ResearchService {
               .toList(growable: false),
           notationContract: notationContract,
           evidenceMatrix: evidenceMatrixBlock,
+          structuralEquation: structuralEquation,
           onStage: progress,
           onProviderUsed: (key) {
             chapterStates[index]['provider'] = _providerName(key);
             emitChapters();
           },
         );
+        if (isAcademicHigh && index == 5) {
+          final equationAudit = const AcademicIntegrityValidator()
+              .auditEquationCode(
+                sectionTwo: drafts[1] ?? '',
+                sectionSix: text,
+              );
+          if (!equationAudit.passed) {
+            progress(
+              isEnglishReport
+                  ? 'Section 6 failed the deterministic equation↔code audit — regenerating once with the error feedback...'
+                  : 'فشل القسم السادس في تدقيق المعادلات↔الشفرة — إعادة التوليد مرة واحدة مع تمرير الخطأ...',
+            );
+            text = await _writeChapter(
+              topic: prompt,
+              chapter: chapter,
+              cards: working.cardsFor(chapter),
+              keys: _chapterKeys(keys, index),
+              index: index,
+              total: chapterCount,
+              path: path,
+              depth: depth,
+              match: working.curriculum,
+              minWords: perChapterMin,
+              maxWords: perChapterMax,
+              planTitles: working.plan.chapters
+                  .map((c) => c.title)
+                  .toList(growable: false),
+              notationContract: notationContract,
+              evidenceMatrix: evidenceMatrixBlock,
+              structuralEquation: structuralEquation,
+              revisionFeedback: equationAudit.issues.join('; '),
+              onStage: progress,
+              onProviderUsed: (key) {
+                chapterStates[index]['provider'] = _providerName(key);
+                emitChapters();
+              },
+            );
+            final recheck = const AcademicIntegrityValidator()
+                .auditEquationCode(
+                  sectionTwo: drafts[1] ?? '',
+                  sectionSix: text,
+                );
+            if (!recheck.passed) {
+              progress(
+                isEnglishReport
+                    ? 'Equation↔code audit still failing: ${recheck.issues.join('; ')}'
+                    : 'لا يزال تدقيق المعادلات↔الشفرة فاشلًا: ${recheck.issues.join('؛ ')}',
+              );
+            }
+          }
+        }
         drafts[index] = text;
         final words = text
             .trim()
@@ -1223,6 +1282,8 @@ class ResearchService {
     required List<String> planTitles,
     String notationContract = '',
     String evidenceMatrix = '',
+    String structuralEquation = '',
+    String? revisionFeedback,
     void Function(String stage)? onStage,
     void Function(String key)? onProviderUsed,
   }) async {
@@ -1283,6 +1344,15 @@ class ResearchService {
                   '- أي تجربة جديدة تُصاغ صراحة كبروتوكول رسمي (بيانات، توزيعات قبلية، بذرة عشوائية، مقاييس) لا كنتيجة تجريبية منتهية.\n'
                   '- استخدم عبارات رياضية مرقّمة (Proposition 1، Lemma 1، Theorem 1) مع افتراضات صريحة وفحوص أبعاد ومسودات برهان خطوة بخطوة، ولا تدّعِ مبرهنة غير مثبتة دون ذكر شروط الانتظام.\n'
                   '- فرض التحقق الإحصائي: برّر افتراضات النموذج وقابلية التحديد والتوزيعات القبلية ومعايرة الفترات وقواعد التسجيل السليمة (CRPS، ELPD-LOO، MASE، R̂، ESS) حيث يلزم.',
+      if (isAcademicHigh && index >= 3 && index <= 5)
+        _antiFabricationProtocol(isEnglish),
+      if (isAcademicHigh && index == 5)
+        _equationCodeLock(structuralEquation, isEnglish),
+      if (isAcademicHigh && revisionFeedback != null &&
+          revisionFeedback.trim().isNotEmpty)
+        isEnglish
+            ? 'DETERMINISTIC INTEGRITY FAILURE FROM THE PREVIOUS ATTEMPT — FIX IT:\n$revisionFeedback\nRegenerate the section and correct every listed violation.'
+            : 'فشل تدقيق النزاهة الحتمي في المحاولة السابقة — أصلحه:\n$revisionFeedback\nأعد توليد الفصل وصحّح كل مخالفة مذكورة.',
       if (roleMandate.isNotEmpty) roleMandate,
       'الموضوع العام للبحث: $topic',
       'هذا هو الفصل ${index + 1} من $total.',
@@ -1304,7 +1374,7 @@ class ResearchService {
         'لا تكتب قائمة مصادر أو مراجع في نهاية الفصل؛ ستُضاف تلقائيًا من درج الأدلة.',
       'لا تكتب أسئلة مناقشة ولا تحذيرات وهمية ولا عبارات مثل [بدون مؤلف].',
     ].join('\n\n');
-    return _completeWithFallback(
+    final generation = _completeWithFallback(
       keys,
       system: _writerSystem(path, depth),
       user: user,
@@ -1315,6 +1385,11 @@ class ResearchService {
           ? _openRouterModels[index % _openRouterModels.length]
           : null,
     );
+    // Academic HIGH sections are long; cap a single attempt so one stalled
+    // provider cannot hang the whole run for 30 minutes.
+    return isAcademicHigh
+        ? generation.timeout(const Duration(seconds: 110))
+        : generation;
   }
 
   Future<String> _generateNotationContract({
@@ -1416,6 +1491,79 @@ class ResearchService {
     return '$header\n${keyLines.map((l) => '- $l').join('\n')}';
   }
 
+  static String _antiFabricationProtocol(bool isEnglish) {
+    if (isEnglish) {
+      return 'STRICT ANTI-FABRICATION PROTOCOL (Sections 4–6):\n'
+          '- Any table that shows numeric performance values (e.g. ESS = 5000, ESS = 63, runtimes in hours, numeric CRPS/MASE/ELPD) is FORBIDDEN unless every value is quoted verbatim with its source marker [N] from the verified bibliography, including the dataset attribution.\n'
+          '- When no matching published experiment exists, the table MUST contain only theoretical computational complexity O(·) and target diagnostic thresholds (R̂ < 1.01, ESS_bulk > 400, interval coverage ≈ 0.90), and the table caption MUST state "(Theoretical Protocol — Not Executed)".\n'
+          '- Never turn a protocol into an executed-result narrative, and never fabricate convergence numbers.';
+    }
+    return 'بروتوكول صارم لمنع التلفيق (الأقسام 4–6):\n'
+        '- يُمنع منعًا باتًا أي جدول يعرض أرقام أداء تجريبية محددة (مثل ESS = 5000 أو ESS = 63 أو أزمنة تشغيل بالساعات أو قيم CRPS/MASE/ELPD رقمية) ما لم تكن منقولة حرفيًا برقم مرجع [N] من القائمة المعتمدة مع نسبة البيانات.\n'
+        '- في غياب تجارب منشورة مطابقة، يجب أن يعرض الجدول التعقيد الحسابي النظري O(·) وعتبات التشخيص المستهدفة فقط (R̂ < 1.01، ESS_bulk > 400، تغطية الفترة ≈ 0.90)، ويجب أن ينص عنوان الجدول صراحة على «(Theoretical Protocol — Not Executed)».\n'
+        '- لا تحوّل أي بروتوكول إلى سرد نتيجة منفذة، ولا تختلق أرقام تقارب.';
+  }
+
+  static String _equationCodeLock(String equation, bool isEnglish) {
+    final locked = equation.trim().isEmpty
+        ? (isEnglish
+              ? 'y_t = (structural equation from Section 2)'
+              : 'y_t = (المعادلة الهيكلية من القسم الثاني)')
+        : equation.trim();
+    if (isEnglish) {
+      return 'STRUCTURAL EQUATION ↔ CODE LOCK (NON-NEGOTIABLE):\n'
+          'The main structural equation extracted from Section 2 is:\n$locked\n'
+          '- Copy this equation VERBATIM as a comment at the very top of the Stan/PyMC code block.\n'
+          '- Do NOT change the mathematical structure (e.g. converting the additive model + into a multiplicative model *) unless Section 2 explicitly states and proves the corresponding log/link transform.\n'
+          '- Use ONLY standard built-in functions (normal, student_t, log_mix, cauchy, gamma, normal_lpdf). Any undefined helper (e.g. smn_normal) is a hard failure.\n'
+          '- Every seasonal/trend variable declared in parameters or transformed parameters (e.g. season1, season2, gamma) MUST enter a likelihood statement (~ or target +=) with dimensions matching y.';
+    }
+    return 'قفل المعادلة الهيكلية مع الشفرة (إجباري):\n'
+        'المعادلة الهيكلية الرئيسية المستخرجة من القسم الثاني هي:\n$locked\n'
+        '- انسخ هذه المعادلة حرفيًا كتعليق في أعلى كود Stan / PyMC مباشرة.\n'
+        '- يُمنع منعًا باتًا تغيير البنية الرياضية (مثل تحويل النموذج الجمعي + إلى ضربي *) دون تحويل لوغاريتمي صريح ومُثبت في القسم الثاني.\n'
+        '- استخدم فقط الدوال القياسية المدمجة (normal, student_t, log_mix, cauchy, gamma, normal_lpdf)، وأي دالة غير معرّفة (مثل smn_normal) تُعدّ فشلًا قاطعًا.\n'
+        '- كل متغير موسمي أو اتجاهي يُعرّف في parameters أو transformed parameters (مثل season1, season2, gamma) يجب أن يدخل فعليًا في معادلة الاحتمالية (~ أو target +=) بأبعاد متطابقة مع y.';
+  }
+
+  /// Pulls the main structural equation (observation/state equation) out of
+  /// Section 2 so Section 6 can be forced to copy it verbatim.
+  static String extractStructuralEquation(
+    String sectionTwo, {
+    bool isEnglish = false,
+  }) {
+    final lines = sectionTwo
+        .replaceAll('\r\n', '\n')
+        .split('\n')
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty && !line.startsWith('#'))
+        .toList(growable: false);
+    final equationPattern = RegExp(
+      r'^(?:\\\[|\$\$)?\s*[A-Za-z\\][^=\n]{0,40}=[^=\n]*'
+      r'(?:\+|\-|\\gamma|\\mu|season|trend|ε|epsilon|sigma|\\sigma)',
+      caseSensitive: false,
+    );
+    final candidates = <String>[];
+    for (final line in lines) {
+      final cleaned = line
+          .replaceAll(RegExp(r'^[-*•>]\s*'), '')
+          .replaceAll(RegExp(r'^\\\[|\$\$|\\\]|\$$'), '')
+          .trim();
+      if (cleaned.length < 8) continue;
+      if (equationPattern.hasMatch(cleaned) ||
+          (cleaned.contains('=') && cleaned.contains('+') && cleaned.length < 220)) {
+        candidates.add(cleaned);
+      }
+      if (candidates.length >= 3) break;
+    }
+    if (candidates.isEmpty) {
+      return isEnglish
+          ? 'See the observation/state equation stated in Section 2.'
+          : 'راجع معادلة المشاهدة/الحالة المذكورة في القسم الثاني.';
+    }
+    return candidates.join('\n');
+  }
+
   static String _academicHighChapterMandate(
     int index,
     int total,
@@ -1424,7 +1572,7 @@ class ResearchService {
     if (isEnglish) {
       final roles = <String>[
         'EXCLUSIVE ROLE (Section 1 — Problem Formulation, Literature Gap & Unified Notation): Open with a concise 150-220 word Structured Academic Abstract, formalize core research questions, identify unresolved methodological/empirical gaps, and define the canonical mathematical notation. End with a compact dimensionality-contract table (Symbol | Dimension/Type | Meaning) that locks notation for all 7 sections.',
-        'EXCLUSIVE ROLE (Section 2 — Mathematical & Hierarchical Model Specification): Specify exact observation and state equations, parameter spaces, prior specifications, structural assumptions, and formal identifiability conditions using clean Unicode math. State at least one numbered Proposition/Lemma with explicit assumptions, a dimensional check, and a step-by-step proof sketch. Lock the global notation and dimensionality contract that Sections 3–7 must reuse verbatim.',
+        'EXCLUSIVE ROLE (Section 2 — Mathematical & Hierarchical Model Specification): Specify exact observation and state equations, parameter spaces, prior specifications, and structural assumptions using clean Unicode math. State the NECESSARY AND SUFFICIENT IDENTIFIABILITY CONDITIONS explicitly for every model component — e.g. zero-sum constraints (∑ γ_{j,s} = 0), harmonic frequency separation that prevents linear aliasing among seasonal terms, and hierarchical variance constraints that pin the prior scale — then prove identifiability with a FULL PROOF (not a proof sketch): link the rank of the design/information matrix to each constraint, show the constrained parameter space is non-singular, and verify the resulting posterior is proper. Include at least one numbered Proposition/Lemma with explicit assumptions and a dimensional check, then lock the global notation and dimensionality contract that Sections 3–7 must reuse verbatim.',
         'EXCLUSIVE ROLE (Section 3 — Posterior Inference & Computational Algorithms): Derive conditional distributions and MCMC/HMC or variational inference algorithms (with step-by-step pseudocode), convergence properties, and exact computational complexity O(·). Present derivations as numbered Propositions/Lemmas with proof sketches and dimensional checks. Do not repeat Section 1–2 definitions.',
         'EXCLUSIVE ROLE (Section 4 — Methodological Comparison & Trade-Off Matrix): Build a rigorous comparison matrix against competing baseline models across uncertainty quantification, missing data handling, scalability, robustness, and interpretability. Explicitly address contradictory evidence and trade-offs from the Evidence Matrix rather than only confirming evidence.',
         'EXCLUSIVE ROLE (Section 5 — Simulation Design & Empirical Validation Protocol): Present synthetic data stress-test scenarios as a formal protocol (data-generating process, priors, fixed seeds, evaluation metrics CRPS, ELPD-LOO, MASE, interval coverage, R̂, ESS). Never report invented numbers as executed results; any cited empirical figure must come verbatim from a verified [k] with dataset attribution.',
@@ -1435,7 +1583,7 @@ class ResearchService {
     }
     final rolesAr = <String>[
       'الدور الحصري (القسم 1 — صياغة الإشكالية والفجوة البحثية وميثاق الرموز الموحّد): ابدأ بملخص أكاديمي مهيكل (150-220 كلمة)، ثم حدّد الأسئلة البحثية والفجوات المنهجية والتجريبية غير المحلولة، وثبّت الرموز الموحّدة. اختم بجدول عقد الأبعاد (الرمز | البعد/النوع | المعنى) الذي يقفل الرموز لجميع الأقسام السبعة.',
-      'الدور الحصري (القسم 2 — التوصيف الرياضي والهرمي للنموذج): اعرض معادلات المشاهدة والحالة وفضاءات المعلمات والتوزيعات القبلية والافتراضات وشروط التحديد الرياضي برموز واضحة. أدرج عبارة مرقّمة واحدة على الأقل (Proposition/Lemma) بافتراضات صريحة وفحص أبعاد ومسودة برهان خطوة بخطوة، وثبّت عقد الرموز والأبعاد الذي تلتزم به الأقسام 3–7 حرفيًا.',
+      'الدور الحصري (القسم 2 — التوصيف الرياضي والهرمي للنموذج): اعرض معادلات المشاهدة والحالة وفضاءات المعلمات والتوزيعات القبلية والافتراضات برموز واضحة. اذكر صراحةً شروط التحديد الضرورية والكافية (Necessary & Sufficient Identifiability Conditions) لكل مكوّن — ومنها قيد المجموع الصفري (∑ γ_{j,s} = 0)، وفصل الترددات التوافقية لمنع التداخل الخطي بين الحدود الموسمية، وقيود التباين الهرمي التي تثبّت مقياس التوزيع القبلي — ثم قدّم برهانًا رياضيًا متكاملًا (Full Proof) لا مسودة برهان: اربط رُتبة مصفوفة التصميم/المعلومات بكل قيد، وأثبت أن فضاء المعلمات المقيّد غير شاذ، وأن التوزيع اللاحق سليم. أدرج عبارة مرقّمة واحدة على الأقل (Proposition/Lemma) بافتراضات صريحة وفحص أبعاد، وثبّت عقد الرموز والأبعاد الذي تلتزم به الأقسام 3–7 حرفيًا.',
       'الدور الحصري (القسم 3 — الاستدلال اللاحق والخوارزميات الحسابية): اشتق التوزيعات الشرطية وخوارزميات MCMC/HMC/VI (مع pseudocode خطوة بخطوة) وحلّل التقارب والتعقيد الحسابي O(·). اعرض الاشتقاقات كعبارات مرقّمة مع مسودات برهان وفحوص أبعاد، دون تكرار تعريفات القسمين 1–2.',
       'الدور الحصري (القسم 4 — المقارنة المنهجية ومصفوفة المفاضلات): قدّم مصفوفة مقارنة صارمة مع النماذج المرجعية عبر تكميم عدم اليقين والبيانات المفقودة وقابلية التوسع والمتانة وقابلية التفسير. عالج الأدلة المتعارضة والمفاضلات من مصفوفة الأدلة صراحةً لا الأدلة المؤكدة فقط.',
       'الدور الحصري (القسم 5 — تصميم المحاكاة وبروتوكول التحقق التجريبي): اعرض سيناريوهات بيانات اصطناعية كبروتوكول رسمي (عملية توليد البيانات، التوزيعات القبلية، بذور ثابتة، مقاييس CRPS وELPD-LOO وMASE وتغطية الفترات وR̂ وESS). يُحظر الإبلاغ عن أرقام مختلقة كأنها منفذة؛ أي رقم تجريبي يُنقل حرفيًا من مصدر موثق [k] مع نسبة البيانات.',

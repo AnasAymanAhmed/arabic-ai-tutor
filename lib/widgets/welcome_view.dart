@@ -9,12 +9,16 @@ import '../storage/app_storage.dart';
 
 class WelcomeView extends StatefulWidget {
   final ValueChanged<String> onQuestionSelected;
+
+  /// Optional: fills the input box instead of sending immediately.
+  final ValueChanged<String>? onSuggestionFill;
   final String modelType;
   final CurriculumSubject subject;
 
   const WelcomeView({
     super.key,
     required this.onQuestionSelected,
+    this.onSuggestionFill,
     required this.modelType,
     required this.subject,
   });
@@ -51,8 +55,13 @@ class _WelcomeViewState extends State<WelcomeView> {
     _courseLoadGeneration++;
     if (widget.modelType == 'research-mode') {
       _greeting = 'مساحة بحثك تبدأ من هنا';
-      _subtitle = 'اكتب موضوعًا لاستكشاف مصادره وبناء بحثك خطوة بخطوة';
-      _questions = const [];
+      _subtitle = 'اختر اتجاهًا سريعًا أو اكتب موضوعًا لاستكشاف مصادره وبناء بحثك خطوة بخطوة';
+      _questions = const [
+        'ابنِ خطة بحث محكّمة حول أثر التغير المناخي على الأمن الغذائي',
+        'قارن بين نماذج السلاسل الزمنية البايزية في التنبؤ بالطلب',
+        'ما الفجوات البحثية في تطبيقات الذكاء الاصطناعي في التعليم؟',
+        'لخّص أحدث الأدلة حول جودة النوم وتأثيرها على التحصيل الدراسي',
+      ];
       _isLoadingCourseQuestions = false;
       _hasNoCourse = false;
       _courseLoadError = null;
@@ -74,7 +83,12 @@ class _WelcomeViewState extends State<WelcomeView> {
     _greeting = greetings.first;
     _subtitle = subtitles.first;
     _questions = switch (widget.modelType) {
-      'debate-mode' => const ['heritage', 'achieve', 'ancient', 'improve'],
+      'debate-mode' => const [
+        'ما معنى كلمة Serendipity ومتى نستخدمها؟',
+        'اشرح الفرق بين Affect و Effect بأمثلة قصيرة',
+        'أعطني مرادفات عربية دقيقة لكلمة Resilience',
+        'ما أصل كلمة Algorithm وكيف تطور معناها؟',
+      ],
       'curriculum-mode' => const [],
       'offline-model' => const [
           'اشرح لي مفهومًا مهمًا في المادة باختصار',
@@ -256,87 +270,54 @@ class _WelcomeViewState extends State<WelcomeView> {
                       textAlign: TextAlign.center,
                     ),
                   ),
-                for (var index = 0; index < questions.length; index++) ...[
-                  if (index > 0) const SizedBox(height: 8),
-                  TweenAnimationBuilder<double>(
-                    tween: Tween(begin: 0, end: 1),
-                    duration: Duration(milliseconds: 360 + index * 90),
-                    curve: Curves.easeOutCubic,
-                    builder: (_, value, child) => Opacity(
-                      opacity: value,
-                      child: Transform.translate(
-                        offset: Offset(0, 10 * (1 - value)),
-                        child: child,
-                      ),
-                    ),
-                    child: Material(
-                      color: isDark
-                          ? const Color(0xFF1E1F20)
-                          : const Color(0xFFF0F4F9),
-                      borderRadius: BorderRadius.circular(16),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(16),
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          widget.onQuestionSelected(questions[index]);
-                        },
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 14,
-                          ),
-                          child: Row(
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.all(8),
-                                decoration: BoxDecoration(
-                                  color: colorScheme.primary.withValues(
-                                    alpha: isDark ? 0.14 : 0.10,
-                                  ),
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: Icon(
-                                  icons[index],
-                                  size: 18,
-                                  color: colorScheme.primary,
+                if (questions.isNotEmpty)
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      final cards = questions.take(4).toList(growable: false);
+                      const gap = 10.0;
+                      final cardWidth = (constraints.maxWidth - gap) / 2;
+                      return Wrap(
+                        spacing: gap,
+                        runSpacing: gap,
+                        children: [
+                          for (var index = 0; index < cards.length; index++)
+                            TweenAnimationBuilder<double>(
+                              tween: Tween(begin: 0, end: 1),
+                              duration: Duration(
+                                milliseconds: 360 + index * 90,
+                              ),
+                              curve: Curves.easeOutCubic,
+                              builder: (_, value, child) => Opacity(
+                                opacity: value,
+                                child: Transform.translate(
+                                  offset: Offset(0, 10 * (1 - value)),
+                                  child: child,
                                 ),
                               ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Text(
-                                  questions[index],
-                                  textDirection: _questionDirection(
-                                    questions[index],
-                                  ),
-                                  textAlign: TextAlign.start,
-                                  locale:
-                                      _questionDirection(questions[index]) ==
-                                          TextDirection.ltr
-                                      ? const Locale('en')
-                                      : const Locale('ar'),
-                                  style: Theme.of(context).textTheme.bodyMedium
-                                      ?.copyWith(
-                                        fontFamily: 'Cairo',
-                                        color: colorScheme.onSurface,
-                                        fontWeight: FontWeight.w500,
-                                        height: 1.55,
-                                      ),
+                              child: SizedBox(
+                                width: cardWidth,
+                                child: _SuggestionCard(
+                                  label: cards[index],
+                                  icon: icons[index % icons.length],
+                                  isDark: isDark,
+                                  gradient: gradient,
+                                  onTap: () {
+                                    HapticFeedback.selectionClick();
+                                    widget.onQuestionSelected(cards[index]);
+                                  },
+                                  onLongPress: widget.onSuggestionFill == null
+                                      ? null
+                                      : () {
+                                          HapticFeedback.selectionClick();
+                                          widget.onSuggestionFill!(cards[index]);
+                                        },
                                 ),
                               ),
-                              Icon(
-                                Icons.arrow_forward_rounded,
-                                size: 17,
-                                color: colorScheme.onSurfaceVariant.withValues(
-                                  alpha: 0.7,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
+                            ),
+                        ],
+                      );
+                    },
                   ),
-                ],
               ],
             ),
           ),
@@ -344,13 +325,87 @@ class _WelcomeViewState extends State<WelcomeView> {
       ),
     );
   }
+}
 
-  TextDirection _questionDirection(String question) {
-    final firstLetter =
-        RegExp(r'\p{L}', unicode: true).firstMatch(question)?.group(0) ?? '';
-    return RegExp(r'[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]')
-            .hasMatch(firstLetter)
+/// Compact Gemini-style suggestion card. Tap sends the prompt, long-press
+/// fills the composer so the learner can edit before sending.
+class _SuggestionCard extends StatelessWidget {
+  final String label;
+  final IconData icon;
+  final bool isDark;
+  final LinearGradient gradient;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+
+  const _SuggestionCard({
+    required this.label,
+    required this.icon,
+    required this.isDark,
+    required this.gradient,
+    required this.onTap,
+    this.onLongPress,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final direction = RegExp(r'[\u0600-\u06FF]').hasMatch(label)
         ? TextDirection.rtl
         : TextDirection.ltr;
+    return Material(
+      color: isDark ? const Color(0xFF1E1F20) : const Color(0xFFF0F4F9),
+      borderRadius: BorderRadius.circular(18),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        onLongPress: onLongPress,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 108),
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: colorScheme.outlineVariant.withValues(
+                alpha: isDark ? 0.32 : 0.5,
+              ),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 30,
+                height: 30,
+                decoration: BoxDecoration(
+                  gradient: gradient,
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: Icon(icon, size: 17, color: Colors.white),
+              ),
+              const SizedBox(height: 10),
+              Directionality(
+                textDirection: direction,
+                child: Text(
+                  label,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.start,
+                  locale: direction == TextDirection.ltr
+                      ? const Locale('en')
+                      : const Locale('ar'),
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    fontFamily: 'Cairo',
+                    color: colorScheme.onSurface,
+                    fontWeight: FontWeight.w600,
+                    height: 1.5,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }

@@ -1,5 +1,6 @@
 import '../models/research_evidence_drawer.dart';
 import 'research_evidence_engine.dart';
+import 'research_integrity_validator.dart';
 
 /// Verification tags used by the Evidence & Verification Matrix. The English
 /// brackets are canonical and are kept verbatim in both languages so the
@@ -446,21 +447,25 @@ class ResearchIntegrityAuditor {
 
     final filler = _stripFiller(cleaned);
     final body = filler.text;
-    final codeCheck = _codeTheoreticalConsistency(drafts, body);
-    final reproducibility = _reproducibilityChecks(body);
+    const validator = AcademicIntegrityValidator();
+    final sectionTwo = drafts.length > 1 ? drafts[1] : drafts.join('\n');
+    final sectionSix = drafts.length > 5 ? drafts[5] : drafts.join('\n');
+    final equationAudit = validator.auditEquationCode(
+      sectionTwo: sectionTwo,
+      sectionSix: sectionSix,
+    );
     final mathRigor = _mathRigorCheck(drafts);
     final methodology = _methodologyCheck(body);
 
-    final verified = matrix.verifiedCount;
-    final contested = matrix.contestedCount;
-    final unverified = matrix.unverifiedCount;
-    final citationStatus = unmapped == 0
-        ? (isEnglish
-              ? 'PASS — every [k] maps to the verified bibliography.'
-              : 'ناجح — كل [k] مطابق لقائمة المراجع الموثقة.')
-        : (isEnglish
-              ? 'FLAGGED — $unmapped unmapped citation(s) removed.'
-              : 'مُعلَّم — أُزيلت $unmapped إحالة غير مطابقة.');
+    final citations = validator.auditCitations(
+      text: body,
+      matrix: matrix,
+      sourceCount: sourceCount,
+    );
+    final verified = citations.vouched;
+    final contested = citations.contested;
+    final unverified = citations.unverified;
+    final citationStatus = citations.statusLine;
 
     final summary = _summaryTable(
       isEnglish: isEnglish,
@@ -468,8 +473,8 @@ class ResearchIntegrityAuditor {
       contested: contested,
       unverified: unverified,
       citationStatus: citationStatus,
-      reproducibility: reproducibility,
-      codeConsistency: codeCheck,
+      reproducibility: [equationAudit.reproducibility],
+      codeConsistency: equationAudit.statusLine,
       mathRigor: mathRigor,
       methodology: methodology,
     );
@@ -478,10 +483,12 @@ class ResearchIntegrityAuditor {
       isEnglish
           ? '🔬 Peer-Review & Integrity Audit: $verified verified/supported, '
                 '$contested contested, $unmapped unmapped citations removed, '
-                '${filler.removed} filler paragraphs removed.'
+                '${filler.removed} filler paragraphs removed. '
+                'Equation↔code: ${equationAudit.status}.'
           : '🔬 التحكيم العلمي وتدقيق النزاهة: $verified ادعاء موثق/مدعوم، '
                 '$contested متعارض، أُزيلت $unmapped إحالة غير مطابقة، '
-                'وحُذفت ${filler.removed} فقرة حشو.',
+                'وحُذفت ${filler.removed} فقرة حشو. '
+                'المعادلات↔الشفرة: ${equationAudit.status}.',
     ];
     return IntegrityAuditOutcome(
       text: body,
@@ -618,53 +625,5 @@ class ResearchIntegrityAuditor {
     return hits >= 3
         ? 'PASS — assumptions, identifiability, priors, and calibration addressed.'
         : 'FLAG — only $hits methodological signals found.';
-  }
-
-  List<String> _reproducibilityChecks(String body) {
-    final lower = body.toLowerCase();
-    final hasCode = RegExp(r'```(?:python|r|stan|pymc)', caseSensitive: false)
-        .hasMatch(body);
-    final hasSeed = RegExp(
-      r'(seed\s*=|random_seed|rng\s*=)',
-      caseSensitive: false,
-    ).hasMatch(lower);
-    final hasPriors = RegExp(
-      r'(prior|~ normal|~ half|~ beta|~ gamma|avec|قبلي)',
-      caseSensitive: false,
-    ).hasMatch(lower);
-    final hasDiagnostics = RegExp(
-      r'(r_?hat|r̂|ess|crps|elpd|loo|mase)',
-      caseSensitive: false,
-    ).hasMatch(lower);
-    return [
-      '${hasCode ? 'PASS' : 'FLAG'}: self-contained probabilistic code',
-      '${hasSeed ? 'PASS' : 'FLAG'}: fixed random seed',
-      '${hasPriors ? 'PASS' : 'FLAG'}: explicit priors',
-      '${hasDiagnostics ? 'PASS' : 'FLAG'}: convergence/scoring diagnostics',
-    ];
-  }
-
-  String _codeTheoreticalConsistency(List<String> drafts, String body) {
-    final codeBlocks = RegExp(
-      r'```[a-zA-Z0-9]*\n([\s\S]*?)```',
-    ).allMatches(body).map((match) => match.group(1)!).join('\n');
-    if (codeBlocks.trim().isEmpty) {
-      return 'FLAG — no code block found for equation cross-check.';
-    }
-    final symbols = <String>{};
-    for (final draft in drafts) {
-      for (final match in RegExp(r'\b[a-zA-Z]\w*\b').allMatches(draft)) {
-        final token = match.group(0)!;
-        if (token.length <= 3) symbols.add(token);
-        if (symbols.length >= 20) break;
-      }
-      if (symbols.length >= 20) break;
-    }
-    if (symbols.isEmpty) return 'PASS — no conflicting notation detected.';
-    final shared = symbols.where(codeBlocks.contains).length;
-    final ratio = shared / symbols.length;
-    return ratio >= 0.4
-        ? 'PASS — Section 2 symbols reappear in code (${(ratio * 100).round()}%).'
-        : 'FLAG — only ${(ratio * 100).round()}% of notation symbols appear in code.';
   }
 }
