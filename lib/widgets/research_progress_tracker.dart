@@ -14,6 +14,7 @@ class ResearchProgressTracker extends StatefulWidget {
   final ColorScheme colorScheme;
   final bool isAcademicHigh;
   final VoidCallback? onRetryRemaining;
+  final List<int> missingChapters;
 
   const ResearchProgressTracker({
     super.key,
@@ -25,6 +26,7 @@ class ResearchProgressTracker extends StatefulWidget {
     required this.colorScheme,
     this.isAcademicHigh = false,
     this.onRetryRemaining,
+    this.missingChapters = const [],
   });
 
   @override
@@ -157,13 +159,24 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
   @override
   Widget build(BuildContext context) {
     final cs = widget.colorScheme;
-    final total = widget.chapters.length;
     final doneCount = widget.chapters
         .where((c) => c['status'] == 'done')
         .length;
-    final failedCount = widget.chapters
+    final failedInStates = widget.chapters
         .where((c) => c['status'] == 'failed')
         .length;
+    final total = widget.chapters.isNotEmpty
+        ? widget.chapters.length
+        : widget.missingChapters.isEmpty
+        ? 0
+        : widget.missingChapters.reduce(math.max);
+    final missingCount = math.max(
+      failedInStates,
+      widget.missingChapters.length,
+    );
+    final failedCount = total > 0
+        ? math.max(missingCount, total - doneCount)
+        : missingCount;
     final activeStage = _activeStageIndex();
     final progressValue = _computeProgressValue(activeStage, doneCount, total);
     final percent = (progressValue * 100).round().clamp(0, 100);

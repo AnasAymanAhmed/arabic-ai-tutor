@@ -518,6 +518,18 @@ class _ChatScreenState extends State<ChatScreen> {
         },
       );
 
+  Future<void> _resumeMissingChapters(Map<String, dynamic> message) =>
+      _chatController.resumeMissingChapters(
+        message,
+        showMessage: (message) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(message)),
+            );
+          }
+        },
+      );
+
   Future<void> _handleResearchAction(
     String action,
     Map<String, dynamic> message,
@@ -528,6 +540,10 @@ class _ChatScreenState extends State<ChatScreen> {
     }
     if (action == 'execute-plan' || action == 'approve-plan') {
       unawaited(_executeResearchPlan(message));
+      return;
+    }
+    if (action == 'resume-missing') {
+      unawaited(_resumeMissingChapters(message));
       return;
     }
     if (action == 'extend-evidence') {
