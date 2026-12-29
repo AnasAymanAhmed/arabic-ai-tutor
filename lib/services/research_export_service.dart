@@ -306,30 +306,52 @@ class ResearchExportService {
   /// contents for 20-30+ page documents.
   static List<({String title, String body})> splitChapters(String markdown) {
     final normalized = markdown.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
-    final headings = _chapterHeading.allMatches(normalized).toList();
-    if (headings.isEmpty) {
-      return [(title: 'المحتوى', body: normalized.trim())];
-    }
+    final lines = normalized.split('\n');
     final chapters = <({String title, String body})>[];
-    for (var index = 0; index < headings.length; index++) {
-      final heading = headings[index];
-      final end = index + 1 < headings.length
-          ? headings[index + 1].start
-          : normalized.length;
-      final title = heading
-          .group(2)!
-          .replaceAll(RegExp(r'\*\*|__|`'), '')
-          .trim();
-      final body = normalized.substring(heading.end, end).trim();
-      if (body.isEmpty) continue;
-      chapters.add((title: title.isEmpty ? 'فصل' : title, body: body));
+    String? currentTitle;
+    final currentBody = StringBuffer();
+    var inCodeBlock = false;
+    final headingLine = RegExp(r'^#{1,2}\s+(.+)$');
+
+    void flush() {
+      final content = currentBody.toString().trim();
+      currentBody.clear();
+      if (content.isEmpty) return;
+      final t = (currentTitle ?? '').trim();
+      chapters.add((
+        title: t.isEmpty
+            ? (_isPredominantlyEnglish(content) ? 'Introduction' : 'مقدمة')
+            : t,
+        body: content,
+      ));
     }
+
+    for (final line in lines) {
+      final trimmed = line.trimLeft();
+      if (trimmed.startsWith('```')) {
+        inCodeBlock = !inCodeBlock;
+        currentBody.writeln(line);
+        continue;
+      }
+      if (!inCodeBlock) {
+        final match = headingLine.firstMatch(line);
+        if (match != null) {
+          flush();
+          currentTitle = match
+              .group(1)!
+              .replaceAll(RegExp(r'\*\*|__|`'), '')
+              .trim();
+          continue;
+        }
+      }
+      currentBody.writeln(line);
+    }
+    flush();
     if (chapters.isEmpty) {
-      return [(title: 'المحتوى', body: normalized.trim())];
-    }
-    final preface = normalized.substring(0, headings.first.start).trim();
-    if (preface.isNotEmpty) {
-      chapters.insert(0, (title: 'مقدمة', body: preface));
+      final fallbackTitle = _isPredominantlyEnglish(normalized)
+          ? 'Content'
+          : 'المحتوى';
+      return [(title: fallbackTitle, body: normalized.trim())];
     }
     return chapters;
   }
@@ -431,24 +453,35 @@ class ResearchExportService {
           ),
         ];
       case 'pre':
+        final codeLines = text.split('\n');
+        const chunkSize = 14;
         return [
-          pw.Container(
-            padding: const pw.EdgeInsets.all(6),
-            decoration: pw.BoxDecoration(
-              color: PdfColor(.95, .96, .98),
-              borderRadius: pw.BorderRadius.circular(4),
-            ),
-            child: pw.Text(
-              text,
-              textDirection: pw.TextDirection.ltr,
-              textAlign: pw.TextAlign.left,
-              style: pw.TextStyle(
-                font: regular,
-                fontSize: slideMode ? 7 : 8,
-                lineSpacing: 2,
+          for (var i = 0; i < codeLines.length; i += chunkSize)
+            pw.Container(
+              width: double.infinity,
+              padding: const pw.EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+              decoration: pw.BoxDecoration(
+                color: PdfColor(.95, .96, .98),
+                borderRadius: pw.BorderRadius.circular(2),
+              ),
+              child: pw.Text(
+                codeLines
+                    .sublist(
+                      i,
+                      (i + chunkSize) < codeLines.length
+                          ? (i + chunkSize)
+                          : codeLines.length,
+                    )
+                    .join('\n'),
+                textDirection: pw.TextDirection.ltr,
+                textAlign: pw.TextAlign.left,
+                style: pw.TextStyle(
+                  font: regular,
+                  fontSize: slideMode ? 7 : 8,
+                  lineSpacing: 2,
+                ),
               ),
             ),
-          ),
         ];
       case 'ul':
       case 'ol':
@@ -515,7 +548,16 @@ class ResearchExportService {
         .replaceAll(r'$$', '')
         .replaceAll(r'\[', '')
         .replaceAll(r'\]', '')
+        .replaceAll(r'\(', '')
+        .replaceAll(r'\)', '')
         .replaceAll(r'$', '');
+    // Unwrap common LaTeX formatting macros to their inner text
+    out = out.replaceAllMapped(
+      RegExp(
+        r'\\(?:mathbf|boldsymbol|mathrm|text|mathcal|mathbb)\{([^{}]+)\}',
+      ),
+      (m) => m.group(1) ?? '',
+    );
     // Convert common LaTeX math macros to clean readable Unicode
     const latexMap = <String, String>{
       r'\alpha': 'α',
@@ -541,6 +583,14 @@ class ResearchExportService {
       r'\propto': '∝',
       r'\cdot': '·',
       r'\mid': '|',
+      r'^\top': 'ᵀ',
+      r'\top': 'ᵀ',
+      r'\times': '×',
+      r'\pm': '±',
+      r'\neq': '≠',
+      r'\in': '∈',
+      r'\partial': '∂',
+      r'\nabla': '∇',
       r'\mathcal{O}': 'O',
       r'\hat{R}': 'R̂',
       r'\ldots': '...',
@@ -673,7 +723,15 @@ class ResearchExportService {
 
 
   static String buildWordHtml(String title, String markdown) {
-    final chapters = splitChapters(markdown);
+    final cleanMarkdown = sanitizeTextForPdf(markdown);
+    final cleanTitle = sanitizeTextForPdf(title);
+    final chapters = splitChapters(cleanMarkdown);
+    final isEn = _isPredominantlyEnglish('$cleanTitle\n$cleanMarkdown');
+    final dir = isEn ? 'ltr' : 'rtl';
+    final lang = isEn ? 'en' : 'ar';
+    final align = isEn ? 'left' : 'right';
+    final borderSide = isEn ? 'border-left' : 'border-right';
+    final marginSide = isEn ? 'margin-left' : 'margin-right';
     final body = StringBuffer();
     for (var index = 0; index < chapters.length; index++) {
       final chapter = chapters[index];
@@ -684,40 +742,40 @@ class ResearchExportService {
     }
     final contents = StringBuffer()
       ..writeln('<div style="page-break-before: always;"></div>')
-      ..writeln('<h1>فهرس المحتويات</h1>')
+      ..writeln('<h1>${isEn ? 'Table of Contents' : 'فهرس المحتويات'}</h1>')
       ..writeln('<ol>');
     for (final chapter in chapters) {
       contents.writeln('<li>${_escapeHtml(chapter.title)}</li>');
     }
     contents.writeln('</ol>');
     return '''<!doctype html>
-<html lang="ar" dir="rtl">
+<html lang="$lang" dir="$dir">
 <head>
   <meta charset="utf-8">
   <meta name="ProgId" content="Word.Document">
-  <meta name="Generator" content="ذاكرلي">
-  <title>${_escapeHtml(title)}</title>
+  <meta name="Generator" content="${isEn ? 'Zakerly Research Engine' : 'ذاكرلي'}">
+  <title>${_escapeHtml(cleanTitle)}</title>
   <style>
     @page { size: A4; margin: 2cm; mso-page-orientation: portrait; }
-    body { direction: rtl; text-align: right; font-family: Cairo, Arial, sans-serif; line-height: 1.9; font-size: 12pt; }
+    body { direction: $dir; text-align: $align; font-family: Cairo, Arial, sans-serif; line-height: 1.9; font-size: 12pt; }
     .cover { text-align: center; padding-top: 6cm; page-break-after: always; }
     .cover h1 { font-size: 30pt; color: #17365d; margin-bottom: 12pt; }
     .cover p { color: #475569; font-size: 12pt; }
     h1, h2, h3 { color: #17365d; page-break-after: avoid; }
     h2 { font-size: 18pt; border-bottom: 1pt solid #c7d2fe; padding-bottom: 4pt; }
-    table { border-collapse: collapse; width: 100%; direction: rtl; margin: 8pt 0; }
+    table { border-collapse: collapse; width: 100%; direction: $dir; margin: 8pt 0; }
     th, td { border: 1px solid #8b98a9; padding: 7px 10px; vertical-align: top; }
     th { background: #e8eef5; }
     pre, code { font-family: Consolas, monospace; direction: ltr; text-align: left; }
-    blockquote { border-right: 3px solid #527da8; margin-right: 0; padding: 4px 12px; color: #40566f; }
+    blockquote { $borderSide: 3px solid #527da8; $marginSide: 0; padding: 4px 12px; color: #40566f; }
     a { color: #0563c1; }
     li { margin-bottom: 4pt; }
   </style>
 </head>
 <body>
 <div class="cover">
-  <h1>${_escapeHtml(title)}</h1>
-  <p>بحث موثق من إعداد ذاكرلي</p>
+  <h1>${_escapeHtml(cleanTitle)}</h1>
+  <p>${isEn ? 'Prepared by Zakerly Research Engine' : 'بحث موثق من إعداد ذاكرلي'}</p>
   <p>${_formatDate(DateTime.now())}</p>
 </div>
 ${contents.toString()}
