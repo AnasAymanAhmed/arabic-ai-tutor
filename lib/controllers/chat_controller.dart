@@ -911,12 +911,66 @@ class ChatController extends ChangeNotifier {
           ? (message['researchChapters'] as List).whereType<Map>().toList()
           : const <Map>[];
       final hasFailedChapters = chapters.any((c) => c['status'] == 'failed');
+      final isAcademicHigh =
+          path == ResearchPath.academic && depth == ResearchDepth.high;
       message.addAll(result.toMetadata());
-      message
-        ..['text'] = result.text
-        ..['researchStatus'] = null
-        ..['researchPlanPending'] = false
-        ..['researchPhase'] = hasFailedChapters ? 'partial' : 'completed';
+      message['researchFullMarkdown'] = result.text;
+
+      if (isAcademicHigh) {
+        _setResearchStage(
+          message,
+          'توليد وتنسيق وثيقة الـ PDF الأكاديمية...',
+          generation,
+        );
+        notifyListeners();
+        final exportTitle = ResearchExportService.resolveReportTitle(
+          _researchTitle(message, prompt),
+          result.text,
+        );
+        final exportMarkdown = _researchExportMarkdown(
+          result.text,
+          message['researchSources'],
+        );
+        final pageCount = ResearchExportService.estimatePageCount(result.text);
+        final abstractText = ResearchExportService.extractExecutiveAbstract(
+          result.text,
+          maxWords: 200,
+        );
+        try {
+          final pdfFile = await ResearchExportService.exportPdf(
+            title: exportTitle,
+            markdown: exportMarkdown,
+            landscapeSlides: false,
+          );
+          if (!_isCurrentResearch(chat, message, generation)) return;
+          message['researchExport'] = {
+            'path': pdfFile.path,
+            'name': pdfFile.uri.pathSegments.last,
+            'format': 'pdf',
+            'pageCount': pageCount,
+          };
+        } catch (pdfError) {
+          debugPrint('تعذر توليد ملف PDF تلقائيًا: $pdfError');
+        }
+        message
+          ..['researchDirectPdf'] = true
+          ..['researchDocumentTitle'] = exportTitle
+          ..['researchPageCount'] = pageCount
+          ..['researchAbstract'] = abstractText
+          ..['text'] = abstractText.isNotEmpty
+              ? abstractText
+              : exportTitle
+          ..['researchStatus'] = null
+          ..['researchPlanPending'] = false
+          ..['researchPhase'] = hasFailedChapters ? 'partial' : 'completed';
+      } else {
+        message
+          ..['researchDirectPdf'] = false
+          ..['text'] = result.text
+          ..['researchStatus'] = null
+          ..['researchPlanPending'] = false
+          ..['researchPhase'] = hasFailedChapters ? 'partial' : 'completed';
+      }
       await _saveResearchRun(chat, message, 'completed');
       isLoading = false;
       notifyListeners();
@@ -1158,13 +1212,20 @@ class ChatController extends ChangeNotifier {
     required String title,
     required ValueChanged<String> showMessage,
   }) async {
-    final exportTitle = _researchTitle(message, title);
+    final sourceMarkdown =
+        (message['researchFullMarkdown'] as String?)?.trim().isNotEmpty == true
+        ? message['researchFullMarkdown'] as String
+        : (message['text'] as String? ?? '');
+    final exportTitle = ResearchExportService.resolveReportTitle(
+      _researchTitle(message, title),
+      sourceMarkdown,
+    );
     if (action == 'export-word') {
       try {
         final file = await ResearchExportService.exportWord(
           title: exportTitle,
           markdown: _researchExportMarkdown(
-            message['text'] as String? ?? '',
+            sourceMarkdown,
             message['researchSources'],
           ),
         );
@@ -1183,6 +1244,23 @@ class ChatController extends ChangeNotifier {
       final export = message['researchExport'];
       final filePath = export is Map ? export['path'] as String? : null;
       if (filePath == null || !await File(filePath).exists()) {
+        // If Academic HIGH pre-generated file was evicted from temp storage, regenerate silently.
+        if (message['researchDirectPdf'] == true &&
+            sourceMarkdown.trim().isNotEmpty) {
+          await handleResearchExportAction(
+            'export-pdf',
+            message,
+            title: exportTitle,
+            showMessage: showMessage,
+          );
+          final refreshed = message['researchExport'];
+          final refreshedPath =
+              refreshed is Map ? refreshed['path'] as String? : null;
+          if (refreshedPath != null && await File(refreshedPath).exists()) {
+            await Share.shareXFiles([XFile(refreshedPath)]);
+            return;
+          }
+        }
         showMessage('ملف التصدير غير موجود؛ أعد إنشاءه.');
         return;
       }
@@ -1194,7 +1272,7 @@ class ChatController extends ChangeNotifier {
     } else if (action == 'export-pdf') {
       try {
         final markdown = _researchExportMarkdown(
-          message['text'] as String? ?? '',
+          sourceMarkdown,
           message['researchSources'],
         );
         final isPresentation =
