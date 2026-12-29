@@ -1353,7 +1353,7 @@ class MessageBubble extends StatelessWidget {
                   ),
                 ),
               ),
-            if (curriculum != null)
+            if (curriculum != null && msg['researchPath'] == 'school')
               Padding(
                 padding: const EdgeInsets.only(top: 6),
                 child: Text(
