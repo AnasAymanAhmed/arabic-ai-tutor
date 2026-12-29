@@ -1354,7 +1354,8 @@ class ChatController extends ChangeNotifier {
   String _researchExportMarkdown(String text, Object? rawSources) {
     final cleanText = text.trim();
     if (RegExp(
-      r'#{1,4}\s*(?:📚\s*)?(?:قائمة\s+)?(?:المصادر|المراجع)',
+      r'#{1,4}\s*(?:📚\s*)?(?:قائمة\s+)?(?:المصادر|المراجع)|#{1,4}\s*(?:References|Bibliography|Works\s+Cited)',
+      caseSensitive: false,
     ).hasMatch(cleanText)) {
       return cleanText;
     }

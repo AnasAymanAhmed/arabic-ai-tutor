@@ -117,15 +117,23 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
     if (s.contains('pdf') ||
         s.contains('وثيقة') ||
         s.contains('تنسيق') ||
-        s.contains('توليد') ||
+        s.contains('توليد وتنسيق')) {
+      return 4;
+    }
+    if (s.contains('التحكيم') ||
+        s.contains('تدقيق النزاهة') ||
         s.contains('المصادر والمراجع') ||
-        s.contains('المراجعة العلمية')) {
+        s.contains('peer-review') ||
+        s.contains('integrity audit') ||
+        s.contains('audit')) {
       return 3;
     }
     if (widget.chapters.isNotEmpty ||
         s.contains('صياغة المحور') ||
         s.contains('كتابة') ||
-        s.contains('ميثاق الرموز')) {
+        s.contains('ميثاق الرموز') ||
+        s.contains('مصفوفة الأدلة') ||
+        s.contains('evidence & verification matrix')) {
       return 2;
     }
     if (s.contains('خطة') || s.contains('فجوات') || s.contains('plan')) {
@@ -137,10 +145,11 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
   double _computeProgressValue(int activeStage, int doneCount, int total) {
     if (!widget.isRunning) return 1.0;
     return switch (activeStage) {
-      0 => 0.14,
-      1 => 0.30,
-      2 => total > 0 ? 0.35 + (doneCount / total) * 0.50 : 0.55,
-      3 => 0.92,
+      0 => 0.12,
+      1 => 0.26,
+      2 => total > 0 ? 0.32 + (doneCount / total) * 0.48 : 0.55,
+      3 => 0.90,
+      4 => 0.96,
       _ => 1.0,
     };
   }
@@ -271,13 +280,19 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
     required int doneCount,
     required int total,
   }) {
+    final isEnglishStatus = _isEnglishText(widget.status);
     final stages = <String>[
       'تحليل الإشكالية والبحث في قواعد البيانات',
       'بناء الخطة البحثية',
       total > 0 ? 'صياغة الفصول ($doneCount/$total)...' : 'صياغة الفصول...',
       widget.isAcademicHigh
+          ? (isEnglishStatus
+                ? 'Peer-Review & Integrity Audit...'
+                : 'التحكيم العلمي وتدقيق النزاهة والمراجع...')
+          : 'تنسيق المراجع',
+      widget.isAcademicHigh
           ? 'توليد وتنسيق وثيقة الـ PDF الأكاديمية'
-          : 'تنسيق المراجع والـ PDF',
+          : 'تنسيق الـ PDF',
     ];
     final elapsedText = widget.isRunning ? _formatElapsed() : '';
 

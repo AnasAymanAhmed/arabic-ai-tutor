@@ -508,6 +508,100 @@ Identifiability condition requires ∑ γ_j = 0 across period S.
       expect(section3Prompt, contains('LOCKED NOTATION & ASSUMPTIONS'));
     },
   );
+
+  test(
+    'Academic HIGH injects the evidence matrix, anti-fabrication lock, and integrity audit',
+    () async {
+      final requestedPrompts = <String>[];
+      final client = MockClient((request) async {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        final userContent = (body['messages'] as List)
+            .whereType<Map>()
+            .map((m) => m['content']?.toString() ?? '')
+            .join('\n');
+        requestedPrompts.add(userContent);
+        final match = RegExp(r'الفصل (\d+) من 7').firstMatch(userContent);
+        if (match != null) {
+          final num = int.parse(match.group(1)!);
+          return httpResponse({
+            'choices': [
+              {
+                'message': {
+                  'content':
+                      '## Section $num Title\n\nAnalysis for section $num with y_t = θ_t + ε_t [1].',
+                },
+              },
+            ],
+          });
+        }
+        return httpResponse({
+          'choices': [
+            {
+              'message': {'content': '- y_t: observation\n- θ_t: latent state'},
+            },
+          ],
+        });
+      });
+
+      final service = ResearchService(client: client);
+      addTearDown(service.close);
+
+      const plan = '''
+# Research Plan: Bayesian Time Series
+
+## Core Research Questions
+- **RQ1:** How do hierarchical priors stabilize seasonal components?
+
+## Notation & Deliverables Contract
+- y_t: observed value
+
+## 7-Section Conference Paper Outline
+1. Problem Formulation
+2. Model Specification
+3. Posterior Inference
+4. Methodological Comparison
+5. Empirical Validation
+6. Reproducible Pipeline
+7. Critical Limitations
+''';
+
+      const card = ResearchEvidenceCard(
+        number: 1,
+        title: 'Bayesian hierarchical priors stabilize seasonal components',
+        type: 'academic',
+        kind: 'fulltext',
+        year: 2025,
+        fullText: 'Hierarchical priors stabilize seasonal components.',
+        score: 0.9,
+        credibility: 'عالية',
+      );
+
+      final result = await service.executePlan(
+        prompt: 'Bayesian Time Series Analysis',
+        plan: plan,
+        path: ResearchPath.academic,
+        depth: ResearchDepth.high,
+        keys: const ResearchKeys(groq: ['gsk-key-1', 'gsk-key-2']),
+        sources: const [],
+        evidenceCards: const [card],
+      );
+
+      final section6Prompt = requestedPrompts.firstWhere(
+        (p) => p.contains('الفصل 6 من 7'),
+      );
+      expect(section6Prompt, contains('EVIDENCE & VERIFICATION MATRIX'));
+      expect(section6Prompt, contains('CITATION & ANTI-FABRICATION LOCK'));
+      expect(
+        section6Prompt,
+        contains('BEGIN DIRECTLY with self-contained probabilistic'),
+      );
+
+      expect(result.text, contains('Research Integrity & Verification Summary'));
+      expect(result.text, contains('References & Verified Sources'));
+      expect(result.text, contains('Analysis for section 7'));
+      expect(result.text, isNot(contains('Academic Research Report')));
+    },
+  );
 }
 
 const normalizerProfile = {

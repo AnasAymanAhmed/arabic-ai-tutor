@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import '../models/chat_attachment.dart';
 import '../models/research_evidence_drawer.dart';
 import '../models/research_topic_profile.dart';
@@ -509,51 +511,86 @@ class EvidenceAssessment {
 class SourceEvaluator {
   const SourceEvaluator();
 
+  static const Set<String> _peerReviewedHosts = {
+    'doi.org',
+    'pubmed.ncbi.nlm.nih.gov',
+    'ncbi.nlm.nih.gov',
+    'nature.com',
+    'science.org',
+    'springer.com',
+    'link.springer.com',
+    'sciencedirect.com',
+    'tandfonline.com',
+    'wiley.com',
+    'onlinelibrary.wiley.com',
+    'sagepub.com',
+    'jstor.org',
+    'ieee.org',
+    'acm.org',
+    'mdpi.com',
+    'frontiersin.org',
+    'plos.org',
+    'journals.plos.org',
+    'cambridge.org',
+    'academic.oup.com',
+    'neurips.cc',
+    'proceedings.mlr.press',
+    'aclanthology.org',
+    'usenix.org',
+    'jmlr.org',
+  };
+
+  static const Set<String> _preprintHosts = {
+    'arxiv.org',
+    'biorxiv.org',
+    'medrxiv.org',
+    'ssrn.com',
+    'researchgate.net',
+    'semanticscholar.org',
+    'openreview.net',
+  };
+
+  static const Set<String> _nonAcademicHosts = {
+    'wikipedia.org',
+    'wikimedia.org',
+    'medium.com',
+    'wordpress.com',
+    'blogspot.com',
+    'blogger.com',
+    'quora.com',
+    'reddit.com',
+    'pinterest.com',
+    'facebook.com',
+    'twitter.com',
+    'x.com',
+    'linkedin.com',
+    'youtube.com',
+    'tiktok.com',
+    'instagram.com',
+    'investopedia.com',
+    'geeksforgeeks.org',
+    'towardsdatascience.com',
+    'analyticsvidhya.com',
+    'wikihow.com',
+    'britannica.com',
+  };
+
+  /// Multi-dimensional source quality score. Every dimension is normalized to
+  /// `[0, 1]` and combined with explicit weights so the ranking reflects
+  /// venue quality, recency, methodological relevance, completeness, and
+  /// citation impact rather than raw citation count alone.
   ResearchEvidenceCard evaluate(ResearchEvidenceCard card) {
-    var score = 0.3;
-    if (card.type == 'academic') score += 0.3;
-    if (card.type == 'official') score += 0.18;
-    final host = Uri.tryParse(card.uri ?? '')?.host.toLowerCase() ?? '';
-    if (host.contains('doi.org') ||
-        host.contains('pubmed') ||
-        host.contains('ncbi.nlm.nih.gov') ||
-        host.contains('nature.com') ||
-        host.contains('science.org') ||
-        host.contains('arxiv.org') ||
-        host.contains('springer.com') ||
-        host.contains('sciencedirect.com')) {
-      score += 0.18;
-    }
-    if (host.endsWith('.gov') ||
-        host.endsWith('.edu') ||
-        host.contains('.ac.') ||
-        host.contains('.gov.') ||
-        host.contains('who.int') ||
-        host.contains('un.org') ||
-        host.contains('unesco.org') ||
-        host.contains('worldbank.org')) {
-      score += 0.12;
-    }
-    if (card.hasFullText) score += 0.06;
-    if (card.hasAbstract) score += 0.03;
-    final currentYear = DateTime.now().year;
-    final year = card.year;
-    if (year == null) {
-      score -= 0.15;
-    } else {
-      final age = currentYear - year;
-      if (age <= 2) {
-        score += 0.2;
-      } else if (age <= 5) {
-        score += 0.1;
-      } else if (age <= 10) {
-        score += 0;
-      } else if (age <= 20) {
-        score -= 0.05;
-      } else {
-        score -= 0.12;
-      }
-    }
+    final venue = _venueQuality(card);
+    final recency = _recencyQuality(card.year);
+    final relevance = _relevanceQuality(card);
+    final completeness = _completenessQuality(card);
+    final impact = _citationQuality(card.citationCount);
+    final score =
+        venue * 0.40 +
+        recency * 0.18 +
+        relevance * 0.14 +
+        completeness * 0.18 +
+        impact * 0.10;
     final clamped = score.clamp(0.0, 1.0).toDouble();
     final label = clamped >= 0.72
         ? 'عالية'
@@ -561,6 +598,110 @@ class SourceEvaluator {
         ? 'متوسطة'
         : 'منخفضة';
     return card.copyWith(score: clamped, credibility: label);
+  }
+
+  /// `0` for blogs/social pages, `~0.5-0.65` for preprints, `~0.8-1.0` for
+  /// peer-reviewed journals, conferences, and official bodies.
+  static double _venueQuality(ResearchEvidenceCard card) {
+    final host = Uri.tryParse(card.uri ?? '')?.host.toLowerCase() ?? '';
+    bool matches(Set<String> hosts) => hosts.any(
+      (domain) => host == domain || host.endsWith('.$domain'),
+    );
+    if (matches(_nonAcademicHosts)) return 0.1;
+    final venue = (card.venue ?? '').toLowerCase();
+    final claimsJournal =
+        venue.isNotEmpty &&
+        !venue.contains('arxiv') &&
+        !venue.contains('preprint') &&
+        !venue.contains('biorxiv') &&
+        !venue.contains('medrxiv') &&
+        !venue.contains('ssrn');
+    if (matches(_peerReviewedHosts)) {
+      return claimsJournal ? 1.0 : 0.9;
+    }
+    if (matches(_preprintHosts)) return claimsJournal ? 0.78 : 0.58;
+    if (host.endsWith('.gov') ||
+        host.contains('.gov.') ||
+        host.endsWith('.int') ||
+        host.contains('.ac.') ||
+        host.endsWith('.edu') ||
+        host.contains('who.int') ||
+        host.contains('un.org') ||
+        host.contains('unesco.org') ||
+        host.contains('worldbank.org')) {
+      return 0.82;
+    }
+    return switch (card.type) {
+      'academic' => claimsJournal ? 0.86 : 0.72,
+      'official' => 0.7,
+      'file' => 0.66,
+      _ => 0.32,
+    };
+  }
+
+  static double _recencyQuality(int? year) {
+    if (year == null) return 0.3;
+    final age = DateTime.now().year - year;
+    if (age <= 1) return 1.0;
+    if (age <= 2) return 0.92;
+    if (age <= 5) return 0.8;
+    if (age <= 10) return 0.6;
+    if (age <= 20) return 0.4;
+    return 0.25;
+  }
+
+  /// Lexical overlap between the originating research question and the source
+  /// text, boosted by the presence of methodological vocabulary.
+  static double _relevanceQuality(ResearchEvidenceCard card) {
+    final query = (card.query ?? '').trim();
+    final haystack =
+        '${card.title} ${card.excerpt ?? ''} ${card.abstractText ?? ''}'
+            .toLowerCase();
+    var overlap = 0.45;
+    if (query.isNotEmpty) {
+      final tokens = _significantTokens(query);
+      if (tokens.isEmpty) {
+        overlap = 0.6;
+      } else {
+        final matched = tokens.where(haystack.contains).length;
+        overlap = 0.35 + 0.65 * (matched / tokens.length);
+      }
+    }
+    const methodKeywords = [
+      'method',
+      'model',
+      'inference',
+      'dataset',
+      'experiment',
+      'evaluation',
+      'statistical',
+      'bayesian',
+      'algorithm',
+      'sample',
+      'منهج',
+      'نموذج',
+      'استدلال',
+      'بيانات',
+      'تجربة',
+      'تقييم',
+    ];
+    final methodHits = methodKeywords.where(haystack.contains).length;
+    final methodBoost = math.min(0.2, methodHits * 0.04);
+    return (overlap + methodBoost).clamp(0.0, 1.0).toDouble();
+  }
+
+  static double _completenessQuality(ResearchEvidenceCard card) {
+    if (card.hasFullText) return 1.0;
+    if (card.hasAbstract) return 0.75;
+    if ((card.excerpt ?? '').trim().isNotEmpty) return 0.45;
+    return 0.15;
+  }
+
+  static double _citationQuality(int? citationCount) {
+    if (citationCount == null || citationCount < 0) return 0.5;
+    return (math.log(1 + citationCount) / math.log(1 + 1000))
+        .clamp(0.0, 1.0)
+        .toDouble();
   }
 
   EvidenceAssessment assess({
@@ -723,6 +864,7 @@ class EvidenceCollector {
     bool includeTavily = true,
     bool includeOpenAlex = true,
     bool includeGoogle = true,
+    bool snowball = false,
     List<ChatAttachment> attachments = const [],
     List<ResearchEvidenceCard> existingCards = const [],
     void Function(String stage)? onProgress,
@@ -740,6 +882,7 @@ class EvidenceCollector {
       includeTavily: includeTavily,
       includeOpenAlex: includeOpenAlex,
       includeGoogle: includeGoogle,
+      snowball: snowball,
       onProgress: onProgress,
     );
     final profile = topicProfile;
@@ -866,6 +1009,7 @@ class AdaptiveResearcher {
     bool includeTavily = true,
     bool includeOpenAlex = true,
     bool includeGoogle = true,
+    bool snowball = false,
     void Function(String stage)? onProgress,
   }) async {
     final subject = topicProfile?.subject ?? topic;
@@ -927,6 +1071,7 @@ class AdaptiveResearcher {
       includeTavily: includeTavily,
       includeOpenAlex: includeOpenAlex,
       includeGoogle: includeGoogle,
+      snowball: snowball,
       attachments: attachments,
       existingCards: package.cards,
       onProgress: onProgress,

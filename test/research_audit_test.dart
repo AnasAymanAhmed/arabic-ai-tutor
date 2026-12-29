@@ -1,0 +1,193 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:arabic_ai_tutor/models/research_evidence_drawer.dart';
+import 'package:arabic_ai_tutor/services/research_audit.dart';
+import 'package:arabic_ai_tutor/services/research_evidence_engine.dart';
+
+void main() {
+  const plan = ResearchPlan(
+    title: 'Bayesian Hierarchical Seasonal Forecasting',
+    pathName: 'academic',
+    depthName: 'high',
+    questions: [
+      ResearchQuestion(
+        id: 'q1',
+        text: 'How do hierarchical priors stabilize seasonal components?',
+        focus: 'priors',
+      ),
+      ResearchQuestion(
+        id: 'q2',
+        text: 'Do seasonal rainfall trends rise or fall in coastal basins?',
+        focus: 'trends',
+      ),
+    ],
+    chapters: [
+      ResearchChapter(title: 'Problem Formulation'),
+      ResearchChapter(title: 'Model Specification'),
+    ],
+  );
+
+  const cards = [
+    ResearchEvidenceCard(
+      number: 1,
+      title: 'Bayesian hierarchical priors stabilize seasonal components',
+      type: 'academic',
+      kind: 'fulltext',
+      venue: 'Journal of the American Statistical Association',
+      year: 2025,
+      fullText: 'We show hierarchical priors stabilize seasonal components.',
+      score: 0.92,
+      credibility: 'عالية',
+    ),
+    ResearchEvidenceCard(
+      number: 2,
+      title: 'Seasonal rainfall trends increase in coastal basins',
+      type: 'academic',
+      kind: 'abstract',
+      year: 2024,
+      abstractText: 'Rainfall trends increase across coastal basins.',
+      score: 0.7,
+      credibility: 'عالية',
+    ),
+    ResearchEvidenceCard(
+      number: 3,
+      title: 'Seasonal rainfall trends decline in coastal basins',
+      type: 'academic',
+      kind: 'abstract',
+      year: 2024,
+      abstractText: 'Rainfall trends decline across coastal basins.',
+      score: 0.7,
+      credibility: 'عالية',
+    ),
+  ];
+
+  test('builds a claim-to-source matrix with verification tags and contradictions',
+      () {
+    const builder = EvidenceMatrixBuilder();
+    final matrix = builder.build(
+      plan: plan,
+      cards: cards,
+      isEnglish: true,
+      existingConflicts: const ['[2] vs [3] report conflicting directions.'],
+    );
+
+    expect(matrix.rows, hasLength(3)); // 2 claims + proposed contribution
+    expect(
+      matrix.rows.first.status,
+      anyOf(VerificationStatus.verified, VerificationStatus.supported),
+    );
+    expect(matrix.rows[1].status, VerificationStatus.contested);
+    expect(matrix.rows.last.status, VerificationStatus.proposed);
+    expect(matrix.contradictions, isNotEmpty);
+    expect(matrix.unresolvedClaims, isNotEmpty);
+
+    final markdown = matrix.toMarkdown(isEnglish: true);
+    expect(markdown, contains('Evidence & Verification Matrix'));
+    expect(markdown, contains('| C1 |'));
+    expect(markdown, contains('[Contested]'));
+    expect(markdown, contains('[Proposed]'));
+    expect(markdown, contains('Research gap validation'));
+    expect(markdown, contains('Novelty boundaries'));
+  });
+
+  test('detects contradictory evidence directly from opposing source text', () {
+    const builder = EvidenceMatrixBuilder();
+    final matrix = builder.build(
+      plan: plan,
+      cards: cards,
+      isEnglish: true,
+    );
+    expect(
+      matrix.contradictions.any(
+        (line) => line.contains('[2]') && line.contains('[3]'),
+      ),
+      isTrue,
+    );
+  });
+
+  test('flags a resolved gap when every claim has strong verified support', () {
+    const builder = EvidenceMatrixBuilder();
+    const resolvedPlan = ResearchPlan(
+      title: 'Verified Topic',
+      pathName: 'academic',
+      depthName: 'high',
+      questions: [
+        ResearchQuestion(
+          id: 'q1',
+          text: 'Bayesian hierarchical priors stabilize seasonal components',
+          focus: 'priors',
+        ),
+      ],
+    );
+    final matrix = builder.build(
+      plan: resolvedPlan,
+      cards: cards.take(1).toList(),
+      isEnglish: true,
+    );
+    expect(matrix.unresolvedClaims, isEmpty);
+    expect(matrix.gapValidation, contains('narrow the declared gap'));
+  });
+
+  test('audit strips unmapped citations and generic filler, then summarises', () {
+    const matrix = EvidenceMatrix(
+      rows: [
+        EvidenceMatrixRow(
+          claim: 'Hierarchical priors stabilize seasonal components',
+          sourceNumbers: [1],
+          status: VerificationStatus.verified,
+          basis: '[1] peer-reviewed full text',
+        ),
+        EvidenceMatrixRow(
+          claim: 'Proposed model',
+          sourceNumbers: [],
+          status: VerificationStatus.proposed,
+          basis: 'formal protocol',
+        ),
+      ],
+      contradictions: [],
+      unresolvedClaims: [],
+      gapValidation: 'ok',
+      noveltyBoundaries: 'ok',
+    );
+
+    const text = '''
+# Paper
+
+## 1. Introduction
+
+In today's rapidly evolving world, this paragraph is generic filler.
+
+## 6. Reproducible Pipeline
+
+```python
+seed = 42
+theta = y_t
+```
+
+## 7. Limitations
+
+A real claim is supported [1] while an invented citation [9] must be flagged.
+''';
+
+    const auditor = ResearchIntegrityAuditor();
+    final outcome = auditor.audit(
+      text: text,
+      drafts: const [text],
+      sourceCount: 1,
+      matrix: matrix,
+      isEnglish: true,
+    );
+
+    expect(outcome.text, isNot(contains('[9]')));
+    expect(outcome.text, contains('[1]'));
+    expect(
+      outcome.text,
+      isNot(contains("In today's rapidly evolving world")),
+    );
+    expect(outcome.unmappedCitationsRemoved, 1);
+    expect(outcome.fillerParagraphsRemoved, 1);
+    expect(outcome.summaryMarkdown, contains('Research Integrity & Verification Summary'));
+    expect(outcome.summaryMarkdown, contains('Citation audit'));
+    expect(outcome.summaryMarkdown, contains('Reproducibility'));
+    expect(outcome.notes.first, contains('Peer-Review & Integrity Audit'));
+  });
+}
