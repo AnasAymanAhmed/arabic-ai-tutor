@@ -880,7 +880,9 @@ class ChatController extends ChangeNotifier {
       ..['researchPrompt'] = prompt
       ..['researchPlan'] = plan
       ..['researchPlanPending'] = false
-      ..['researchPhase'] = 'writing';
+      ..['researchPhase'] = 'writing'
+      ..['researchStartedAt'] = DateTime.now().millisecondsSinceEpoch
+      ..['researchChapters'] = const <Map<String, dynamic>>[];
     _setResearchStage(message, '🚀 بدء تنفيذ الخطة المعتمدة...', generation);
     notifyListeners();
     try {
@@ -898,20 +900,30 @@ class ChatController extends ChangeNotifier {
         evidenceCards: package?.cards ?? const [],
         package: package,
         onProgress: (stage) => _setResearchStage(message, stage, generation),
+        onChaptersUpdate: (chapters) {
+          if (!_isCurrentResearch(chat, message, generation)) return;
+          message['researchChapters'] = chapters;
+          notifyListeners();
+        },
       );
       if (!_isCurrentResearch(chat, message, generation)) return;
+      final chapters = message['researchChapters'] is List
+          ? (message['researchChapters'] as List).whereType<Map>().toList()
+          : const <Map>[];
+      final hasFailedChapters = chapters.any((c) => c['status'] == 'failed');
       message.addAll(result.toMetadata());
       message
         ..['text'] = result.text
         ..['researchStatus'] = null
         ..['researchPlanPending'] = false
-        ..['researchPhase'] = 'completed';
+        ..['researchPhase'] = hasFailedChapters ? 'partial' : 'completed';
       await _saveResearchRun(chat, message, 'completed');
       isLoading = false;
       notifyListeners();
       await AppStorage.saveSession(chat);
     } catch (error) {
       if (!_isCurrentResearch(chat, message, generation)) return;
+      final safeError = ResearchService.sanitizeErrorMessage(error);
       message
         ..['researchStatus'] = null
         ..['researchPlanPending'] = true
@@ -924,7 +936,7 @@ class ChatController extends ChangeNotifier {
       isLoading = false;
       notifyListeners();
       await AppStorage.saveSession(chat);
-      showMessage('تعذر تنفيذ خطة البحث: $error');
+      showMessage('تعذر تنفيذ خطة البحث: $safeError');
     }
   }
 
