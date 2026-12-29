@@ -113,64 +113,72 @@ class ResearchExportService {
     }
 
     final chapters = splitChapters(markdown);
+    final isEnglishPdf = _isPredominantlyEnglish('$title\n$markdown');
+    final pdfDir = isEnglishPdf ? pw.TextDirection.ltr : pw.TextDirection.rtl;
+    final pdfAlign = isEnglishPdf ? pw.TextAlign.left : pw.TextAlign.right;
     document.addPage(
       pw.Page(
         pageFormat: PdfPageFormat.a4,
         theme: _theme(regular, bold),
-        build: (_) => pw.Padding(
-          padding: const pw.EdgeInsets.all(56),
-          child: pw.Column(
-            crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-            mainAxisAlignment: pw.MainAxisAlignment.center,
-            children: [
-              pw.Container(
-                padding: const pw.EdgeInsets.all(22),
-                decoration: pw.BoxDecoration(
-                  border: pw.Border.all(
-                    color: PdfColor(.12, .29, .46),
-                    width: 1.2,
+        build: (_) => pw.Directionality(
+          textDirection: pdfDir,
+          child: pw.Padding(
+            padding: const pw.EdgeInsets.all(56),
+            child: pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+              mainAxisAlignment: pw.MainAxisAlignment.center,
+              children: [
+                pw.Container(
+                  padding: const pw.EdgeInsets.all(22),
+                  decoration: pw.BoxDecoration(
+                    border: pw.Border.all(
+                      color: PdfColor(.12, .29, .46),
+                      width: 1.2,
+                    ),
+                    borderRadius: pw.BorderRadius.circular(10),
                   ),
-                  borderRadius: pw.BorderRadius.circular(10),
+                  child: pw.Column(
+                    children: [
+                      pw.Text(
+                        sanitizeTextForPdf(title),
+                        textDirection: pdfDir,
+                        textAlign: pw.TextAlign.center,
+                        style: pw.TextStyle(
+                          font: bold,
+                          fontSize: 28,
+                          color: PdfColor(.08, .22, .38),
+                          lineSpacing: 6,
+                        ),
+                      ),
+                      pw.SizedBox(height: 18),
+                      pw.Text(
+                        isEnglishPdf
+                            ? 'Prepared by Zakerly Research Engine'
+                            : 'بحث موثق من إعداد ذاكرلي',
+                        textDirection: pdfDir,
+                        textAlign: pw.TextAlign.center,
+                        style: pw.TextStyle(
+                          font: regular,
+                          fontSize: 14,
+                          color: PdfColor(.32, .42, .52),
+                        ),
+                      ),
+                      pw.SizedBox(height: 8),
+                      pw.Text(
+                        _formatDate(DateTime.now()),
+                        textDirection: pdfDir,
+                        textAlign: pw.TextAlign.center,
+                        style: pw.TextStyle(
+                          font: regular,
+                          fontSize: 11,
+                          color: PdfColor(.45, .52, .6),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-                child: pw.Column(
-                  children: [
-                    pw.Text(
-                      title,
-                      textDirection: pw.TextDirection.rtl,
-                      textAlign: pw.TextAlign.center,
-                      style: pw.TextStyle(
-                        font: bold,
-                        fontSize: 28,
-                        color: PdfColor(.08, .22, .38),
-                        lineSpacing: 6,
-                      ),
-                    ),
-                    pw.SizedBox(height: 18),
-                    pw.Text(
-                      'بحث موثق من إعداد ذاكرلي',
-                      textDirection: pw.TextDirection.rtl,
-                      textAlign: pw.TextAlign.center,
-                      style: pw.TextStyle(
-                        font: regular,
-                        fontSize: 14,
-                        color: PdfColor(.32, .42, .52),
-                      ),
-                    ),
-                    pw.SizedBox(height: 8),
-                    pw.Text(
-                      _formatDate(DateTime.now()),
-                      textDirection: pw.TextDirection.rtl,
-                      textAlign: pw.TextAlign.center,
-                      style: pw.TextStyle(
-                        font: regular,
-                        fontSize: 11,
-                        color: PdfColor(.45, .52, .6),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -182,13 +190,13 @@ class ResearchExportService {
           pageFormat: PdfPageFormat.a4,
           margin: const pw.EdgeInsets.fromLTRB(46, 46, 46, 40),
           theme: _theme(regular, bold),
-          textDirection: pw.TextDirection.rtl,
+          textDirection: pdfDir,
           maxPages: 20,
           build: (_) => [
             pw.Text(
-              'فهرس المحتويات',
-              textDirection: pw.TextDirection.rtl,
-              textAlign: pw.TextAlign.right,
+              isEnglishPdf ? 'Table of Contents' : 'فهرس المحتويات',
+              textDirection: pdfDir,
+              textAlign: pdfAlign,
               style: pw.TextStyle(
                 font: bold,
                 fontSize: 20,
@@ -200,9 +208,9 @@ class ResearchExportService {
               pw.Padding(
                 padding: const pw.EdgeInsets.only(bottom: 7),
                 child: pw.Text(
-                  '${index + 1}. ${chapters[index].title}',
-                  textDirection: pw.TextDirection.rtl,
-                  textAlign: pw.TextAlign.right,
+                  '${index + 1}. ${sanitizeTextForPdf(chapters[index].title)}',
+                  textDirection: pdfDir,
+                  textAlign: pdfAlign,
                   style: pw.TextStyle(font: regular, fontSize: 12),
                 ),
               ),
@@ -484,22 +492,67 @@ class ResearchExportService {
     return latin > arabic && latin > 0;
   }
 
-  static String sanitizeTextForPdf(String text) => text
-      .replaceAll('&quot;', '"')
-      .replaceAll('&amp;', '&')
-      .replaceAll('&lt;', '<')
-      .replaceAll('&gt;', '>')
-      .replaceAll('&#39;', "'")
-      .replaceAll('&apos;', "'")
-      .replaceAll('&nbsp;', ' ')
-      .replaceAll(
-        RegExp(r'[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]', unicode: true),
-        '',
-      )
-      .replaceAll(r'$$', '')
-      .replaceAll(r'\[', '')
-      .replaceAll(r'\]', '')
-      .trim();
+  static String sanitizeTextForPdf(String text) {
+    var out = text
+        .replaceAll('&quot;', '"')
+        .replaceAll('&amp;', '&')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&#39;', "'")
+        .replaceAll('&apos;', "'")
+        .replaceAll('&nbsp;', ' ')
+        // Normalize Unicode dashes & non-breaking hyphens that render as ☒ in Cairo
+        .replaceAll(RegExp(r'[\u2010\u2011\u2012\u2013\u2014\u2212]'), '-')
+        // Normalize non-breaking / zero-width spaces
+        .replaceAll('\u00A0', ' ')
+        .replaceAll(RegExp(r'[\u200B\u200C\u200D\uFEFF]'), '')
+        // Strip unsupported emoji/pictograph Unicode ranges
+        .replaceAll(
+          RegExp(r'[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]', unicode: true),
+          '',
+        )
+        // Strip raw LaTeX delimiters
+        .replaceAll(r'$$', '')
+        .replaceAll(r'\[', '')
+        .replaceAll(r'\]', '')
+        .replaceAll(r'$', '');
+    // Convert common LaTeX math macros to clean readable Unicode
+    const latexMap = <String, String>{
+      r'\alpha': 'α',
+      r'\beta': 'β',
+      r'\gamma': 'γ',
+      r'\theta': 'θ',
+      r'\omega': 'ω',
+      r'\sigma': 'σ',
+      r'\pi': 'π',
+      r'\eta': 'η',
+      r'\tau': 'τ',
+      r'\varepsilon': 'ε',
+      r'\epsilon': 'ε',
+      r'\sum': '∑',
+      r'\int': '∫',
+      r'\infty': '∞',
+      r'\approx': '≈',
+      r'\leq': '≤',
+      r'\le': '≤',
+      r'\geq': '≥',
+      r'\ge': '≥',
+      r'\sim': '~',
+      r'\propto': '∝',
+      r'\cdot': '·',
+      r'\mid': '|',
+      r'\mathcal{O}': 'O',
+      r'\hat{R}': 'R̂',
+      r'\ldots': '...',
+      r'\dots': '...',
+      r'\text{N}': 'N',
+      r'\mathbb{I}': 'I',
+    };
+    latexMap.forEach((latex, unicode) {
+      out = out.replaceAll(latex, unicode);
+    });
+    return out.trim();
+  }
 
   static pw.Widget _paragraph(
     String text,
