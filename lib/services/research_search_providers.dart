@@ -227,19 +227,22 @@ class ResearchSearchProviders {
             : null;
         final chunks = grounding is Map ? grounding['groundingChunks'] : null;
         if (chunks is! List) return const [];
-        return [
-          for (final chunk in chunks)
-            if (chunk is Map && chunk['web'] is Map)
-              if (_validUri((chunk['web'] as Map)['uri']?.toString()) != null)
-                ResearchEvidenceCard(
-                  number: 1,
-                  title: ((chunk['web'] as Map)['title']?.toString().trim().isNotEmpty ??
-                          false)
-                      ? (chunk['web'] as Map)['title'].toString().trim()
-                      : (chunk['web'] as Map)['uri'].toString(),
-                  uri: _validUri((chunk['web'] as Map)['uri']?.toString()),
-                ),
-        ];
+        final sources = <ResearchEvidenceCard>[];
+        for (final chunk in chunks) {
+          if (chunk is! Map || chunk['web'] is! Map) continue;
+          final web = chunk['web'] as Map;
+          final uri = _validUri(web['uri']?.toString());
+          if (uri == null) continue;
+          final title = web['title']?.toString().trim();
+          sources.add(
+            ResearchEvidenceCard(
+              number: 1,
+              title: title?.isNotEmpty == true ? title! : uri,
+              uri: uri,
+            ),
+          );
+        }
+        return sources;
       } on Object catch (error) {
         errors.add('Google Search: $error');
       }
