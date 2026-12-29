@@ -227,9 +227,13 @@ class ResearchService {
           'تعذر تحليل الصور باستخدام مفاتيح Google المتاحة: $googleError',
         );
       }
-      return _withFileSources(
-        result,
-        [...liveSources, ...sources],
+      final combined = _withFileSources(result, [...liveSources, ...sources]);
+      return ResearchResult(
+        text: combined.text,
+        sources: combined.sources,
+        verified: combined.verified,
+        provider: combined.provider,
+        evidence: searchResults.evidence,
       );
     }
 
