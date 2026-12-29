@@ -23,6 +23,124 @@ class ResearchSearchResults {
   ].join('\n\n');
 }
 
+/// Curates retrieved references before they reach the evidence drawer.
+///
+/// Providers index the same paper under different identifiers (e.g. PubMed and
+/// arXiv return distinct URLs for one work), so URL-only deduplication leaks
+/// duplicates into the bibliography. Titles are normalized (diacritics,
+/// punctuation, whitespace, casing) and compared with Jaccard similarity over
+/// word sets; anything above [similarityThreshold] is treated as the same work.
+/// Truncated short titles are dropped, and cards most relevant to the search
+/// keywords are preferred when duplicates collapse.
+class ReferenceCurator {
+  const ReferenceCurator({this.similarityThreshold = 0.80});
+
+  final double similarityThreshold;
+
+  static final RegExp _punctuation = RegExp(r'[^\p{L}\p{N}\s]+', unicode: true);
+  static final RegExp _diacritics = RegExp(r'[\u064B-\u0652\u0670\u0640]');
+  static final RegExp _whitespace = RegExp(r'\s+');
+
+  static String normalizeTitle(String title) => title
+      .toLowerCase()
+      .replaceAll(_diacritics, '')
+      .replaceAll(RegExp('[إأآ]'), 'ا')
+      .replaceAll('ى', 'ي')
+      .replaceAll('ؤ', 'و')
+      .replaceAll('ئ', 'ي')
+      .replaceAll('ة', 'ه')
+      .replaceAll(_punctuation, ' ')
+      .replaceAll(_whitespace, ' ')
+      .trim();
+
+  static List<String> titleTokens(String title) => normalizeTitle(title)
+      .split(' ')
+      .where((token) => token.isNotEmpty)
+      .toList(growable: false);
+
+  /// Rejects truncated/placeholder titles that cannot identify a real work.
+  static bool isUsableTitle(String title) {
+    final normalized = normalizeTitle(title);
+    if (normalized.length < 15) return false;
+    return titleTokens(title).length >= 3;
+  }
+
+  static double jaccardSimilarity(String first, String second) {
+    final a = titleTokens(first).toSet();
+    final b = titleTokens(second).toSet();
+    if (a.isEmpty || b.isEmpty) return 0;
+    final intersection = a.intersection(b).length;
+    final union = a.union(b).length;
+    return union == 0 ? 0 : intersection / union;
+  }
+
+  bool isDuplicate(ResearchEvidenceCard first, ResearchEvidenceCard second) {
+    if (ResearchSearchProviders.canonicalKey(first) ==
+        ResearchSearchProviders.canonicalKey(second)) {
+      return true;
+    }
+    final firstTitle = normalizeTitle(first.title);
+    final secondTitle = normalizeTitle(second.title);
+    if (firstTitle.isEmpty || secondTitle.isEmpty) return false;
+    if (firstTitle == secondTitle) return true;
+    return jaccardSimilarity(firstTitle, secondTitle) > similarityThreshold;
+  }
+
+  /// Number of search-keyword tokens present in the card title/content.
+  static int relevanceScore(
+    ResearchEvidenceCard card,
+    ResearchTopicProfile? profile,
+  ) {
+    if (profile == null || profile.keywords.isEmpty) return 0;
+    final haystack =
+        '${card.title} ${card.excerpt ?? ''} ${card.abstractText ?? ''} '
+                '${card.query ?? ''}'
+            .toLowerCase();
+    var score = 0;
+    for (final keyword in profile.keywords) {
+      for (final token in titleTokens(keyword)) {
+        if (token.length >= 3 && haystack.contains(token)) score++;
+      }
+    }
+    return score;
+  }
+
+  /// Drops short/duplicate references, preferring keyword-relevant copies.
+  /// Local file extracts are exempt from the title-length rule because their
+  /// titles are generated from the uploaded filename.
+  List<ResearchEvidenceCard> curate(
+    Iterable<ResearchEvidenceCard> cards, {
+    ResearchTopicProfile? topicProfile,
+    int? limit,
+  }) {
+    final candidates = <({ResearchEvidenceCard card, int index})>[];
+    var index = 0;
+    for (final card in cards) {
+      if (card.type != 'file' && !isUsableTitle(card.title)) continue;
+      candidates.add((card: card, index: index++));
+    }
+    if (topicProfile != null) {
+      candidates.sort((a, b) {
+        final byRelevance = relevanceScore(
+          b.card,
+          topicProfile,
+        ).compareTo(relevanceScore(a.card, topicProfile));
+        return byRelevance != 0 ? byRelevance : a.index.compareTo(b.index);
+      });
+    }
+    final curated = <ResearchEvidenceCard>[];
+    for (final candidate in candidates) {
+      final duplicate = curated.any(
+        (kept) => isDuplicate(kept, candidate.card),
+      );
+      if (duplicate) continue;
+      curated.add(candidate.card);
+      if (limit != null && curated.length >= limit) break;
+    }
+    return curated;
+  }
+}
+
 class _TavilyProfile {
   final String label;
   final List<String> domains;
@@ -262,12 +380,11 @@ class ResearchSearchProviders {
         }
       }
     }
-    final unique = <ResearchEvidenceCard>[];
-    final seen = <String>{};
-    for (final source in sources) {
-      if (seen.add(canonicalKey(source))) unique.add(source);
-      if (unique.length >= targetCards * 2) break;
-    }
+    final unique = const ReferenceCurator().curate(
+      sources,
+      topicProfile: topicProfile,
+      limit: targetCards * 2,
+    );
     return ResearchSearchResults(
       sources: [
         for (var index = 0; index < unique.length; index++)

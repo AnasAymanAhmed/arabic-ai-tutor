@@ -312,6 +312,8 @@ class MessageBubble extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            _buildAssistantHeader(colorScheme, isDark),
+            const SizedBox(height: 6),
             if (text.isEmpty && isStreamingThis)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
@@ -588,6 +590,52 @@ class MessageBubble extends StatelessWidget {
           child: _imageWidget(image),
         ),
       ),
+    );
+  }
+
+  Widget _buildAssistantHeader(ColorScheme colorScheme, bool isDark) {
+    const gradient = LinearGradient(
+      begin: Alignment.topLeft,
+      end: Alignment.bottomRight,
+      colors: [Color(0xFF38BDF8), Color(0xFF818CF8), Color(0xFFA78BFA)],
+    );
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 26,
+          height: 26,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            gradient: gradient,
+            boxShadow: [
+              BoxShadow(
+                color: const Color(0xFF60A5FA).withValues(
+                  alpha: isDark ? 0.28 : 0.18,
+                ),
+                blurRadius: 10,
+                spreadRadius: 0.5,
+              ),
+            ],
+          ),
+          child: const Icon(
+            Icons.auto_awesome_rounded,
+            size: 14,
+            color: Colors.white,
+          ),
+        ),
+        const SizedBox(width: 8),
+        Text(
+          'ذاكرلي',
+          style: TextStyle(
+            fontFamily: 'Cairo',
+            fontSize: 12.5,
+            fontWeight: FontWeight.w700,
+            color: colorScheme.onSurfaceVariant,
+            letterSpacing: 0.2,
+          ),
+        ),
+      ],
     );
   }
 

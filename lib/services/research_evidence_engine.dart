@@ -903,11 +903,20 @@ class EvidenceCollector {
       ...searchCards,
       ..._pdfCards(attachments),
     ];
+    final existingKeys = existingCards
+        .map(ResearchSearchProviders.canonicalKey)
+        .where((key) => key.isNotEmpty)
+        .toSet();
+    final curator = const ReferenceCurator();
     final unique = <ResearchEvidenceCard>[];
-    final seen = <String>{};
     for (final card in merged) {
       final key = ResearchSearchProviders.canonicalKey(card);
-      if (key.isEmpty || !seen.add(key)) continue;
+      if (key.isEmpty) continue;
+      final isExisting = existingKeys.contains(key);
+      if (!isExisting && card.type != 'file' && !ReferenceCurator.isUsableTitle(card.title)) {
+        continue;
+      }
+      if (unique.any((kept) => curator.isDuplicate(kept, card))) continue;
       unique.add(evaluator.evaluate(card));
     }
     unique.sort((a, b) {
@@ -915,13 +924,9 @@ class EvidenceCollector {
       if (byScore != 0) return byScore;
       return (b.year ?? 0).compareTo(a.year ?? 0);
     });
-    final preservedKeys = existingCards
-        .map(ResearchSearchProviders.canonicalKey)
-        .where((key) => key.isNotEmpty)
-        .toSet();
     final preserved = unique
         .where((card) {
-          return preservedKeys.contains(
+          return existingKeys.contains(
             ResearchSearchProviders.canonicalKey(card),
           );
         })

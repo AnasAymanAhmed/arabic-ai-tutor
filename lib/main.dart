@@ -1157,6 +1157,14 @@ class _ChatScreenState extends State<ChatScreen> {
                       subject: _selectedSubject,
                       onQuestionSelected: (question) =>
                           _sendMessage(customText: question),
+                      onSuggestionFill: (question) {
+                        _controller.value = TextEditingValue(
+                          text: question,
+                          selection: TextSelection.collapsed(
+                            offset: question.length,
+                          ),
+                        );
+                      },
                     )
                   : ListView.builder(
                       key: ValueKey('chat-${_activeChat!['id']}'),

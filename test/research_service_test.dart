@@ -591,6 +591,11 @@ Identifiability condition requires ∑ γ_j = 0 across period S.
       );
       expect(section6Prompt, contains('EVIDENCE & VERIFICATION MATRIX'));
       expect(section6Prompt, contains('CITATION & ANTI-FABRICATION LOCK'));
+      expect(section6Prompt, contains('STRICT ANTI-FABRICATION PROTOCOL'));
+      expect(
+        section6Prompt,
+        contains('STRUCTURAL EQUATION ↔ CODE LOCK (NON-NEGOTIABLE)'),
+      );
       expect(
         section6Prompt,
         contains('BEGIN DIRECTLY with self-contained probabilistic'),
