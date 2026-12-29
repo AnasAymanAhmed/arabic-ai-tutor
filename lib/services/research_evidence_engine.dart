@@ -800,6 +800,56 @@ class ResearchPlanner {
     required String pathName,
     required CurriculumMatch? curriculum,
   }) {
+    if (pathName == 'academic') {
+      final latin = RegExp(r'[A-Za-z]').allMatches(topic).length;
+      final arabic = RegExp(r'[\u0600-\u06FF]').allMatches(topic).length;
+      final isEnglish = latin > arabic && latin > 0;
+      return isEnglish
+          ? [
+              ResearchQuestion(
+                id: 'q1',
+                text: '$topic foundational theory survey review definitions',
+                focus: 'Foundational Theory & Surveys',
+              ),
+              ResearchQuestion(
+                id: 'q2',
+                text: '$topic mathematical formulation inference algorithm complexity',
+                focus: 'Mathematical Formulation & Inference Mechanics',
+              ),
+              ResearchQuestion(
+                id: 'q3',
+                text: '$topic empirical benchmark comparative study datasets evaluation',
+                focus: 'Empirical Benchmarks & Comparative Studies',
+              ),
+              ResearchQuestion(
+                id: 'q4',
+                text: '$topic limitations open problems recent advances 2023 2024 2025 2026',
+                focus: 'Recent Frontiers & Open Limitations (2023–2026)',
+              ),
+            ]
+          : [
+              ResearchQuestion(
+                id: 'q1',
+                text: 'الأساس النظري والمسوحات المرجعية والتعريفات الرسمية لـ«$topic»',
+                focus: 'الأساس النظري والمسوحات المرجعية',
+              ),
+              ResearchQuestion(
+                id: 'q2',
+                text: 'الصياغة الرياضية وخوارزميات الاستدلال والتعقيد الحسابي لـ«$topic»',
+                focus: 'الصياغة الرياضية وآليات الاستدلال',
+              ),
+              ResearchQuestion(
+                id: 'q3',
+                text: 'المقارنات المعيارية والتجريبية ومقاييس التقييم في «$topic»',
+                focus: 'المقارنات المعيارية والدراسات التطبيقية',
+              ),
+              ResearchQuestion(
+                id: 'q4',
+                text: 'التطورات الحديثة والقيود المنهجية والفجوات البحثية 2023-2026 في «$topic»',
+                focus: 'الحدود الحديثة والفجوات المفتوحة (2023–2026)',
+              ),
+            ];
+    }
     final questions = <ResearchQuestion>[
       ResearchQuestion(
         id: 'q1',
@@ -822,15 +872,6 @@ class ResearchPlanner {
         focus: 'التطبيقات والتحديات',
       ),
     ];
-    if (pathName == 'academic') {
-      questions.add(
-        ResearchQuestion(
-          id: 'q5',
-          text: 'ما الفجوات البحثية والاتجاهات المستقبلية في «$topic»؟',
-          focus: 'الفجوات والاتجاهات',
-        ),
-      );
-    }
     for (final concept in (curriculum?.concepts ?? const []).take(2)) {
       questions.add(
         ResearchQuestion(
