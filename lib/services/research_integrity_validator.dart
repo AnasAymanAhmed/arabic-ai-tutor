@@ -37,11 +37,102 @@ class CitationAuditResult {
   }
 }
 
+/// Deterministic data-flow audit for the PyMC pipeline in Section 6.
+class DataFlowAuditResult {
+  final bool applicable;
+  final List<String> issues;
+  final List<String> checks;
+
+  const DataFlowAuditResult({
+    this.applicable = false,
+    this.issues = const [],
+    this.checks = const [],
+  });
+
+  bool get passed => !applicable || issues.isEmpty;
+
+  String get status => !applicable ? 'N/A' : (passed ? 'PASS' : 'FAIL');
+
+  String get statusLine {
+    if (!applicable) {
+      return 'N/A — no PyMC code block detected; Stan equation audit applies.';
+    }
+    if (passed) {
+      return 'PASS — observed= present; R_mat, Q_cov, sigma_e and step are all '
+          'used after their definition lines.';
+    }
+    return 'FAIL — ${issues.join('; ')}';
+  }
+
+  String get evidenceReason {
+    if (!applicable) return statusLine;
+    return checks.isEmpty ? statusLine : checks.join('; ');
+  }
+}
+
+class _VariableFlow {
+  final bool defined;
+  final bool usedLater;
+  final int? definitionLine;
+  final int? usageLine;
+
+  const _VariableFlow({
+    required this.defined,
+    required this.usedLater,
+    required this.definitionLine,
+    required this.usageLine,
+  });
+
+  String get describe {
+    if (!defined) return 'missing definition';
+    if (!usedLater) {
+      return 'defined at line ${definitionLine! + 1} but never used later';
+    }
+    return 'defined at line ${definitionLine! + 1}, used at line '
+        '${usageLine! + 1}';
+  }
+}
+
+/// Guards against presenting simulated diagnostics as executed results.
+class ExecutedMetricsAuditResult {
+  final List<String> violations;
+  final List<String> quotedSources;
+
+  const ExecutedMetricsAuditResult({
+    this.violations = const [],
+    this.quotedSources = const [],
+  });
+
+  bool get passed => violations.isEmpty;
+
+  String get status => passed ? 'PASS' : 'WARN';
+
+  String get statusLine {
+    if (passed) {
+      return 'PASS — numeric ESS/R̂/CRPS/MASE values appear only as targets or '
+          'as values quoted from a verified [N].';
+    }
+    return 'WARN — ${violations.length} metric value(s) are presented as '
+        'executed results without a [N] source: ${violations.join(' | ')}';
+  }
+}
+
 /// Deterministic equation↔code audit for Section 6 (Stan/PyMC).
 class EquationCodeAuditResult {
   final List<String> issues;
+  final DataFlowAuditResult dataFlow;
+  final String modelStructure;
+  final String modelStructureStatus;
+  final String modelStructureEvidence;
 
-  const EquationCodeAuditResult({this.issues = const []});
+  const EquationCodeAuditResult({
+    this.issues = const [],
+    this.dataFlow = const DataFlowAuditResult(),
+    this.modelStructure = 'unknown',
+    this.modelStructureStatus = 'N/A',
+    this.modelStructureEvidence = 'No additive/multiplicative equation was '
+        'detected in Sections 2, 3 or 6.',
+  });
 
   bool get passed => issues.isEmpty;
 
@@ -51,10 +142,14 @@ class EquationCodeAuditResult {
   /// is reported as a static protocol check — never a bare PASS.
   String get reproducibility => 'PROTOCOL & STATICALLY VERIFIED';
 
+  String get executionClassification =>
+      'STATICALLY VERIFIED (No Live Runtime Execution)';
+
   String get statusLine {
     if (passed) {
       return 'PASS — standard functions only, seasonal/trend parameters enter '
-          'the likelihood, additive structure preserved.';
+          'the likelihood, additive structure preserved, and the PyMC data-flow '
+          'audit passed (or was not applicable).';
     }
     return 'FAIL — ${issues.join('; ')}';
   }
@@ -159,8 +254,10 @@ class AcademicIntegrityValidator {
   EquationCodeAuditResult auditEquationCode({
     required String sectionTwo,
     required String sectionSix,
+    String sectionThree = '',
   }) {
     final issues = <String>[];
+    final evidence = <String>[];
     final code = _extractCode(sectionSix);
     if (code.trim().isEmpty) {
       return const EquationCodeAuditResult(
@@ -194,14 +291,344 @@ class AcademicIntegrityValidator {
         );
       }
     }
+    evidence.add(
+      'functions: ${defined.isEmpty ? 'none declared' : defined.join(', ')}; '
+      'distributions: ${_calledDistributions(code).join(', ')}',
+    );
+
+    final dataFlow = _auditPyMCDataFlowRaw(code);
+    if (dataFlow.applicable) {
+      issues.addAll(dataFlow.issues);
+      evidence.add('PyMC data-flow: ${dataFlow.statusLine}');
+    } else {
+      evidence.add('PyMC data-flow: not applicable (Stan/other backend)');
+    }
+
+    final structureTwo = detectModelStructure(sectionTwo);
+    final structureThree = detectModelStructure(sectionThree);
+    final structureSix = detectModelStructure(code);
+    var structureStatus = 'PASS';
+    final structureNotes = <String>[
+      'Section 2=$structureTwo',
+      if (sectionThree.trim().isNotEmpty) 'Section 3=$structureThree',
+      'Section 6=$structureSix',
+    ];
+    final explicitTransform = _hasExplicitLogTransform(
+      '$sectionTwo\n$sectionThree\n$sectionSix',
+    );
+    bool mismatch(String a, String b) =>
+        a != 'unknown' && b != 'unknown' && a != b;
+    final threeDetail =
+        structureThree == 'mixed' ? ' — additive + multiplicative terms' : '';
+    final sixDetail =
+        structureSix == 'mixed' ? ' — additive + multiplicative terms' : '';
+    if (!explicitTransform) {
+      if (mismatch(structureTwo, structureThree)) {
+        structureStatus = 'FAIL';
+        issues.add(
+          'model structure changed from Section 2 ($structureTwo) to '
+          'Section 3 ($structureThree$threeDetail) without an explicit, proven '
+          'log/link transform',
+        );
+      }
+      if (mismatch(structureTwo, structureSix)) {
+        structureStatus = 'FAIL';
+        issues.add(
+          'model structure changed from Section 2 ($structureTwo) to the '
+          'Section 6 code ($structureSix$sixDetail) without an explicit, '
+          'proven log/link transform',
+        );
+      }
+    } else {
+      structureNotes.add('explicit log/link transform declared');
+    }
     if (_isAdditiveSectionTwo(sectionTwo) &&
-        _codeUsesUnprovenMultiplicativeLink(code)) {
+        _codeUsesUnprovenMultiplicativeLink(code) &&
+        !explicitTransform) {
       issues.add(
         'additive structure from Section 2 was converted to a multiplicative '
         'link without an explicit, proven log transform',
       );
     }
-    return EquationCodeAuditResult(issues: List<String>.unmodifiable(issues));
+    final structureEvidence =
+        '${structureNotes.join('; ')}. ${evidence.join('; ')}. Detected '
+        'structures are compared deterministically from additive (+) vs '
+        'multiplicative (*, ×, ·) operators in equations that mention y, μ, θ, '
+        'seasonal or trend terms.';
+
+    return EquationCodeAuditResult(
+      issues: List<String>.unmodifiable(issues),
+      dataFlow: dataFlow,
+      modelStructure: structureTwo,
+      modelStructureStatus: structureStatus,
+      modelStructureEvidence: structureEvidence,
+    );
+  }
+
+  /// Statically compares the additive/multiplicative structure stated in
+  /// Sections 2, 3 and 6. Returns `additive`, `multiplicative`, `mixed` or
+  /// `unknown`.
+  static String detectModelStructure(String text) {
+    final lsh =
+        r'(?:y(?:_t)?|mu(?:_t)?|μ(?:_t)?|θ(?:_t)?|theta(?:_t)?|state(?:_t)?)';
+    final component =
+        r'(?:season\w*|gamma\w*|γ\w*|trend\w*|theta|θ|state|mu|'
+        r'varepsilon|ε|eta|η|alpha|α)';
+    final additiveMean = RegExp(
+      '(?<![A-Za-z0-9_])$lsh\\s*(?:\\[[^\\]]*\\])?\\s*(?:=|~)[^=\\n]*\\+'
+      '[^=\\n]*$component',
+      caseSensitive: false,
+      multiLine: true,
+    );
+    final multiplicativeMean = RegExp(
+      '(?<![A-Za-z0-9_])$lsh\\s*(?:\\[[^\\]]*\\])?\\s*(?:=|~)[^\\n]*'
+      '(?:(?:theta|θ|state|mu|y)\\s*[*×·]\\s*$component|'
+      '$component\\s*[*×·]\\s*(?:theta|θ|state|mu|y)|'
+      '\\\\times|\\\\cdot)',
+      caseSensitive: false,
+      multiLine: true,
+    );
+    final additive = additiveMean.hasMatch(text);
+    final multiplicative = multiplicativeMean.hasMatch(text);
+    if (additive && multiplicative) return 'mixed';
+    if (multiplicative) return 'multiplicative';
+    if (additive) return 'additive';
+    return 'unknown';
+  }
+
+  static bool _hasExplicitLogTransform(String text) {
+    return RegExp(
+      r'log\s*transform|logarithmic\s+transform|link\s+function|'
+      r'transformation\s+logarithmique|تحويل\s+لوغاريتمي|دالة\s+الربط|'
+      r'\\log\s*\(|\bln\s*\(',
+      caseSensitive: false,
+    ).hasMatch(text);
+  }
+
+  static const List<String> _pyMCRequiredVariables = [
+    'R_mat',
+    'Q_cov',
+    'sigma_e',
+    'step',
+  ];
+
+  static bool _isPyMCCode(String code) {
+    final lower = code.toLowerCase();
+    return lower.contains('pymc') ||
+        RegExp(
+          r'\bpm\.(?:Model|Normal|StudentT|Laplace|Cauchy|HalfNormal|Data|'
+          r'Deterministic|MvNormal|sample|Categorical|Dirichlet)\b',
+        ).hasMatch(code);
+  }
+
+  /// Data-flow audit for the PyMC pipeline: the model must be connected to the
+  /// data (`observed=`), implement the state transition (scan), and every
+  /// declared state covariance / observation-noise / transition variable must
+  /// be consumed on a later line instead of being declared and abandoned.
+  DataFlowAuditResult auditPyMCDataFlow(String sectionSix) =>
+      _auditPyMCDataFlowRaw(_extractCode(sectionSix));
+
+  DataFlowAuditResult _auditPyMCDataFlowRaw(String code) {
+    if (!_isPyMCCode(code)) return const DataFlowAuditResult();
+    final issues = <String>[];
+    final checks = <String>[];
+    final lines = code.split('\n');
+
+    final hasScan =
+        RegExp(r'\b(?:pytensor|pt|theano)\s*\.\s*scan\s*\(').hasMatch(code) ||
+        RegExp(r'(?<![\w.])scan\s*\(').hasMatch(code);
+    checks.add('state transition scan: ${hasScan ? 'present' : 'missing'}');
+    if (!hasScan) {
+      issues.add(
+        'state transition is not implemented with pytensor.scan (or an '
+        'equivalent scan)',
+      );
+    }
+
+    final hasObserved =
+        RegExp(r'\bobserved\s*=\s*[A-Za-z_]\w*').hasMatch(code);
+    checks.add('observed=: ${hasObserved ? 'present' : 'missing'}');
+    if (!hasObserved) {
+      issues.add(
+        'PyMC likelihood is missing `observed=` so the model is not connected '
+        'to the data',
+      );
+    }
+
+    final hasYObs = RegExp(
+      r'''pm\.(?:Normal|StudentT|Laplace|Cauchy|SkewNormal)\s*\(\s*'''
+      r'''(?:"y_obs"|'y_obs'|y_obs)''',
+    ).hasMatch(code);
+    checks.add('pm.Normal("y_obs", ...): ${hasYObs ? 'present' : 'missing'}');
+    if (!hasYObs) {
+      issues.add(
+        'PyMC likelihood `pm.Normal("y_obs", mu=..., sigma=..., observed=y)` '
+        'was not found',
+      );
+    }
+
+    for (final variable in _pyMCRequiredVariables) {
+      final result = _variableFlow(variable, lines);
+      checks.add('$variable: ${result.describe}');
+      if (!result.defined) {
+        issues.add('required PyMC variable `$variable` is not defined');
+      } else if (!result.usedLater) {
+        issues.add(
+          'required PyMC variable `$variable` is defined but never used in a '
+          'later line (defined-but-unused variable)',
+        );
+      }
+    }
+
+    for (final variable in _pyMCSeasonalVariables(code)) {
+      final result = _variableFlow(variable, lines);
+      if (result.defined && !result.usedLater) {
+        issues.add(
+          'seasonal/trend variable `$variable` is defined but never enters the '
+          'expectation, variance or likelihood on a later line',
+        );
+        checks.add('$variable: defined but unused');
+      } else {
+        checks.add('$variable: ${result.describe}');
+      }
+    }
+
+    final usesTabs = RegExp(r'^\t', multiLine: true).hasMatch(code);
+    checks.add(
+      'Python indentation: ${usesTabs ? 'tabs detected (must be 4 spaces)' : '4-space style'}',
+    );
+    if (usesTabs) {
+      issues.add(
+        'Python code uses tab indentation; use standard 4-space indentation '
+        'so the pipeline is reproducible',
+      );
+    }
+
+    return DataFlowAuditResult(
+      applicable: true,
+      issues: List<String>.unmodifiable(issues),
+      checks: List<String>.unmodifiable(checks),
+    );
+  }
+
+  static Set<String> _pyMCSeasonalVariables(String code) {
+    final names = <String>{};
+    for (final match in RegExp(
+      r'''pm\.\w+\s*\(\s*["']([A-Za-z_]\w*)["']''',
+    ).allMatches(code)) {
+      final name = match.group(1)!;
+      final lower = name.toLowerCase();
+      if (lower.contains('season') ||
+          lower.contains('gamma') ||
+          lower.contains('trend')) {
+        names.add(name);
+      }
+    }
+    for (final match in RegExp(
+      r'^\s*([A-Za-z_]\w*)\s*=\s*[^=\n]+',
+      multiLine: true,
+    ).allMatches(code)) {
+      final name = match.group(1)!;
+      final lower = name.toLowerCase();
+      if (lower.contains('season') ||
+          lower.contains('gamma') ||
+          lower.contains('trend')) {
+        names.add(name);
+      }
+    }
+    return names;
+  }
+
+  static _VariableFlow _variableFlow(String variable, List<String> lines) {
+    final word = RegExp(
+      '(?<![A-Za-z0-9_])${RegExp.escape(variable)}(?![A-Za-z0-9_])',
+    );
+    final definitions = <RegExp>[
+      RegExp('^\\s*${RegExp.escape(variable)}\\s*(?::[^=\\n]+)?='),
+      RegExp('^\\s*def\\s+${RegExp.escape(variable)}\\s*\\('),
+      RegExp(
+        'pm\\.\\w+\\s*\\(\\s*["\']${RegExp.escape(variable)}["\']',
+      ),
+    ];
+    final matches = <int>[];
+    int? defLine;
+    for (var index = 0; index < lines.length; index++) {
+      final line = lines[index];
+      if (!word.hasMatch(line)) continue;
+      matches.add(index);
+      if (defLine == null && definitions.any((pattern) => pattern.hasMatch(line))) {
+        defLine = index;
+      }
+    }
+    if (matches.isEmpty) {
+      return const _VariableFlow(
+        defined: false,
+        usedLater: false,
+        definitionLine: null,
+        usageLine: null,
+      );
+    }
+    if (defLine == null) {
+      for (final index in matches) {
+        if (RegExp(r'^\s*def\s+\w+\s*\(').hasMatch(lines[index])) {
+          defLine = index;
+          break;
+        }
+      }
+    }
+    int? usageLine;
+    for (final index in matches) {
+      if (index == defLine) continue;
+      final line = lines[index];
+      final isAnotherDefinition =
+          definitions.any((pattern) => pattern.hasMatch(line));
+      if (isAnotherDefinition) continue;
+      usageLine = index;
+      break;
+    }
+    return _VariableFlow(
+      defined: defLine != null,
+      usedLater: usageLine != null,
+      definitionLine: defLine,
+      usageLine: usageLine,
+    );
+  }
+
+  /// Deterministic guard against fabricated runtime diagnostics. Values may be
+  /// stated as target acceptance criteria (e.g. R̂ < 1.01) or quoted verbatim
+  /// from a verified [N]; anything else is flagged.
+  ExecutedMetricsAuditResult auditReportedMetrics(String text) {
+    final metricPattern = RegExp(
+      r'(?:ESS(?:_bulk|_tail)?|R\s*hat|R\u0302|R̂|CRPS|MASE|ELPD[\s-]*LOO)'
+      r'\s*(?:=|≈|:|≥|≤|<|>)\s*\d[\d.,]*',
+      caseSensitive: false,
+    );
+    final targetWords = RegExp(
+      r'target|threshold|acceptance|expected|theoretical|'
+      r'المستهدف|عتبة|معيار\s+القبول|الهدف|نظري|متوقع',
+      caseSensitive: false,
+    );
+    final citation = RegExp(r'\[\d+\]');
+    final violations = <String>[];
+    final quoted = <String>[];
+    for (final line in text.split('\n')) {
+      final match = metricPattern.firstMatch(line);
+      if (match == null) continue;
+      final trimmed = line.trim();
+      if (citation.hasMatch(trimmed)) {
+        quoted.add(trimmed);
+        continue;
+      }
+      if (targetWords.hasMatch(trimmed) ||
+          RegExp(r'(?:<|>|≤|≥|≈)').hasMatch(match.group(0)!)) {
+        continue;
+      }
+      violations.add(trimmed);
+    }
+    return ExecutedMetricsAuditResult(
+      violations: List<String>.unmodifiable(violations),
+      quotedSources: List<String>.unmodifiable(quoted),
+    );
   }
 
   static String _extractCode(String sectionSix) {
@@ -310,64 +737,208 @@ class AcademicIntegrityValidator {
 
   static bool _codeUsesUnprovenMultiplicativeLink(String code) {
     final assignment = RegExp(
-      r'(?:mu|mean|eta|mu_t|lambda)\s*(?:\[[^\]]*\])?\s*=\s*[^;\n]*\*[^;\n]*'
-      r'(?:season|gamma|trend)',
+      r'(?:mu|mean|eta|mu_t|lambda)\s*(?:\[[^\]]*\])?\s*=\s*[^;\n]*'
+      r'(?:(?:theta|θ|state|mu|y)\s*[*×·]\s*(?:season\w*|gamma\w*|γ\w*|trend\w*)|'
+      r'(?:season\w*|gamma\w*|γ\w*|trend\w*)\s*[*×·]\s*(?:theta|θ|state|mu|y))',
       caseSensitive: false,
     );
     return assignment.hasMatch(code);
   }
 
-  /// Builds the deterministic rows for the integrity summary table.
+  /// Builds the deterministic rows for the integrity summary table. Every row
+  /// carries the evidence and reason behind its PASS/WARN/FAIL status.
   String buildSummaryMarkdown({
     required CitationAuditResult citations,
     required EquationCodeAuditResult? equation,
     required bool isEnglish,
     required int unmappedCitations,
     required int fillerParagraphsRemoved,
+    ExecutedMetricsAuditResult metrics = const ExecutedMetricsAuditResult(),
   }) {
-    final buffer = StringBuffer();
     final eq = equation;
-    if (isEnglish) {
-      buffer
-        ..writeln('## Research Integrity & Verification Summary')
-        ..writeln()
-        ..writeln('| Audit Dimension | Result |')
-        ..writeln('| --- | --- |')
-        ..writeln(
-          '| Citation audit | ${citations.statusLine} |',
-        )
-        ..writeln(
-          '| Verified / Supported claims | ${citations.vouched} |',
-        )
-        ..writeln('| Contested claims | ${citations.contested} |')
-        ..writeln('| Unverified claims | ${citations.unverified} |')
-        ..writeln('| Unmapped citations removed | $unmappedCitations |')
-        ..writeln('| Filler paragraphs removed | $fillerParagraphsRemoved |')
-        ..writeln(
-          '| Equation ↔ code consistency | ${eq?.statusLine ?? 'NOT AUDITED — Section 6 code missing.'} |',
-        )
-        ..writeln(
-          '| Reproducibility | ${eq?.reproducibility ?? 'PROTOCOL & STATICALLY VERIFIED'} |',
-        );
-    } else {
-      buffer
-        ..writeln('## ملخص النزاهة والتحقق العلمي')
-        ..writeln()
-        ..writeln('| بُعد التدقيق | النتيجة |')
-        ..writeln('| --- | --- |')
-        ..writeln('| تدقيق الإحالات | ${citations.statusLine} |')
-        ..writeln('| ادعاءات موثقة / مدعومة | ${citations.vouched} |')
-        ..writeln('| ادعاءات متعارضة | ${citations.contested} |')
-        ..writeln('| ادعاءات غير موثقة | ${citations.unverified} |')
-        ..writeln('| إحالات غير مطابقة أُزيلت | $unmappedCitations |')
-        ..writeln('| فقرات حشو محذوفة | $fillerParagraphsRemoved |')
-        ..writeln(
-          '| اتساق المعادلات مع الشفرة | ${eq?.statusLine ?? 'لم يُدقَّق — شفرة القسم السادس غير موجودة.'} |',
-        )
-        ..writeln(
-          '| إعادة الإنتاج | ${eq?.reproducibility ?? 'PROTOCOL & STATICALLY VERIFIED'} |',
-        );
-    }
-    return buffer.toString().trimRight();
+    final citationEvidence = citations.passed
+        ? 'Inline tags: Verified=${citations.verified}, '
+              'Supported=${citations.supported}, contested=0, unverified=0, '
+              'unmapped=0; vouched claims=${citations.vouched} > 0.'
+        : 'Failing counts — contested=${citations.contested}, '
+              'unverified=${citations.unverified}, '
+              'unmapped=${citations.unmappedCitations}, '
+              'vouched=${citations.vouched} (need vouched>0 and all others 0).';
+    final rows = <IntegritySummaryRow>[
+      IntegritySummaryRow(
+        dimensionEn: 'Citation audit',
+        dimensionAr: 'تدقيق الإحالات',
+        result: citations.statusLine,
+        evidenceEn: citationEvidence,
+        evidenceAr: citationEvidence,
+      ),
+      IntegritySummaryRow(
+        dimensionEn: 'Verified / Supported claims',
+        dimensionAr: 'ادعاءات موثقة / مدعومة',
+        result: '${citations.vouched}',
+        evidenceEn: 'Counted from inline [Verified]/[Supported] tags, falling '
+            'back to the Evidence Matrix rows when the writer emitted no tags.',
+        evidenceAr: 'معدودة من وسوم [Verified]/[Supported] داخل النص، مع '
+            'الرجوع إلى صفوف مصفوفة الأدلة عند غياب الوسوم.',
+      ),
+      IntegritySummaryRow(
+        dimensionEn: 'Contested claims',
+        dimensionAr: 'ادعاءات متعارضة',
+        result: '${citations.contested}',
+        evidenceEn: 'Contested claims must remain zero for a PASS.',
+        evidenceAr: 'يجب أن تبقى الادعاءات المتعارضة صفرًا لتحقيق PASS.',
+      ),
+      IntegritySummaryRow(
+        dimensionEn: 'Unverified claims',
+        dimensionAr: 'ادعاءات غير موثقة',
+        result: '${citations.unverified}',
+        evidenceEn: 'Unverified claims must remain zero for a PASS.',
+        evidenceAr: 'يجب أن تبقى الادعاءات غير الموثقة صفرًا لتحقيق PASS.',
+      ),
+      IntegritySummaryRow(
+        dimensionEn: 'Unmapped citations removed',
+        dimensionAr: 'إحالات غير مطابقة أُزيلت',
+        result: '$unmappedCitations',
+        evidenceEn: 'Citations outside the verified [1]..[N] range were removed '
+            'deterministically before assembly.',
+        evidenceAr: 'أُزيلت الإحالات الواقعة خارج النطاق الموثق [1]..[N] '
+            'حتميًا قبل تجميع النص.',
+      ),
+      IntegritySummaryRow(
+        dimensionEn: 'Filler paragraphs removed',
+        dimensionAr: 'فقرات حشو محذوفة',
+        result: '$fillerParagraphsRemoved',
+        evidenceEn: 'Generic opener paragraphs (<45 words, no citation or '
+            'equation) were stripped.',
+        evidenceAr: 'حُذفت فقرات الافتتاح العامة (أقل من 45 كلمة، بلا إحالة أو '
+            'معادلة).',
+      ),
+      IntegritySummaryRow(
+        dimensionEn: 'Equation ↔ code consistency',
+        dimensionAr: 'اتساق المعادلات مع الشفرة',
+        result: eq?.statusLine ??
+            'NOT AUDITED — Section 6 code missing.',
+        evidenceEn: eq == null
+            ? 'No extractable Section 6 code block.'
+            : eq.issues.isEmpty
+            ? 'All distribution names are standard, every declared seasonal '
+                  'parameter enters the likelihood, and no unproven '
+                  'multiplicative link was found.'
+            : 'Issues: ${eq.issues.join('; ')}.',
+        evidenceAr: eq == null
+            ? 'لا توجد كتلة شفرة قابلة للاستخراج في القسم السادس.'
+            : 'النتيجة: ${eq.status}. التفاصيل: ${eq.issues.isEmpty ? 'لا مشكلات' : eq.issues.join('؛ ')}.',
+      ),
+      IntegritySummaryRow(
+        dimensionEn: 'PyMC data-flow audit',
+        dimensionAr: 'تدقيق تدفق بيانات PyMC',
+        result: eq?.dataFlow.status ?? 'N/A',
+        evidenceEn: eq?.dataFlow.evidenceReason ??
+            'No PyMC code block was audited.',
+        evidenceAr: eq?.dataFlow.evidenceReason ??
+            'لم تُدقَّق أي كتلة شفرة PyMC.',
+      ),
+      IntegritySummaryRow(
+        dimensionEn: 'Model structure consistency (2/3/6)',
+        dimensionAr: 'اتساق بنية النموذج (2/3/6)',
+        result: eq?.modelStructureStatus ?? 'N/A',
+        evidenceEn: eq?.modelStructureEvidence ??
+            'No model structure could be compared.',
+        evidenceAr: eq?.modelStructureEvidence ??
+            'تعذرت مقارنة بنية النموذج.',
+      ),
+      IntegritySummaryRow(
+        dimensionEn: 'Reproducibility',
+        dimensionAr: 'إعادة الإنتاج',
+        result: eq?.reproducibility ?? 'PROTOCOL & STATICALLY VERIFIED',
+        evidenceEn: 'Static protocol inspection only: no Stan compilation, '
+            'PyMC execution, MCMC sampling or ArviZ run occurred.',
+        evidenceAr: 'فحص بروتوكول ساكن فقط: لم يحدث تجميع Stan ولا تنفيذ PyMC '
+            'ولا أخذ عينات MCMC ولا تشغيل ArviZ.',
+      ),
+      IntegritySummaryRow(
+        dimensionEn: 'Execution mode',
+        dimensionAr: 'نمط التنفيذ',
+        result: 'STATICALLY VERIFIED (No Live Runtime Execution)',
+        evidenceEn: 'No live runtime execution occurred; every result below is '
+            'a static verification outcome, not a measured experiment.',
+        evidenceAr: 'لم يحدث تنفيذ فعلي؛ كل نتيجة أدناه حصيلة تحقق ساكن وليست '
+            'تجربة مقاسة.',
+      ),
+      IntegritySummaryRow(
+        dimensionEn: 'Target acceptance criteria',
+        dimensionAr: 'معايير القبول المستهدفة',
+        result: 'TARGETS ONLY — NOT EXECUTED',
+        evidenceEn: 'R̂ < 1.01, ESS_bulk > 400, interval coverage ≈ 0.90 and '
+            'CRPS/ELPD-LOO/MASE are acceptance targets; numeric values are '
+            'allowed only when quoted verbatim from a verified [N].',
+        evidenceAr: 'R̂ < 1.01 وESS_bulk > 400 وتغطية الفترة ≈ 0.90 و'
+            'CRPS/ELPD-LOO/MASE معايير قبول مستهدفة؛ ولا يُسمح بقيم رقمية إلا '
+            'إذا نُقلت حرفيًا من مرجع موثق [N].',
+      ),
+      IntegritySummaryRow(
+        dimensionEn: 'Reported-results guard',
+        dimensionAr: 'حارس النتائج المعلنة',
+        result: metrics.statusLine,
+        evidenceEn: metrics.passed
+            ? 'No unquoted ESS/R̂/CRPS/MASE diagnostic was presented as an '
+                  'executed measurement.'
+            : 'Unquoted or non-target metric rows detected; they must be '
+                  'relabelled as targets or attributed to a [N] source.',
+        evidenceAr: metrics.passed
+            ? 'لم تُعرض أي قيمة ESS/R̂/CRPS/MASE دون إحالة كأنها قياس منفذ.'
+            : 'رُصدت قيم مقاييس دون إحالة أو دون سياق هدف؛ يجب إعادة تصنيفها '
+                  'كأهداف أو نسبتها إلى مصدر [N].',
+      ),
+    ];
+    return renderIntegrityTable(rows, isEnglish: isEnglish);
   }
 }
+
+class IntegritySummaryRow {
+  final String dimensionEn;
+  final String dimensionAr;
+  final String result;
+  final String evidenceEn;
+  final String evidenceAr;
+
+  const IntegritySummaryRow({
+    required this.dimensionEn,
+    required this.dimensionAr,
+    required this.result,
+    required this.evidenceEn,
+    required this.evidenceAr,
+  });
+}
+
+String renderIntegrityTable(
+  List<IntegritySummaryRow> rows, {
+  required bool isEnglish,
+}) {
+  final buffer = StringBuffer();
+  buffer.writeln(
+    isEnglish
+        ? '## Research Integrity & Verification Summary'
+        : '## ملخص النزاهة والتحقق العلمي',
+  );
+  buffer.writeln();
+  buffer.writeln(
+    isEnglish
+        ? '| Audit Dimension | Result | Audit Evidence & Reason |'
+        : '| بُعد التدقيق | النتيجة | الدليل والسبب |',
+  );
+  buffer.writeln('| --- | --- | --- |');
+  for (final row in rows) {
+    buffer.writeln(
+      '| ${isEnglish ? row.dimensionEn : row.dimensionAr} | '
+      '${_tableCell(row.result)} | '
+      '${_tableCell(isEnglish ? row.evidenceEn : row.evidenceAr)} |',
+    );
+  }
+  return buffer.toString().trimRight();
+}
+
+String _tableCell(String value) => value
+    .replaceAll('|', '\\|')
+    .replaceAll('\n', ' ')
+    .trim();
