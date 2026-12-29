@@ -403,10 +403,7 @@ class ResearchService {
     }
 
     progress('🏛️ استكشاف أكاديمي سريع: تفكيك السؤال...');
-    final match = await _curriculum.find(prompt);
-    if (match != null) {
-      progress('📚 ربط الموضوع بالمنهج: ${match.label}');
-    }
+    const CurriculumMatch? match = null;
     final profile = await _normalizeTopic(prompt, keys, onProgress: progress);
     final subject = profile.subject;
     final questions = _planner.buildQuestions(
@@ -584,10 +581,12 @@ class ResearchService {
     }
 
     progress('🧭 تحليل الموضوع وتفكيك الأسئلة البحثية...');
-    final match = await _curriculum.find(prompt);
+    final match = path == ResearchPath.school
+        ? await _curriculum.find(prompt)
+        : null;
     if (match != null) {
       progress('📚 الموضوع مرتبط بالمنهج: ${match.label}');
-    } else {
+    } else if (path == ResearchPath.school) {
       progress('📚 الموضوع خارج المنهج؛ الاعتماد على مصادر خارجية موثقة.');
     }
     final profile = await _normalizeTopic(prompt, keys, onProgress: progress);
@@ -1053,22 +1052,31 @@ class ResearchService {
         .where((title) => title != chapter.title)
         .map((title) => '- $title')
         .join('\n');
+    final isEnglish = detectReportLanguage(topic) == 'en';
+    final effectiveMatch = path == ResearchPath.school ? match : null;
     final user = [
+      if (isEnglish)
+        'LANGUAGE REQUIREMENT: Write the ENTIRE chapter (heading, prose, analysis, tables, and captions) in formal, publication-grade English. Do NOT output Arabic text.'
+      else
+        'اكتب الفصل كاملًا باللغة العربية الفصحى الأكاديمية الرصينة.',
       'الموضوع العام للبحث: $topic',
       'هذا هو الفصل ${index + 1} من $total.',
       'عنوان الفصل: ${chapter.title}',
       if (chapter.focus.trim().isNotEmpty) 'تركيز الفصل: ${chapter.focus.trim()}',
       if (otherTitles.isNotEmpty)
         'عناوين بقية الفصول (للتكامل فقط، لا تكرر محتواها):\n$otherTitles',
-      if (match != null)
-        match.promptBlock
-      else
+      if (effectiveMatch != null)
+        effectiveMatch.promptBlock
+      else if (path == ResearchPath.school)
         'الموضوع خارج منهج الصف الأول الثانوي؛ اعتمد على المصادر الخارجية دون حشو.',
       evidenceBlock,
       'اكتب بين $minWords و$maxWords كلمة لهذا الفصل.',
       'ابدأ بعنوان الفصل بصيغة Markdown: ## ${chapter.title}',
       _formattingRules(path, depth),
-      'لا تكتب قائمة مصادر أو مراجع في نهاية الفصل؛ ستُضاف تلقائيًا من درج الأدلة.',
+      if (isEnglish)
+        'Do NOT include a References/Bibliography section at the end of this chapter; it will be generated automatically.'
+      else
+        'لا تكتب قائمة مصادر أو مراجع في نهاية الفصل؛ ستُضاف تلقائيًا من درج الأدلة.',
       'لا تكتب أسئلة مناقشة ولا تحذيرات وهمية ولا عبارات مثل [بدون مؤلف].',
     ].join('\n\n');
     return _completeWithFallback(
@@ -1279,6 +1287,20 @@ class ResearchService {
   /// Tries every healthy provider/key/model for one completion. A failing
   /// provider or key is marked temporarily unhealthy for the current run so
   /// parallel chapter writers fail over instead of crashing together.
+  static String detectReportLanguage(String prompt) {
+    final lower = prompt.toLowerCase();
+    if (lower.contains('بالعربي') ||
+        lower.contains('بالعربية') ||
+        lower.contains('in arabic')) {
+      return 'ar';
+    }
+    final latinCount = RegExp(r'[A-Za-z]').allMatches(prompt).length;
+    final arabicCount = RegExp(r'[\u0600-\u06FF]').allMatches(prompt).length;
+    final total = latinCount + arabicCount;
+    if (total == 0) return 'ar';
+    return (latinCount / total) > 0.60 ? 'en' : 'ar';
+  }
+
   static String sanitizeErrorMessage(Object error) =>
       error.toString().replaceAll(RegExp(r'key=[^&\s]+'), 'key=***');
 

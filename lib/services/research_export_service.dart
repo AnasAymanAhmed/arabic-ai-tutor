@@ -478,20 +478,47 @@ class ResearchExportService {
     }
   }
 
+  static bool _isPredominantlyEnglish(String text) {
+    final latin = RegExp(r'[A-Za-z]').allMatches(text).length;
+    final arabic = RegExp(r'[\u0600-\u06FF]').allMatches(text).length;
+    return latin > arabic && latin > 0;
+  }
+
+  static String sanitizeTextForPdf(String text) => text
+      .replaceAll('&quot;', '"')
+      .replaceAll('&amp;', '&')
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&#39;', "'")
+      .replaceAll('&apos;', "'")
+      .replaceAll('&nbsp;', ' ')
+      .replaceAll(
+        RegExp(r'[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]', unicode: true),
+        '',
+      )
+      .replaceAll(r'$$', '')
+      .replaceAll(r'\[', '')
+      .replaceAll(r'\]', '')
+      .trim();
+
   static pw.Widget _paragraph(
     String text,
     pw.Font font, {
     bool slideMode = false,
-  }) => pw.Text(
-    text,
-    textDirection: pw.TextDirection.rtl,
-    textAlign: pw.TextAlign.right,
-    style: pw.TextStyle(
-      font: font,
-      fontSize: slideMode ? 10 : 11,
-      lineSpacing: slideMode ? 2 : 4,
-    ),
-  );
+  }) {
+    final clean = sanitizeTextForPdf(text);
+    final isLtr = _isPredominantlyEnglish(clean);
+    return pw.Text(
+      clean,
+      textDirection: isLtr ? pw.TextDirection.ltr : pw.TextDirection.rtl,
+      textAlign: isLtr ? pw.TextAlign.left : pw.TextAlign.right,
+      style: pw.TextStyle(
+        font: font,
+        fontSize: slideMode ? 10 : 11,
+        lineSpacing: slideMode ? 2 : 4,
+      ),
+    );
+  }
 
   static pw.Widget? _tableWidget(
     md.Element element,
@@ -576,7 +603,7 @@ class ResearchExportService {
   );
 
   static String _plainText(md.Node node) {
-    if (node is md.Text) return node.text;
+    if (node is md.Text) return sanitizeTextForPdf(node.text);
     if (node is! md.Element) return '';
     if (node.tag == 'br') return '\n';
     final children = node.children?.map(_plainText).join() ?? '';
