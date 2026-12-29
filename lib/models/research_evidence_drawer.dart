@@ -189,7 +189,7 @@ class ResearchEvidenceCard {
 
   String toPromptBlock({int budget = researchCardContentBudget}) {
     final buffer = StringBuffer()
-      ..writeln('[${number}] $title')
+      ..writeln('[$number] $title')
       ..writeln('النوع: $typeLabel • $kindLabel');
     final cleanAuthors = authors
         .map((author) => author.trim())
@@ -209,20 +209,39 @@ class ResearchEvidenceCard {
     return buffer.toString().trimRight();
   }
 
-  /// Deterministic reference line built only from stored metadata. It never
-  /// invents an author or a placeholder such as `[بدون مؤلف]`.
+  /// Deterministic reference line built only from stored metadata, following
+  /// the unified format `[N] Authors (Year). Title. Venue. DOI/arXiv/URL`.
+  /// It never invents an author or a placeholder such as `[بدون مؤلف]`.
   String toReference({bool markdownLink = false}) {
-    final parts = <String>[];
     final cleanAuthors = authors
         .map((author) => author.trim())
         .where((author) => author.isNotEmpty && author != '[بدون مؤلف]')
         .take(8)
         .toList(growable: false);
-    if (cleanAuthors.isNotEmpty) {
-      parts.add('${cleanAuthors.join('، ')}.');
-    }
     var cleanTitle = title.trim().replaceAll('[بدون مؤلف]', '').trim();
     if (cleanTitle.isEmpty) cleanTitle = 'مصدر موثق';
+    final latin = RegExp(r'[A-Za-z]')
+        .allMatches('${cleanAuthors.join(' ')} $cleanTitle')
+        .length;
+    final arabic = RegExp(r'[\u0600-\u06FF]')
+        .allMatches('${cleanAuthors.join(' ')} $cleanTitle')
+        .length;
+    final isEnglishEntry = latin > arabic && latin > 0;
+
+    final parts = <String>[];
+    if (cleanAuthors.isNotEmpty) {
+      parts.add(
+        '${cleanAuthors.join(isEnglishEntry ? ', ' : '، ')} ${year == null ? '' : '($year).'}'
+            .trim(),
+      );
+    } else if (type == 'file') {
+      parts.add(
+        isEnglishEntry ? 'Uploaded user file' : 'ملف المستخدم المرفوع',
+      );
+      if (year != null) parts.add('($year).');
+    } else if (year != null) {
+      parts.add('($year).');
+    }
     if (!cleanTitle.endsWith('.') &&
         !cleanTitle.endsWith('؟') &&
         !cleanTitle.endsWith('!')) {
@@ -232,18 +251,19 @@ class ResearchEvidenceCard {
     if (venue != null && venue!.trim().isNotEmpty) {
       parts.add('${venue!.trim()}.');
     }
-    if (year != null) parts.add('($year).');
     var line = '[$number] ${parts.join(' ')}'.trim();
     if (uri != null && uri!.trim().isNotEmpty) {
       final link = uri!.trim();
-      final label = ResearchText.decodeUrl(link);
-      final latin = RegExp(r'[A-Za-z]').allMatches(line).length;
-      final arabic = RegExp(r'[\u0600-\u06FF]').allMatches(line).length;
-      final isEnglishEntry = latin > arabic && latin > 0;
-      if (isEnglishEntry) {
-        line = '$line\n($label)';
+      final decoded = ResearchText.decodeUrl(link);
+      final idType = link.contains('doi.org')
+          ? 'DOI'
+          : link.contains('arxiv.org')
+          ? 'arXiv'
+          : 'URL';
+      if (markdownLink && !isEnglishEntry) {
+        line = '$line [$idType]($link)';
       } else {
-        line = markdownLink ? '$line [الرابط]($link)' : '$line $label';
+        line = '$line $idType: $decoded';
       }
     } else if (type == 'file') {
       line = '$line (ملف المستخدم المرفوع: ${title.trim()})';

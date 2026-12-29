@@ -190,4 +190,53 @@ A real claim is supported [1] while an invented citation [9] must be flagged.
     expect(outcome.summaryMarkdown, contains('Reproducibility'));
     expect(outcome.notes.first, contains('Peer-Review & Integrity Audit'));
   });
+
+  test('relabels fabricated diagnostics as unexecuted target criteria', () {
+    const matrix = EvidenceMatrix(
+      rows: [
+        EvidenceMatrixRow(
+          claim: 'Hierarchical priors stabilize seasonal components',
+          sourceNumbers: [1],
+          status: VerificationStatus.verified,
+          basis: '[1] peer-reviewed full text',
+        ),
+      ],
+      contradictions: [],
+      unresolvedClaims: [],
+      gapValidation: 'ok',
+      noveltyBoundaries: 'ok',
+    );
+    const text = '''
+# Paper
+
+## 5. Simulation
+
+Our sampler achieved ESS = 5000 and R̂ = 1.00.
+
+## 7. Limitations
+
+A real claim is supported [1].
+''';
+    const auditor = ResearchIntegrityAuditor();
+    final outcome = auditor.audit(
+      text: text,
+      drafts: const [text],
+      sourceCount: 1,
+      matrix: matrix,
+      isEnglish: true,
+    );
+    expect(
+      outcome.text,
+      contains(
+        'ESS = 5000 and R̂ = 1.00. '
+        '(Target Acceptance Criterion — Not Executed)',
+      ),
+    );
+    expect(outcome.summaryMarkdown, contains('Reported-results guard'));
+    expect(outcome.summaryMarkdown, contains('WARN'));
+    expect(
+      outcome.notes.join(' '),
+      contains('relabelled as Target Acceptance Criteria'),
+    );
+  });
 }

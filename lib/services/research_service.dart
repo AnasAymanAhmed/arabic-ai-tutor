@@ -155,6 +155,195 @@ class ResearchSource {
   );
 }
 
+/// Canonical mathematical contract extracted from Section 2 and injected into
+/// Sections 3, 5 and 6 so the observation equation, state equation, symbols and
+/// additive/multiplicative structure cannot drift between chapters.
+class CanonicalEquationContract {
+  final String observationEquation;
+  final String stateEquation;
+  final List<String> symbols;
+  final String modelStructure;
+  final bool isComplete;
+
+  const CanonicalEquationContract({
+    required this.observationEquation,
+    required this.stateEquation,
+    required this.symbols,
+    required this.modelStructure,
+    required this.isComplete,
+  });
+
+  static const CanonicalEquationContract empty = CanonicalEquationContract(
+    observationEquation: '',
+    stateEquation: '',
+    symbols: [],
+    modelStructure: 'unknown',
+    isComplete: false,
+  );
+
+  static CanonicalEquationContract extract(
+    String sectionTwo, {
+    bool isEnglish = false,
+  }) {
+    final lines = sectionTwo
+        .replaceAll('\r\n', '\n')
+        .split('\n')
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty && !line.startsWith('#'))
+        .toList(growable: false);
+
+    String clean(String line) => line
+        .replaceAll(RegExp(r'^[-*•>]\s*'), '')
+        .replaceAll(
+          RegExp(
+            r'^(?:observation|measurement|state|transition)\s*'
+            r'(?:equation)?\s*[:：-]\s*',
+            caseSensitive: false,
+          ),
+          '',
+        )
+        .replaceAll(
+          RegExp(r'^معادلة\s+(?:المشاهدة|الحالة|الانتقال)\s*[:：-]\s*'),
+          '',
+        )
+        .replaceAll(RegExp(r'^(?:\\\[|\$\$|\\\(|\\begin\{[^}]+\})'), '')
+        .replaceAll(RegExp(r'(?:\\\]|\$\$|\\\)|\\end\{[^}]+\})$'), '')
+        .replaceAll('**', '')
+        .trim();
+
+    final observation = RegExp(
+      r'^(?:\\\[|\$\$)?\s*(?:y(?:_|\{)?\{?t\}?|y\s*\(t\)|y)\s*=',
+      caseSensitive: false,
+    );
+    final state = RegExp(
+      r'^(?:\\\[|\$\$)?\s*(?:θ|theta|α|alpha|β|beta|x|s|z|state|h)'
+      r'(?:_|\{)?\{?t\}?(?:\+1)?\}?\s*=',
+      caseSensitive: false,
+    );
+    var observationEquation = '';
+    var stateEquation = '';
+    for (final rawLine in lines) {
+      final line = clean(rawLine);
+      if (line.length < 6 || !line.contains('=')) continue;
+      if (observationEquation.isEmpty && observation.hasMatch(line)) {
+        observationEquation = line;
+      } else if (stateEquation.isEmpty && state.hasMatch(line)) {
+        stateEquation = line;
+      }
+    }
+    if (observationEquation.isEmpty) {
+      final fallback = ResearchService.extractStructuralEquation(
+        sectionTwo,
+        isEnglish: isEnglish,
+      );
+      if (fallback.trim().isNotEmpty &&
+          !fallback.toLowerCase().contains('see the observation')) {
+        observationEquation = fallback.split('\n').first.trim();
+      }
+    }
+    final structure = AcademicIntegrityValidator.detectModelStructure(
+      sectionTwo,
+    );
+    final symbolSource = '$observationEquation $stateEquation';
+    final symbols = <String>{};
+    final tokenPattern = RegExp(
+      r'(?:\\?[A-Za-zΑ-ω][A-Za-z0-9]*(?:_|\{)?[A-Za-z0-9,]*\}?|[θγαμβσεηλπρτϕ])',
+      unicode: true,
+    );
+    const stop = {
+      'log',
+      'exp',
+      'sin',
+      'cos',
+      'sum',
+      'frac',
+      'sqrt',
+      'normal',
+      'varepsilon',
+    };
+    for (final match in tokenPattern.allMatches(symbolSource)) {
+      final token = match.group(0)!.replaceAll('\\', '').trim();
+      if (token.isEmpty) continue;
+      if (stop.contains(token.toLowerCase())) continue;
+      symbols.add(token);
+      if (symbols.length >= 16) break;
+    }
+    return CanonicalEquationContract(
+      observationEquation: observationEquation,
+      stateEquation: stateEquation,
+      symbols: symbols.toList(growable: false),
+      modelStructure: structure,
+      isComplete: observationEquation.isNotEmpty,
+    );
+  }
+
+  String get _structureLabel {
+    return switch (modelStructure) {
+      'additive' => 'ADDITIVE (+)',
+      'multiplicative' => 'MULTIPLICATIVE (×)',
+      'mixed' => 'MIXED (additive and multiplicative terms)',
+      _ => 'UNSPECIFIED',
+    };
+  }
+
+  String toPromptBlock({required bool isEnglish}) {
+    if (!isComplete) {
+      return isEnglish
+          ? 'CANONICAL EQUATION CONTRACT: Section 2 did not expose a complete '
+                'observation/state contract. Reuse the closest equations already '
+                'stated and do NOT invent new symbols or change the structure.'
+          : 'عقد المعادلة الموحّد: لم يعرض القسم الثاني عقدًا كاملًا لمعادلة '
+                'المشاهدة/الحالة. أعد استخدام أقرب الصيغ المذكورة، ويُحظر '
+                'اختراع رموز جديدة أو تغيير البنية.';
+    }
+    final symbolsText = symbols.isEmpty
+        ? (isEnglish ? 'as defined in Section 2' : 'كما عُرّفت في القسم الثاني')
+        : symbols.join(', ');
+    if (isEnglish) {
+      return 'CANONICAL EQUATION CONTRACT (LOCKED FROM SECTION 2 — REUSE '
+          'VERBATIM IN THIS SECTION):\n'
+          'Observation equation: $observationEquation\n'
+          '${stateEquation.isEmpty ? '' : 'State equation: $stateEquation\n'}'
+          'Approved symbols: $symbolsText\n'
+          'Model structure: $_structureLabel\n'
+          'MANDATORY STRUCTURE LOCK: Do NOT convert the model to a different '
+          'structure (for example additive → multiplicative). If a different '
+          'structure is genuinely required, derive and prove the explicit '
+          'log/link transform first; otherwise the change is a hard integrity '
+          'failure. Any symbol not listed here must be defined before use.';
+    }
+    return 'عقد المعادلة الموحّد (مثبّت من القسم الثاني — أعد استخدامه حرفيًا في '
+        'هذا القسم):\n'
+        'معادلة المشاهدة: $observationEquation\n'
+        '${stateEquation.isEmpty ? '' : 'معادلة الحالة: $stateEquation\n'}'
+        'الرموز المعتمدة: $symbolsText\n'
+        'بنية النموذج: $_structureLabel\n'
+        'قفل البنية الإجباري: يُحظر تحويل النموذج إلى بنية مختلفة (مثل تحويل '
+        'الجمعي إلى ضربي). وإذا كان تغيير البنية ضروريًا فعلًا، فيجب اشتقاق '
+        'وإثبات التحويل اللوغاريتمي/دالة الربط صراحةً أولًا؛ وإلا يُعدّ التغيير '
+        'فشلًا قاطعًا في النزاهة. وأي رمز غير مذكور هنا يجب تعريفه قبل استخدامه.';
+  }
+
+  String toStructureLock({required bool isEnglish}) {
+    if (modelStructure == 'unknown') {
+      return isEnglish
+          ? 'STRUCTURE LOCK: preserve the mathematical structure stated in '
+                'Section 2. Do not switch between additive and multiplicative '
+                'forms without an explicit, proven log/link transform.'
+          : 'قفل البنية: حافظ على البنية الرياضية المذكورة في القسم الثاني، '
+                'ويُحظر الانتقال بين الصيغة الجمعية والضربية دون تحويل '
+                'لوغاريتمي/دالة ربط صريحة ومُثبتة.';
+    }
+    return isEnglish
+        ? 'STRUCTURE LOCK: Section 2 fixes the model as $_structureLabel. '
+              'Do not change it in this section without an explicit, proven '
+              'log/link transform.'
+        : 'قفل البنية: يثبّت القسم الثاني النموذج كـ $_structureLabel. '
+              'لا تغيّرها في هذا القسم دون تحويل لوغاريتمي/دالة ربط صريحة '
+              'ومُثبتة.';
+  }
+}
+
 class ResearchResult {
   final String text;
   final List<ResearchSource> sources;
@@ -719,6 +908,7 @@ class ResearchService {
       includeOpenAlex: path == ResearchPath.academic,
       includeGoogle: keys.google.isNotEmpty,
       snowball: isAcademicHigh,
+      strictAcademic: isAcademicHigh,
       attachments: attachments,
       onProgress: progress,
     );
@@ -781,6 +971,7 @@ class ResearchService {
         includeOpenAlex: path == ResearchPath.academic,
         includeGoogle: keys.google.isNotEmpty,
         snowball: isAcademicHigh,
+        strictAcademic: isAcademicHigh,
         onProgress: progress,
       );
       final expandedCards = isAcademicHigh
@@ -905,11 +1096,25 @@ class ResearchService {
       onProgress?.call(stage);
     }
 
+    final strictAcademicReferences =
+        path == ResearchPath.academic && depth == ResearchDepth.high;
     var basePackage = package;
     if (basePackage == null) {
-      final cards = evidenceCards.isNotEmpty
+      final rawCards = evidenceCards.isNotEmpty
           ? ResearchEvidenceDrawer(evidenceCards).cards
           : _cardsFromSources(sources);
+      final cards = strictAcademicReferences
+          ? ResearchEvidenceDrawer(
+              rawCards.where(ReferenceCurator.isEligibleStrictReference),
+            ).cards
+          : rawCards;
+      if (strictAcademicReferences && cards.length != rawCards.length) {
+        progress(
+          '🧾 تدقيق ببليوغرافي صارم: استُبعدت '
+          '${rawCards.length - cards.length} مرجعًا بلا مؤلفين/سنة أو خارج '
+          'نطاق السلاسل الزمنية والنماذج الهرمية والاستدلال البايزي.',
+        );
+      }
       final basePlan = ResearchPlan.fromMarkdown(
         plan,
         topic: prompt,
@@ -1068,6 +1273,10 @@ class ResearchService {
         drafts[entry.key] = entry.value;
       }
     }
+    var canonicalContract = CanonicalEquationContract.extract(
+      drafts[1] ?? '',
+      isEnglish: isEnglishReport,
+    );
     Object? lastChapterError;
 
     Future<void> runChapter(int index, {bool recovery = false}) async {
@@ -1099,10 +1308,16 @@ class ResearchService {
       );
       try {
         final structuralEquation = isAcademicHigh && index == 5
-            ? extractStructuralEquation(
-                drafts[1] ?? '',
-                isEnglish: isEnglishReport,
-              )
+            ? (canonicalContract.isComplete
+                  ? [
+                      canonicalContract.observationEquation,
+                      if (canonicalContract.stateEquation.trim().isNotEmpty)
+                        canonicalContract.stateEquation,
+                    ].join('\n')
+                  : extractStructuralEquation(
+                      drafts[1] ?? '',
+                      isEnglish: isEnglishReport,
+                    ))
             : '';
         var text = await _writeChapter(
           topic: prompt,
@@ -1121,6 +1336,7 @@ class ResearchService {
               .toList(growable: false),
           notationContract: notationContract,
           evidenceMatrix: evidenceMatrixBlock,
+          canonicalContract: canonicalContract,
           structuralEquation: structuralEquation,
           preferredProviderOverride: recovery ? preferred : null,
           timeout: recovery ? _recoveryChapterTimeout : null,
@@ -1134,6 +1350,7 @@ class ResearchService {
           final equationAudit = const AcademicIntegrityValidator()
               .auditEquationCode(
                 sectionTwo: drafts[1] ?? '',
+                sectionThree: drafts[2] ?? '',
                 sectionSix: text,
               );
           if (!equationAudit.passed) {
@@ -1159,6 +1376,7 @@ class ResearchService {
                   .toList(growable: false),
               notationContract: notationContract,
               evidenceMatrix: evidenceMatrixBlock,
+              canonicalContract: canonicalContract,
               structuralEquation: structuralEquation,
               revisionFeedback: equationAudit.issues.join('; '),
               preferredProviderOverride: recovery ? preferred : null,
@@ -1172,6 +1390,7 @@ class ResearchService {
             final recheck = const AcademicIntegrityValidator()
                 .auditEquationCode(
                   sectionTwo: drafts[1] ?? '',
+                  sectionThree: drafts[2] ?? '',
                   sectionSix: text,
                 );
             if (!recheck.passed) {
@@ -1231,6 +1450,21 @@ class ResearchService {
             isEnglishReport
                 ? '🔒 Notation & Assumption Lock extracted from Sections 1–2.'
                 : '🔒 تم تثبيت ملخص الرموز والافتراضات من القسمين 1–2 لبقية الفصول.',
+          );
+        }
+        canonicalContract = CanonicalEquationContract.extract(
+          drafts[1] ?? '',
+          isEnglish: isEnglishReport,
+        );
+        if (canonicalContract.isComplete) {
+          progress(
+            isEnglishReport
+                ? '🔗 Canonical equation contract locked from Section 2 '
+                      '(${canonicalContract.modelStructure}) and injected into '
+                      'Sections 3, 5 and 6.'
+                : '🔗 تم تثبيت عقد المعادلة الموحّد من القسم الثاني '
+                      '(${canonicalContract.modelStructure}) وحقنه في الأقسام '
+                      '3 و5 و6.',
           );
         }
       }
@@ -1447,6 +1681,8 @@ class ResearchService {
       includeTavily: keys.tavily.isNotEmpty,
       includeOpenAlex: path == ResearchPath.academic,
       includeGoogle: keys.google.isNotEmpty,
+      strictAcademic: path == ResearchPath.academic &&
+          depth == ResearchDepth.high,
       onProgress: progress,
     );
     if (expansion.cards.length <= package.cards.length) {
@@ -1500,6 +1736,8 @@ class ResearchService {
     required List<String> planTitles,
     String notationContract = '',
     String evidenceMatrix = '',
+    CanonicalEquationContract canonicalContract =
+        CanonicalEquationContract.empty,
     String structuralEquation = '',
     String? revisionFeedback,
     ResearchProvider? preferredProviderOverride,
@@ -1550,6 +1788,10 @@ class ResearchService {
         isEnglish
             ? 'EVIDENCE & VERIFICATION MATRIX (map claims to these exact [k] only):\n$evidenceMatrix'
             : 'مصفوفة الأدلة والتحقق (اربط الادعاءات بهذه الأرقام [k] فقط):\n$evidenceMatrix',
+      if (isAcademicHigh && index >= 2)
+        (index == 2 || index == 4 || index == 5)
+            ? canonicalContract.toPromptBlock(isEnglish: isEnglish)
+            : canonicalContract.toStructureLock(isEnglish: isEnglish),
       if (isAcademicHigh)
         isEnglish
             ? 'CITATION & ANTI-FABRICATION LOCK:\n'
@@ -1737,14 +1979,30 @@ class ResearchService {
           '- Copy this equation VERBATIM as a comment at the very top of the Stan/PyMC code block.\n'
           '- Do NOT change the mathematical structure (e.g. converting the additive model + into a multiplicative model *) unless Section 2 explicitly states and proves the corresponding log/link transform.\n'
           '- Use ONLY standard built-in functions (normal, student_t, log_mix, cauchy, gamma, normal_lpdf). Any undefined helper (e.g. smn_normal) is a hard failure.\n'
-          '- Every seasonal/trend variable declared in parameters or transformed parameters (e.g. season1, season2, gamma) MUST enter a likelihood statement (~ or target +=) with dimensions matching y.';
+          '- Every seasonal/trend variable declared in parameters or transformed parameters (e.g. season1, season2, gamma) MUST enter a likelihood statement (~ or target +=) with dimensions matching y.\n\n'
+          'EXECUTABLE PyMC DATA-FLOW REQUIREMENTS (STATIC AUDIT ENFORCED):\n'
+          '- First code line: `# Requirements: pymc>=5.10, pytensor>=2.18, numpy>=1.26, arviz>=0.17`.\n'
+          '- Set `RANDOM_SEED = 42` and define `generate_synthetic_multiseasonal_data(seed=42)`; the script must run standalone with no external data file.\n'
+          '- Implement the state transition explicitly with `pytensor.scan` (or an equivalent scan over time).\n'
+          '- Define and then actually USE `R_mat`, `Q_cov`, `sigma_e`, and `step` after their definition lines; the audit fails any defined-but-unused variable.\n'
+          '- Every matrix and seasonal component MUST enter the expectation `mu` or the variance construction.\n'
+          '- Close the model with `pm.Normal("y_obs", mu=mu, sigma=sigma_e, observed=y)` (observed= is mandatory).\n'
+          '- Use standard 4-space Python indentation.';
     }
     return 'قفل المعادلة الهيكلية مع الشفرة (إجباري):\n'
         'المعادلة الهيكلية الرئيسية المستخرجة من القسم الثاني هي:\n$locked\n'
         '- انسخ هذه المعادلة حرفيًا كتعليق في أعلى كود Stan / PyMC مباشرة.\n'
         '- يُمنع منعًا باتًا تغيير البنية الرياضية (مثل تحويل النموذج الجمعي + إلى ضربي *) دون تحويل لوغاريتمي صريح ومُثبت في القسم الثاني.\n'
         '- استخدم فقط الدوال القياسية المدمجة (normal, student_t, log_mix, cauchy, gamma, normal_lpdf)، وأي دالة غير معرّفة (مثل smn_normal) تُعدّ فشلًا قاطعًا.\n'
-        '- كل متغير موسمي أو اتجاهي يُعرّف في parameters أو transformed parameters (مثل season1, season2, gamma) يجب أن يدخل فعليًا في معادلة الاحتمالية (~ أو target +=) بأبعاد متطابقة مع y.';
+        '- كل متغير موسمي أو اتجاهي يُعرّف في parameters أو transformed parameters (مثل season1, season2, gamma) يجب أن يدخل فعليًا في معادلة الاحتمالية (~ أو target +=) بأبعاد متطابقة مع y.\n\n'
+        'متطلبات تدفق بيانات PyMC القابلة للتنفيذ (يتحقق منها تدقيق ساكن):\n'
+        '- أول سطر في الشفرة: `# Requirements: pymc>=5.10, pytensor>=2.18, numpy>=1.26, arviz>=0.17`.\n'
+        '- اضبط `RANDOM_SEED = 42` وعرّف `generate_synthetic_multiseasonal_data(seed=42)`؛ ويجب أن يعمل السكربت مستقلًا دون أي ملف بيانات خارجي.\n'
+        '- نفّذ انتقال الحالة صراحةً بـ `pytensor.scan` (أو scan مكافئ على الزمن).\n'
+        '- عرّف `R_mat` و`Q_cov` و`sigma_e` و`step` ثم استخدمها فعليًا في سطور لاحقة؛ ويفشل التدقيق أي متغير معرّف دون استخدام.\n'
+        '- يجب أن تدخل كل مصفوفة وكل مكوّن موسمي في بناء التوقع `mu` أو التباين.\n'
+        '- أغلق النموذج بـ `pm.Normal("y_obs", mu=mu, sigma=sigma_e, observed=y)` (و`observed=` إجباري).\n'
+        '- التزم بمسافات بادئة قياسية 4 مسافات في Python.';
   }
 
   /// Pulls the main structural equation (observation/state equation) out of
@@ -1793,22 +2051,22 @@ class ResearchService {
     if (isEnglish) {
       final roles = <String>[
         'EXCLUSIVE ROLE (Section 1 — Problem Formulation, Literature Gap & Unified Notation): Open with a concise 150-220 word Structured Academic Abstract, formalize core research questions, identify unresolved methodological/empirical gaps, and define the canonical mathematical notation. End with a compact dimensionality-contract table (Symbol | Dimension/Type | Meaning) that locks notation for all 7 sections.',
-        'EXCLUSIVE ROLE (Section 2 — Mathematical & Hierarchical Model Specification): Specify exact observation and state equations, parameter spaces, prior specifications, and structural assumptions using clean Unicode math. State the NECESSARY AND SUFFICIENT IDENTIFIABILITY CONDITIONS explicitly for every model component — e.g. zero-sum constraints (∑ γ_{j,s} = 0), harmonic frequency separation that prevents linear aliasing among seasonal terms, and hierarchical variance constraints that pin the prior scale — then prove identifiability with a FULL PROOF (not a proof sketch): link the rank of the design/information matrix to each constraint, show the constrained parameter space is non-singular, and verify the resulting posterior is proper. Include at least one numbered Proposition/Lemma with explicit assumptions and a dimensional check, then lock the global notation and dimensionality contract that Sections 3–7 must reuse verbatim.',
-        'EXCLUSIVE ROLE (Section 3 — Posterior Inference & Computational Algorithms): Derive conditional distributions and MCMC/HMC or variational inference algorithms (with step-by-step pseudocode), convergence properties, and exact computational complexity O(·). Present derivations as numbered Propositions/Lemmas with proof sketches and dimensional checks. Do not repeat Section 1–2 definitions.',
-        'EXCLUSIVE ROLE (Section 4 — Methodological Comparison & Trade-Off Matrix): Build a rigorous comparison matrix against competing baseline models across uncertainty quantification, missing data handling, scalability, robustness, and interpretability. Explicitly address contradictory evidence and trade-offs from the Evidence Matrix rather than only confirming evidence.',
-        'EXCLUSIVE ROLE (Section 5 — Simulation Design & Empirical Validation Protocol): Present synthetic data stress-test scenarios as a formal protocol (data-generating process, priors, fixed seeds, evaluation metrics CRPS, ELPD-LOO, MASE, interval coverage, R̂, ESS). Never report invented numbers as executed results; any cited empirical figure must come verbatim from a verified [k] with dataset attribution.',
-        'EXCLUSIVE ROLE (Section 6 — Reproducible Implementation Pipeline): BEGIN DIRECTLY with self-contained probabilistic programming code (PyMC or Stan) — do NOT open with a bulleted recap of Sections 1–5. Use the exact mathematical symbols locked in Section 2, explicit priors, fixed random seeds, and complete hyperparameter/data-preprocessing specifications. Add short inline comments mapping each equation to its code line, followed by a brief equation↔code consistency note.',
+        'EXCLUSIVE ROLE (Section 2 — Mathematical & Hierarchical Model Specification): Specify exact observation and state equations, parameter spaces, prior specifications, and structural assumptions using clean Unicode math. State the NECESSARY AND SUFFICIENT IDENTIFIABILITY CONDITIONS explicitly for every model component as Assumptions A1–A3: (A1) sum-to-zero seasonal constraints ∑_{j} γ_{j,s} = 0 for every seasonal layer; (A2) harmonic frequency separation 2π k₁/S₁ ≠ 2π k₂/S₂ for all admissible integer harmonics, so no two seasonal components alias linearly; (A3) full column rank of the design matrix X, rank(X) = p. Then prove identifiability with a FULL PROOF (not a proof sketch): link each of A1–A3 to the information matrix, show the constrained Fisher/design information matrix is non-singular (no flat directions), show the constrained parameter space is non-singular, and verify the resulting posterior is proper. Include at least one numbered Proposition/Lemma with explicit assumptions and a dimensional check, then lock the global notation and dimensionality contract that Sections 3–7 must reuse verbatim.',
+        'EXCLUSIVE ROLE (Section 3 — Posterior Inference & Computational Algorithms): Derive conditional distributions and MCMC/HMC or variational inference algorithms (with step-by-step pseudocode), convergence properties, and exact computational complexity O(·). For convergence, state the geometric-ergodicity argument with exact conditions: a compactness/small-set condition and a Foster–Lyapunov drift condition (write the drift function and the drift inequality explicitly). If the complete analytic proof is not obtained, title the result exactly “Conditional Proof Sketch (Under Regularity Assumptions)” and never present it as an unconditional theorem. Present derivations as numbered Propositions/Lemmas with proof sketches and dimensional checks. Do not repeat Section 1–2 definitions.',
+        'EXCLUSIVE ROLE (Section 4 — Methodological Comparison & Trade-Off Matrix): Build a rigorous comparison matrix against competing baseline models across uncertainty quantification, missing data handling, scalability, robustness, and interpretability. Every comparative claim MUST carry a direct [N] citation and state the comparison conditions (dataset, forecast horizon, model specification, evaluation metric) in the same sentence or table cell. If no verified source supports a comparison, label it “Theoretical — Not Empirically Compared” and cite nothing. Explicitly address contradictory evidence and trade-offs from the Evidence Matrix rather than only confirming evidence.',
+        'EXCLUSIVE ROLE (Section 5 — Simulation Design & Empirical Validation Protocol): Present synthetic data stress-test scenarios as a formal protocol (data-generating process, priors, fixed seeds, evaluation metrics CRPS, ELPD-LOO, MASE, interval coverage, R̂, ESS). Every model-comparison claim MUST carry a direct [N] citation with its comparison conditions. Never report invented numbers as executed results; report diagnostics only as Target Acceptance Criteria unless the value is quoted verbatim from a verified [k] with dataset attribution.',
+        'EXCLUSIVE ROLE (Section 6 — Reproducible Implementation Pipeline): BEGIN DIRECTLY with self-contained probabilistic programming code (PyMC preferred; Stan acceptable) — do NOT open with a bulleted recap of Sections 1–5. The code MUST start with `# Requirements: pymc>=5.10, pytensor>=2.18, numpy>=1.26, arviz>=0.17`, set `RANDOM_SEED = 42`, and define `generate_synthetic_multiseasonal_data(seed=42)` so no external file is needed. Implement the actual state transition with `pytensor.scan` (or an equivalent scan), and make every declared matrix/variable (`R_mat`, `Q_cov`, `sigma_e`, `step`, and the seasonal components) enter the expectation/variance construction and the final likelihood `pm.Normal("y_obs", mu=mu, sigma=sigma_e, observed=y)`. Leave no defined variable unused and use standard 4-space Python indentation. Use the exact mathematical symbols locked in Section 2, explicit priors, and complete hyperparameter/data-preprocessing specifications. Add short inline comments mapping each equation to its code line, followed by a brief equation↔code consistency note.',
         'EXCLUSIVE ROLE (Section 7 — Critical Limitations & Open Research Frontiers): Explicitly diagnose methodological weaknesses, approximation biases, identifiability bottlenecks, and reproducibility limits, then present concrete future research directions in a structured table. Keep claims within the verified [1]..[N] bibliography.',
       ];
       return roles[index % roles.length];
     }
     final rolesAr = <String>[
       'الدور الحصري (القسم 1 — صياغة الإشكالية والفجوة البحثية وميثاق الرموز الموحّد): ابدأ بملخص أكاديمي مهيكل (150-220 كلمة)، ثم حدّد الأسئلة البحثية والفجوات المنهجية والتجريبية غير المحلولة، وثبّت الرموز الموحّدة. اختم بجدول عقد الأبعاد (الرمز | البعد/النوع | المعنى) الذي يقفل الرموز لجميع الأقسام السبعة.',
-      'الدور الحصري (القسم 2 — التوصيف الرياضي والهرمي للنموذج): اعرض معادلات المشاهدة والحالة وفضاءات المعلمات والتوزيعات القبلية والافتراضات برموز واضحة. اذكر صراحةً شروط التحديد الضرورية والكافية (Necessary & Sufficient Identifiability Conditions) لكل مكوّن — ومنها قيد المجموع الصفري (∑ γ_{j,s} = 0)، وفصل الترددات التوافقية لمنع التداخل الخطي بين الحدود الموسمية، وقيود التباين الهرمي التي تثبّت مقياس التوزيع القبلي — ثم قدّم برهانًا رياضيًا متكاملًا (Full Proof) لا مسودة برهان: اربط رُتبة مصفوفة التصميم/المعلومات بكل قيد، وأثبت أن فضاء المعلمات المقيّد غير شاذ، وأن التوزيع اللاحق سليم. أدرج عبارة مرقّمة واحدة على الأقل (Proposition/Lemma) بافتراضات صريحة وفحص أبعاد، وثبّت عقد الرموز والأبعاد الذي تلتزم به الأقسام 3–7 حرفيًا.',
-      'الدور الحصري (القسم 3 — الاستدلال اللاحق والخوارزميات الحسابية): اشتق التوزيعات الشرطية وخوارزميات MCMC/HMC/VI (مع pseudocode خطوة بخطوة) وحلّل التقارب والتعقيد الحسابي O(·). اعرض الاشتقاقات كعبارات مرقّمة مع مسودات برهان وفحوص أبعاد، دون تكرار تعريفات القسمين 1–2.',
-      'الدور الحصري (القسم 4 — المقارنة المنهجية ومصفوفة المفاضلات): قدّم مصفوفة مقارنة صارمة مع النماذج المرجعية عبر تكميم عدم اليقين والبيانات المفقودة وقابلية التوسع والمتانة وقابلية التفسير. عالج الأدلة المتعارضة والمفاضلات من مصفوفة الأدلة صراحةً لا الأدلة المؤكدة فقط.',
-      'الدور الحصري (القسم 5 — تصميم المحاكاة وبروتوكول التحقق التجريبي): اعرض سيناريوهات بيانات اصطناعية كبروتوكول رسمي (عملية توليد البيانات، التوزيعات القبلية، بذور ثابتة، مقاييس CRPS وELPD-LOO وMASE وتغطية الفترات وR̂ وESS). يُحظر الإبلاغ عن أرقام مختلقة كأنها منفذة؛ أي رقم تجريبي يُنقل حرفيًا من مصدر موثق [k] مع نسبة البيانات.',
-      'الدور الحصري (القسم 6 — مسار التنفيذ البرمجي القابل لإعادة الإنتاج): ابدأ مباشرة بشفرة برمجة احتمالية مكتفية بذاتها (PyMC أو Stan) — دون تمهيد بنقاط تلخّص الأقسام 1–5. استخدم الرموز الرياضية المثبّتة حرفيًا في القسم الثاني، وتوزيعات قبلية صريحة، وبذورًا عشوائية ثابتة، ومواصفات كاملة للمعالجة المسبقة والهايبربارامترات. أضف تعليقات قصيرة تربط كل معادلة بسطر الشفرة، ثم ملاحظة موجزة عن اتساق المعادلات مع الشفرة.',
+      'الدور الحصري (القسم 2 — التوصيف الرياضي والهرمي للنموذج): اعرض معادلات المشاهدة والحالة وفضاءات المعلمات والتوزيعات القبلية والافتراضات برموز واضحة. اذكر صراحةً شروط التحديد الضرورية والكافية على هيئة الافتراضات A1–A3: (A1) قيد المجموع الصفري للموسمية ∑_{j} γ_{j,s} = 0 لكل طبقة موسمية؛ (A2) فصل الترددات التوافقية 2π k₁/S₁ ≠ 2π k₂/S₂ لكل التوافقيات الصحيحة المسموحة لمنع التداخل الخطي بين المكونات الموسمية؛ (A3) الرتبة الكاملة لأعمدة مصفوفة التصميم X، أي rank(X) = p. ثم قدّم برهانًا رياضيًا متكاملًا (Full Proof) لا مسودة برهان: اربط كل قيد من A1–A3 بمصفوفة المعلومات، وأثبت أن مصفوفة المعلومات المقيّدة (Fisher/design) غير شاذة ولا تحتوي اتجاهات مسطحة، وأن فضاء المعلمات المقيّد غير شاذ، وأن التوزيع اللاحق سليم. أدرج عبارة مرقّمة واحدة على الأقل (Proposition/Lemma) بافتراضات صريحة وفحص أبعاد، وثبّت عقد الرموز والأبعاد الذي تلتزم به الأقسام 3–7 حرفيًا.',
+      'الدور الحصري (القسم 3 — الاستدلال اللاحق والخوارزميات الحسابية): اشتق التوزيعات الشرطية وخوارزميات MCMC/HMC/VI (مع pseudocode خطوة بخطوة) وحلّل التقارب والتعقيد الحسابي O(·). وفي تحليل التقارب، اذكر حجة التقارب الهندسي (Geometric Ergodicity) بشروطها الدقيقة: شرط الانضغاط/المجموعة الصغيرة (Compactness / Small Set)، وشرط الانجراف وفق Foster–Lyapunov (اكتب دالة الانجراف ومتباينة الانجراف صراحةً). وإذا لم يكتمل البرهان التحليلي الكامل، فعنوِن النتيجة حرفيًا «Conditional Proof Sketch (Under Regularity Assumptions)» ولا تقدّمها كبرهان مطلق. اعرض الاشتقاقات كعبارات مرقّمة مع مسودات برهان وفحوص أبعاد، دون تكرار تعريفات القسمين 1–2.',
+      'الدور الحصري (القسم 4 — المقارنة المنهجية ومصفوفة المفاضلات): قدّم مصفوفة مقارنة صارمة مع النماذج المرجعية عبر تكميم عدم اليقين والبيانات المفقودة وقابلية التوسع والمتانة وقابلية التفسير. كل ادعاء مقارنة يجب أن يحمل إحالة مباشرة [N] وأن يوضّح شروط المقارنة (مجموعة البيانات، أفق التنبؤ، توصيف النموذج، مقياس التقييم) في الجملة أو الخلية نفسها. وإذا لم يدعم أي مصدر موثق المقارنة، فوسمها «Theoretical — Not Empirically Compared» ولا تستشهد بشيء. عالج الأدلة المتعارضة والمفاضلات من مصفوفة الأدلة صراحةً لا الأدلة المؤكدة فقط.',
+      'الدور الحصري (القسم 5 — تصميم المحاكاة وبروتوكول التحقق التجريبي): اعرض سيناريوهات بيانات اصطناعية كبروتوكول رسمي (عملية توليد البيانات، التوزيعات القبلية، بذور ثابتة، مقاييس CRPS وELPD-LOO وMASE وتغطية الفترات وR̂ وESS). كل ادعاء مقارنة بين النماذج يجب أن يحمل إحالة مباشرة [N] مع شروط المقارنة. يُحظر الإبلاغ عن أرقام مختلقة كأنها منفذة؛ وأدرج التشخيصات فقط كمعايير قبول مستهدفة (Target Acceptance Criteria) ما لم تُنقل القيمة حرفيًا من مصدر موثق [k] مع نسبة البيانات.',
+      'الدور الحصري (القسم 6 — مسار التنفيذ البرمجي القابل لإعادة الإنتاج): ابدأ مباشرة بشفرة PyMC مكتفية بذاتها وقابلة للتشغيل الفوري — دون تمهيد بنقاط تلخّص الأقسام 1–5. يجب أن تبدأ الشفرة بـ `# Requirements: pymc>=5.10, pytensor>=2.18, numpy>=1.26, arviz>=0.17`، وتضبط `RANDOM_SEED = 42`، وتعريف الدالة `generate_synthetic_multiseasonal_data(seed=42)` كي تعمل دون أي ملف خارجي. نفّذ معادلة انتقال الحالة فعليًا بـ `pytensor.scan` (أو ما يكافئها)، واجعل كل مصفوفة/متغير معرّف (`R_mat` و`Q_cov` و`sigma_e` و`step` والمكونات الموسمية) يدخل في بناء التوقع/التباين وفي دالة الاحتمالية الختامية `pm.Normal("y_obs", mu=mu, sigma=sigma_e, observed=y)`. لا تترك أي متغير معرّف دون استخدام، والتزم بمسافات بادئة قياسية 4 مسافات في Python. استخدم الرموز الرياضية المثبّتة حرفيًا في القسم الثاني، وتوزيعات قبلية صريحة، ومواصفات كاملة للمعالجة المسبقة والهايبربارامترات. أضف تعليقات قصيرة تربط كل معادلة بسطر الشفرة، ثم ملاحظة موجزة عن اتساق المعادلات مع الشفرة.',
       'الدور الحصري (القسم 7 — القيود النقدية والآفاق البحثية المفتوحة): شخّص نقاط الضعف المنهجية وتحيزات التقريب وقيود التحديد وإعادة الإنتاج، ثم اعرض اتجاهات بحثية مستقبلية ملموسة في جدول منظم. والتزم بحدود المراجع الموثقة [1]..[N].',
     ];
     return rolesAr[index % rolesAr.length];

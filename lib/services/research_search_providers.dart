@@ -74,6 +74,92 @@ class ReferenceCurator {
     return union == 0 ? 0 : intersection / union;
   }
 
+  /// Methodological vocabulary for the Academic HIGH engine: time-series,
+  /// hierarchical and Bayesian-inference work. A reference that matches none of
+  /// these terms is treated as off-topic and excluded from the bibliography.
+  static const List<String> methodologicalKeywords = [
+    'time series',
+    'time-series',
+    'temporal',
+    'seasonal',
+    'multi-seasonal',
+    'multiseasonal',
+    'forecast',
+    'forecasting',
+    'autoregressive',
+    'arima',
+    'garch',
+    'state space',
+    'state-space',
+    'stochastic volatility',
+    'dynamic linear model',
+    'kalman',
+    'hidden markov',
+    'trend',
+    'hierarchical',
+    'multilevel',
+    'multi-level',
+    'random effect',
+    'mixed effect',
+    'mixed-effect',
+    'partial pooling',
+    'shrinkage',
+    'panel data',
+    'bayesian',
+    'bayes',
+    'posterior',
+    'prior distribution',
+    'mcmc',
+    'hmc',
+    'gibbs sampler',
+    'variational inference',
+    'credible interval',
+    'identifiability',
+    'سلاسل زمنية',
+    'سلسلة زمنية',
+    'زمني',
+    'موسمي',
+    'التنبؤ',
+    'تنبؤ',
+    'هرمي',
+    'هرمية',
+    'متعدد المستويات',
+    'تأثير عشوائي',
+    'تأثيرات مختلطة',
+    'بايزي',
+    'بايزية',
+    'التوزيع اللاحق',
+    'التوزيع القبلي',
+    'استدلال بايزي',
+    'قابلية التحديد',
+  ];
+
+  /// A reference must expose at least one author and a publication year. Local
+  /// user uploads are exempt because their metadata is generated from the file.
+  static bool hasVerifiableMetadata(ResearchEvidenceCard card) {
+    if (card.type == 'file') return true;
+    final authors = card.authors
+        .map((author) => author.trim())
+        .where((author) => author.isNotEmpty && author != '[بدون مؤلف]')
+        .toList(growable: false);
+    final year = card.year;
+    return authors.isNotEmpty && year != null && year > 0;
+  }
+
+  static bool isMethodologicallyRelevant(ResearchEvidenceCard card) {
+    if (card.type == 'file') return true;
+    final haystack =
+        '${card.title} ${card.excerpt ?? ''} ${card.abstractText ?? ''} '
+                '${card.venue ?? ''}'
+            .toLowerCase();
+    return methodologicalKeywords.any(haystack.contains);
+  }
+
+  static bool isEligibleStrictReference(ResearchEvidenceCard card) {
+    if (card.type == 'file') return true;
+    return hasVerifiableMetadata(card) && isMethodologicallyRelevant(card);
+  }
+
   bool isDuplicate(ResearchEvidenceCard first, ResearchEvidenceCard second) {
     if (ResearchSearchProviders.canonicalKey(first) ==
         ResearchSearchProviders.canonicalKey(second)) {
@@ -112,11 +198,20 @@ class ReferenceCurator {
     Iterable<ResearchEvidenceCard> cards, {
     ResearchTopicProfile? topicProfile,
     int? limit,
+    bool requireVerifiableMetadata = false,
+    bool requireMethodologicalRelevance = false,
   }) {
     final candidates = <({ResearchEvidenceCard card, int index})>[];
     var index = 0;
     for (final card in cards) {
-      if (card.type != 'file' && !isUsableTitle(card.title)) continue;
+      if (card.type != 'file') {
+        if (!isUsableTitle(card.title)) continue;
+        if (requireVerifiableMetadata && !hasVerifiableMetadata(card)) continue;
+        if (requireMethodologicalRelevance &&
+            !isMethodologicallyRelevant(card)) {
+          continue;
+        }
+      }
       candidates.add((card: card, index: index++));
     }
     if (topicProfile != null) {
@@ -729,7 +824,7 @@ class ResearchSearchProviders {
     final raw = value?.toString().trim() ?? '';
     if (raw.isEmpty) return null;
     final match = RegExp(r'(W\d+)').firstMatch(raw);
-    return match == null ? null : match.group(1);
+    return match?.group(1);
   }
 
   List<String> _workIdList(Object? value, int limit) {

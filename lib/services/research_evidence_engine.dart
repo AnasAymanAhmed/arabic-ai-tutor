@@ -865,6 +865,7 @@ class EvidenceCollector {
     bool includeOpenAlex = true,
     bool includeGoogle = true,
     bool snowball = false,
+    bool strictAcademic = false,
     List<ChatAttachment> attachments = const [],
     List<ResearchEvidenceCard> existingCards = const [],
     void Function(String stage)? onProgress,
@@ -898,11 +899,24 @@ class EvidenceCollector {
         '${results.sources.length} نتيجة مرتبطة بالموضوع',
       );
     }
-    final merged = <ResearchEvidenceCard>[
+    var merged = <ResearchEvidenceCard>[
       ...existingCards,
       ...searchCards,
       ..._pdfCards(attachments),
     ];
+    if (strictAcademic) {
+      final before = merged.length;
+      merged = merged
+          .where(ReferenceCurator.isEligibleStrictReference)
+          .toList(growable: false);
+      if (merged.length != before) {
+        onProgress?.call(
+          '🧾 تدقيق ببليوغرافي صارم: استُبعدت ${before - merged.length} '
+          'مرجعًا بلا مؤلفين/سنة أو خارج نطاق السلاسل الزمنية والنماذج '
+          'الهرمية والاستدلال البايزي.',
+        );
+      }
+    }
     final existingKeys = existingCards
         .map(ResearchSearchProviders.canonicalKey)
         .where((key) => key.isNotEmpty)
@@ -1015,6 +1029,7 @@ class AdaptiveResearcher {
     bool includeOpenAlex = true,
     bool includeGoogle = true,
     bool snowball = false,
+    bool strictAcademic = false,
     void Function(String stage)? onProgress,
   }) async {
     final subject = topicProfile?.subject ?? topic;
@@ -1077,6 +1092,7 @@ class AdaptiveResearcher {
       includeOpenAlex: includeOpenAlex,
       includeGoogle: includeGoogle,
       snowball: snowball,
+      strictAcademic: strictAcademic,
       attachments: attachments,
       existingCards: package.cards,
       onProgress: onProgress,

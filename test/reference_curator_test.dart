@@ -100,6 +100,101 @@ void main() {
     expect(curated.single.uri, 'https://example.org/relevant');
   });
 
+  test('strict filter excludes missing authors/year or off-topic references',
+      () {
+    ResearchEvidenceCard strictCard(
+      String title, {
+      required List<String> authors,
+      int? year,
+      int number = 1,
+    }) => ResearchEvidenceCard(
+      number: number,
+      title: title,
+      uri: 'https://example.org/$number',
+      type: 'academic',
+      authors: authors,
+      year: year,
+    );
+
+    final good = strictCard(
+      'Bayesian hierarchical models for seasonal forecasting',
+      authors: const ['A. Smith'],
+      year: 2024,
+    );
+    final noAuthors = strictCard(
+      'Bayesian hierarchical models for seasonal forecasting',
+      authors: const [],
+      year: 2024,
+      number: 2,
+    );
+    final noYear = strictCard(
+      'Bayesian hierarchical models for seasonal forecasting',
+      authors: const ['B. Jones'],
+      number: 3,
+    );
+    final offTopic = strictCard(
+      'Renaissance poetry and courtly love',
+      authors: const ['C. Poet'],
+      year: 2020,
+      number: 4,
+    );
+
+    final curated = curator.curate(
+      [good, noAuthors, noYear, offTopic],
+      requireVerifiableMetadata: true,
+      requireMethodologicalRelevance: true,
+    );
+
+    expect(curated, hasLength(1));
+    expect(curated.single.title, good.title);
+  });
+
+  test('local PDF extracts remain exempt from strict metadata filtering', () {
+    final file = ResearchEvidenceCard(
+      number: 1,
+      title: 'notes.pdf — extract 1',
+      type: 'file',
+      kind: 'pdf',
+      fullText: 'local text',
+    );
+    final curated = curator.curate(
+      [file],
+      requireVerifiableMetadata: true,
+      requireMethodologicalRelevance: true,
+    );
+    expect(curated, hasLength(1));
+  });
+
+  test('formats references as [N] Authors (Year). Title. Venue. DOI/arXiv/URL',
+      () {
+    const doiCard = ResearchEvidenceCard(
+      number: 3,
+      title: 'Bayesian hierarchical forecasting of seasonal series',
+      type: 'academic',
+      authors: ['A. Smith', 'B. Jones'],
+      year: 2024,
+      venue: 'Journal of Forecasting',
+      uri: 'https://doi.org/10.1234/abc',
+    );
+    final doiRef = doiCard.toReference();
+    expect(doiRef, startsWith('[3] A. Smith, B. Jones (2024).'));
+    expect(doiRef, contains('Bayesian hierarchical forecasting'));
+    expect(doiRef, contains('Journal of Forecasting.'));
+    expect(doiRef, contains('DOI: https://doi.org/10.1234/abc'));
+
+    const arxivCard = ResearchEvidenceCard(
+      number: 4,
+      title: 'Hierarchical Bayesian state space models',
+      type: 'academic',
+      authors: ['C. Lee'],
+      year: 2023,
+      uri: 'https://arxiv.org/abs/2301.00001',
+    );
+    final arxivRef = arxivCard.toReference();
+    expect(arxivRef, startsWith('[4] C. Lee (2023).'));
+    expect(arxivRef, contains('arXiv: https://arxiv.org/abs/2301.00001'));
+  });
+
   test('never drops local PDF file extracts for short generated titles', () {
     final cards = [
       ResearchEvidenceCard(

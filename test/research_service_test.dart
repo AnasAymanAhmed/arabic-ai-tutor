@@ -366,6 +366,34 @@ Identifiability condition requires ∑ γ_j = 0 across period S.
     expect(summary, contains('Identifiability condition'));
   });
 
+  test('extracts the canonical observation/state equation contract from Section 2',
+      () {
+    const sectionTwo = '''
+## 2. Model Specification
+
+Observation equation: y_t = θ_t + γ_{1,t} + γ_{2,t} + ε_t
+State equation: θ_t = θ_{t-1} + η_t
+
+We assume ε_t ~ N(0, σ²).
+''';
+    final contract = CanonicalEquationContract.extract(
+      sectionTwo,
+      isEnglish: true,
+    );
+    expect(contract.isComplete, isTrue);
+    expect(contract.observationEquation, contains('y_t = θ_t'));
+    expect(contract.stateEquation, contains('θ_t = θ_{t-1}'));
+    expect(contract.modelStructure, 'additive');
+    expect(contract.symbols, contains('θ_t'));
+
+    final block = contract.toPromptBlock(isEnglish: true);
+    expect(block, contains('CANONICAL EQUATION CONTRACT'));
+    expect(block, contains('Observation equation: y_t = θ_t'));
+    expect(block, contains('State equation: θ_t = θ_{t-1}'));
+    expect(block, contains('ADDITIVE'));
+    expect(block, contains('Do NOT convert the model'));
+  });
+
   test('7-section conference plan with RQ1-RQ4 parses to exactly 7 chapters', () {
     const markdown = '''
 # Research Plan: Bayesian Analysis of Multiple-Seasonal Time Series
@@ -570,7 +598,10 @@ Identifiability condition requires ∑ γ_j = 0 across period S.
         title: 'Bayesian hierarchical priors stabilize seasonal components',
         type: 'academic',
         kind: 'fulltext',
+        authors: ['A. Researcher', 'B. Scientist'],
         year: 2025,
+        venue: 'Journal of Bayesian Time Series',
+        uri: 'https://doi.org/10.1000/bsts.2025.1',
         fullText: 'Hierarchical priors stabilize seasonal components.',
         score: 0.9,
         credibility: 'عالية',
@@ -600,6 +631,33 @@ Identifiability condition requires ∑ γ_j = 0 across period S.
         section6Prompt,
         contains('BEGIN DIRECTLY with self-contained probabilistic'),
       );
+      expect(
+        section6Prompt,
+        contains('CANONICAL EQUATION CONTRACT'),
+      );
+      expect(
+        section6Prompt,
+        contains('# Requirements: pymc>=5.10, pytensor>=2.18'),
+      );
+      expect(
+        section6Prompt,
+        contains('generate_synthetic_multiseasonal_data(seed=42)'),
+      );
+      expect(
+        section6Prompt,
+        contains('pm.Normal("y_obs", mu=mu, sigma=sigma_e, observed=y)'),
+      );
+
+      for (final index in [3, 5]) {
+        final prompt = requestedPrompts.firstWhere(
+          (p) => p.contains('الفصل $index من 7'),
+        );
+        expect(
+          prompt,
+          contains('CANONICAL EQUATION CONTRACT'),
+          reason: 'Section $index must receive the locked contract',
+        );
+      }
 
       expect(result.text, contains('Research Integrity & Verification Summary'));
       expect(result.text, contains('References & Verified Sources'));

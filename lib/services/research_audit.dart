@@ -449,49 +449,63 @@ class ResearchIntegrityAuditor {
     final body = filler.text;
     const validator = AcademicIntegrityValidator();
     final sectionTwo = drafts.length > 1 ? drafts[1] : drafts.join('\n');
+    final sectionThree = drafts.length > 2 ? drafts[2] : drafts.join('\n');
     final sectionSix = drafts.length > 5 ? drafts[5] : drafts.join('\n');
     final equationAudit = validator.auditEquationCode(
       sectionTwo: sectionTwo,
+      sectionThree: sectionThree,
       sectionSix: sectionSix,
     );
-    final mathRigor = _mathRigorCheck(drafts);
+    final proofRigor = _proofRigorCheck(drafts);
     final methodology = _methodologyCheck(body);
+    final metricsAudit = validator.auditReportedMetrics(body);
+    final auditedBody = metricsAudit.passed
+        ? body
+        : _relabelUnverifiedMetrics(body, metricsAudit.violations);
 
     final citations = validator.auditCitations(
-      text: body,
+      text: auditedBody,
       matrix: matrix,
       sourceCount: sourceCount,
     );
-    final verified = citations.vouched;
-    final contested = citations.contested;
-    final unverified = citations.unverified;
-    final citationStatus = citations.statusLine;
 
     final summary = _summaryTable(
       isEnglish: isEnglish,
-      verified: verified,
-      contested: contested,
-      unverified: unverified,
-      citationStatus: citationStatus,
-      reproducibility: [equationAudit.reproducibility],
-      codeConsistency: equationAudit.statusLine,
-      mathRigor: mathRigor,
+      citations: citations,
+      equationAudit: equationAudit,
+      metricsAudit: metricsAudit,
+      unmapped: unmapped,
+      fillerRemoved: filler.removed,
+      proofRigor: proofRigor,
       methodology: methodology,
     );
 
     final notes = <String>[
       isEnglish
-          ? '🔬 Peer-Review & Integrity Audit: $verified verified/supported, '
-                '$contested contested, $unmapped unmapped citations removed, '
+          ? '🔬 Peer-Review & Integrity Audit: ${citations.vouched} '
+                'verified/supported, ${citations.contested} contested, '
+                '$unmapped unmapped citations removed, '
                 '${filler.removed} filler paragraphs removed. '
-                'Equation↔code: ${equationAudit.status}.'
-          : '🔬 التحكيم العلمي وتدقيق النزاهة: $verified ادعاء موثق/مدعوم، '
-                '$contested متعارض، أُزيلت $unmapped إحالة غير مطابقة، '
-                'وحُذفت ${filler.removed} فقرة حشو. '
-                'المعادلات↔الشفرة: ${equationAudit.status}.',
+                'Equation↔code: ${equationAudit.status}. '
+                'Execution: STATICALLY VERIFIED (No Live Runtime Execution).'
+          : '🔬 التحكيم العلمي وتدقيق النزاهة: ${citations.vouched} ادعاء '
+                'موثق/مدعوم، ${citations.contested} متعارض، أُزيلت $unmapped '
+                'إحالة غير مطابقة، وحُذفت ${filler.removed} فقرة حشو. '
+                'المعادلات↔الشفرة: ${equationAudit.status}. '
+                'التنفيذ: STATICALLY VERIFIED (No Live Runtime Execution).',
     ];
+    if (!metricsAudit.passed) {
+      notes.add(
+        isEnglish
+            ? '🧾 ${metricsAudit.violations.length} numeric diagnostic value(s) '
+                  'were relabelled as Target Acceptance Criteria — not executed '
+                  'measurements.'
+            : '🧾 أُعيد تصنيف ${metricsAudit.violations.length} قيمة تشخيصية '
+                  'رقمية كمعايير قبول مستهدفة — وليست قياسات منفذة.',
+      );
+    }
     return IntegrityAuditOutcome(
-      text: body,
+      text: auditedBody,
       summaryMarkdown: summary,
       notes: notes,
       unmappedCitationsRemoved: unmapped,
@@ -499,57 +513,171 @@ class ResearchIntegrityAuditor {
     );
   }
 
+  String _relabelUnverifiedMetrics(String text, List<String> violations) {
+    var result = text;
+    const label = ' (Target Acceptance Criterion — Not Executed)';
+    for (final line in violations) {
+      if (line.isEmpty) continue;
+      result = result.replaceFirst(line, '$line$label');
+    }
+    return result;
+  }
+
   String _summaryTable({
     required bool isEnglish,
-    required int verified,
-    required int contested,
-    required int unverified,
-    required String citationStatus,
-    required List<String> reproducibility,
-    required String codeConsistency,
-    required String mathRigor,
-    required String methodology,
+    required CitationAuditResult citations,
+    required EquationCodeAuditResult equationAudit,
+    required ExecutedMetricsAuditResult metricsAudit,
+    required int unmapped,
+    required int fillerRemoved,
+    required ({String result, String evidence}) proofRigor,
+    required ({String result, String evidence}) methodology,
   }) {
-    final buffer = StringBuffer();
-    buffer.writeln(
-      isEnglish
-          ? '## Research Integrity & Verification Summary'
-          : '## ملخص النزاهة والتحقق العلمي',
-    );
-    buffer.writeln();
-    buffer.writeln(
-      isEnglish
-          ? '| Audit Dimension | Result |'
-          : '| بُعد التدقيق | النتيجة |',
-    );
-    buffer.writeln('| --- | --- |');
-    buffer.writeln(
-      '| ${isEnglish ? 'Verified / Supported claims' : 'ادعاءات موثقة / مدعومة'} | $verified |',
-    );
-    buffer.writeln(
-      '| ${isEnglish ? 'Contested claims' : 'ادعاءات متعارضة'} | $contested |',
-    );
-    buffer.writeln(
-      '| ${isEnglish ? 'Unverified claims' : 'ادعاءات غير موثقة'} | $unverified |',
-    );
-    buffer.writeln(
-      '| ${isEnglish ? 'Citation audit' : 'تدقيق الإحالات'} | $citationStatus |',
-    );
-    buffer.writeln(
-      '| ${isEnglish ? 'Mathematical & proof rigor' : 'الصرامة الرياضية والبرهانية'} | $mathRigor |',
-    );
-    buffer.writeln(
-      '| ${isEnglish ? 'Methodological validation' : 'التحقق المنهجي'} | $methodology |',
-    );
-    buffer.writeln(
-      '| ${isEnglish ? 'Equation ↔ code consistency' : 'اتساق المعادلات مع الشفرة'} | $codeConsistency |',
-    );
-    for (final item in reproducibility) {
-      buffer.writeln(
-        '| ${isEnglish ? 'Reproducibility' : 'إعادة الإنتاج'} | $item |',
-      );
-    }
-    return buffer.toString().trimRight();
+    final rows = <IntegritySummaryRow>[
+      IntegritySummaryRow(
+        dimensionEn: 'Verified / Supported claims',
+        dimensionAr: 'ادعاءات موثقة / مدعومة',
+        result: '${citations.vouched}',
+        evidenceEn: 'Counted from inline [Verified]/[Supported] tags, falling '
+            'back to the Evidence Matrix when no tags were emitted.',
+        evidenceAr: 'معدودة من وسوم [Verified]/[Supported] داخل النص مع الرجوع '
+            'إلى مصفوفة الأدلة عند غياب الوسوم.',
+      ),
+      IntegritySummaryRow(
+        dimensionEn: 'Contested claims',
+        dimensionAr: 'ادعاءات متعارضة',
+        result: '${citations.contested}',
+        evidenceEn: 'Contested claims must remain zero for a PASS.',
+        evidenceAr: 'يجب أن تبقى الادعاءات المتعارضة صفرًا لتحقيق PASS.',
+      ),
+      IntegritySummaryRow(
+        dimensionEn: 'Unverified claims',
+        dimensionAr: 'ادعاءات غير موثقة',
+        result: '${citations.unverified}',
+        evidenceEn: 'Unverified claims must remain zero for a PASS.',
+        evidenceAr: 'يجب أن تبقى الادعاءات غير الموثقة صفرًا لتحقيق PASS.',
+      ),
+      IntegritySummaryRow(
+        dimensionEn: 'Citation audit',
+        dimensionAr: 'تدقيق الإحالات',
+        result: citations.statusLine,
+        evidenceEn: citations.passed
+            ? 'Vouching claims exist; no contested, unverified or unmapped '
+                  'citation remains.'
+            : 'Failing counts — contested=${citations.contested}, '
+                  'unverified=${citations.unverified}, '
+                  'unmapped=${citations.unmappedCitations}, '
+                  'vouched=${citations.vouched}.',
+        evidenceAr: citations.passed
+            ? 'توجد ادعاءات موثقة؛ لم يتبق أي ادعاء متعارض أو غير موثق أو '
+                  'إحالة غير مطابقة.'
+            : 'أعداد الفشل — متعارض=${citations.contested}، '
+                  'غير موثق=${citations.unverified}، '
+                  'غير مطابق=${citations.unmappedCitations}، '
+                  'موثق=${citations.vouched}.',
+      ),
+      IntegritySummaryRow(
+        dimensionEn: 'Unmapped citations removed',
+        dimensionAr: 'إحالات غير مطابقة أُزيلت',
+        result: '$unmapped',
+        evidenceEn: 'Citations outside [1]..[N] were removed deterministically.',
+        evidenceAr: 'أُزيلت الإحالات خارج [1]..[N] حتميًا.',
+      ),
+      IntegritySummaryRow(
+        dimensionEn: 'Filler paragraphs removed',
+        dimensionAr: 'فقرات حشو محذوفة',
+        result: '$fillerRemoved',
+        evidenceEn: 'Generic openers (<45 words, no citation or equation) were '
+            'stripped.',
+        evidenceAr: 'حُذفت الافتتاحيات العامة (أقل من 45 كلمة، بلا إحالة أو '
+            'معادلة).',
+      ),
+      IntegritySummaryRow(
+        dimensionEn: 'Mathematical & proof rigor',
+        dimensionAr: 'الصرامة الرياضية والبرهانية',
+        result: proofRigor.result,
+        evidenceEn: proofRigor.evidence,
+        evidenceAr: proofRigor.evidence,
+      ),
+      IntegritySummaryRow(
+        dimensionEn: 'Methodological validation',
+        dimensionAr: 'التحقق المنهجي',
+        result: methodology.result,
+        evidenceEn: methodology.evidence,
+        evidenceAr: methodology.evidence,
+      ),
+      IntegritySummaryRow(
+        dimensionEn: 'Equation ↔ code consistency',
+        dimensionAr: 'اتساق المعادلات مع الشفرة',
+        result: equationAudit.statusLine,
+        evidenceEn: equationAudit.issues.isEmpty
+            ? 'Standard functions only; every declared seasonal/trend parameter '
+                  'enters the likelihood; model structure preserved.'
+            : 'Issues: ${equationAudit.issues.join('; ')}.',
+        evidenceAr: equationAudit.issues.isEmpty
+            ? 'دوال قياسية فقط؛ كل معلمة موسمية/اتجاهية تدخل الاحتمالية؛ بنية '
+                  'النموذج محفوظة.'
+            : 'المشكلات: ${equationAudit.issues.join('؛ ')}.',
+      ),
+      IntegritySummaryRow(
+        dimensionEn: 'PyMC data-flow audit',
+        dimensionAr: 'تدقيق تدفق بيانات PyMC',
+        result: equationAudit.dataFlow.status,
+        evidenceEn: equationAudit.dataFlow.evidenceReason,
+        evidenceAr: equationAudit.dataFlow.evidenceReason,
+      ),
+      IntegritySummaryRow(
+        dimensionEn: 'Model structure consistency (2/3/6)',
+        dimensionAr: 'اتساق بنية النموذج (2/3/6)',
+        result: equationAudit.modelStructureStatus,
+        evidenceEn: equationAudit.modelStructureEvidence,
+        evidenceAr: equationAudit.modelStructureEvidence,
+      ),
+      IntegritySummaryRow(
+        dimensionEn: 'Reproducibility',
+        dimensionAr: 'إعادة الإنتاج',
+        result: equationAudit.reproducibility,
+        evidenceEn: 'Static protocol inspection only: no Stan compilation, PyMC '
+            'execution, MCMC sampling or ArviZ run occurred.',
+        evidenceAr: 'فحص بروتوكول ساكن فقط: لم يحدث تجميع Stan ولا تنفيذ PyMC '
+            'ولا أخذ عينات MCMC ولا تشغيل ArviZ.',
+      ),
+      IntegritySummaryRow(
+        dimensionEn: 'Execution mode',
+        dimensionAr: 'نمط التنفيذ',
+        result: 'STATICALLY VERIFIED (No Live Runtime Execution)',
+        evidenceEn: 'No live runtime execution occurred; all results are static '
+            'verification outcomes, not measured experiments.',
+        evidenceAr: 'لم يحدث تنفيذ فعلي؛ كل النتائج حصيلة تحقق ساكن وليست تجارب '
+            'مقاسة.',
+      ),
+      IntegritySummaryRow(
+        dimensionEn: 'Target acceptance criteria',
+        dimensionAr: 'معايير القبول المستهدفة',
+        result: 'TARGETS ONLY — NOT EXECUTED',
+        evidenceEn: 'R̂ < 1.01, ESS_bulk > 400, interval coverage ≈ 0.90 and '
+            'CRPS/ELPD-LOO/MASE are acceptance targets; numeric values are '
+            'allowed only when quoted verbatim from a verified [N].',
+        evidenceAr: 'R̂ < 1.01 وESS_bulk > 400 وتغطية الفترة ≈ 0.90 و'
+            'CRPS/ELPD-LOO/MASE معايير قبول مستهدفة؛ ولا يُسمح بقيم رقمية إلا '
+            'إذا نُقلت حرفيًا من مرجع موثق [N].',
+      ),
+      IntegritySummaryRow(
+        dimensionEn: 'Reported-results guard',
+        dimensionAr: 'حارس النتائج المعلنة',
+        result: metricsAudit.statusLine,
+        evidenceEn: metricsAudit.passed
+            ? 'No unquoted ESS/R̂/CRPS/MASE diagnostic was presented as an '
+                  'executed measurement.'
+            : 'Unquoted or non-target metric rows detected; relabel them as '
+                  'targets or attribute them to a [N] source.',
+        evidenceAr: metricsAudit.passed
+            ? 'لم تُعرض أي قيمة ESS/R̂/CRPS/MASE دون إحالة كأنها قياس منفذ.'
+            : 'رُصدت قيم مقاييس دون إحالة أو دون سياق هدف؛ يجب إعادة تصنيفها '
+                  'كأهداف أو نسبتها إلى مصدر [N].',
+      ),
+    ];
+    return renderIntegrityTable(rows, isEnglish: isEnglish);
   }
 
   ({String text, int removed}) _stripFiller(String text) {
@@ -585,30 +713,60 @@ class ResearchIntegrityAuditor {
     return (text: kept.join('\n\n'), removed: removed);
   }
 
-  String _mathRigorCheck(List<String> drafts) {
+  ({String result, String evidence}) _proofRigorCheck(List<String> drafts) {
     final joined = drafts.join('\n');
-    final hasNumberedStatement = RegExp(
-      r'(Proposition|Theorem|Lemma|Corollary)\s*\d',
+    bool has(String pattern) => RegExp(
+      pattern,
       caseSensitive: false,
     ).hasMatch(joined);
-    final hasProof = RegExp(
-      r'(proof sketch|proof\.|البرهان|مسودة برهان)',
-      caseSensitive: false,
-    ).hasMatch(joined);
-    final hasDimensionalCheck = RegExp(
-      r'(dimension|dimensional|أبعاد|البعد)',
-      caseSensitive: false,
-    ).hasMatch(joined);
-    final passed = [hasNumberedStatement, hasProof, hasDimensionalCheck]
-        .where((value) => value)
-        .length;
-    if (passed == 3) {
-      return 'PASS — numbered statements, proof sketches, and dimensional checks present.';
+    final checks = <String, bool>{
+      'numbered statement (Proposition/Theorem/Lemma)': has(
+        r'(Proposition|Theorem|Lemma|Corollary)\s*\d',
+      ),
+      'proof sketch': has(r'proof sketch|proof\.|البرهان|مسودة برهان'),
+      'dimensional check': has(r'dimension|dimensional|أبعاد|البعد'),
+      'A1 zero-sum seasonal constraint': has(
+        r'(?:∑|sum)[^\n]{0,40}=\s*0|مجموع[^\n]{0,40}=\s*0',
+      ),
+      'A2 harmonic frequency separation': has(
+        r'2\s*[πΠ]\s*k|harmonic|frequency\s+separation|فصل\s+الترددات|'
+        r'التداخل\s+الترددي',
+      ),
+      'A3 full-rank design matrix': has(
+        r'rank\s*\(|full\s+rank|كامل(?:ة)?\s+الرتبة|رتبة\s+مصفوفة',
+      ),
+      'geometric ergodicity conditions': has(
+        r'Foster[-\s]*Lyapunov|drift\s+condition|small\s+set|compact\w*|'
+        r'الانضغاط|الانجراف|Lyapunov',
+      ),
+      'honest proof labelling': has(
+        r'Conditional Proof Sketch|Under Regularity Assumptions|'
+        r'مسودة برهان شرطية|في ظل افتراضات الانتظام|full proof|برهان متكامل',
+      ),
+    };
+    final missing = [
+      for (final entry in checks.entries)
+        if (!entry.value) entry.key,
+    ];
+    final evidence = checks.entries
+        .map((entry) => '${entry.key}: ${entry.value ? 'present' : 'MISSING'}')
+        .join('; ');
+    if (missing.isEmpty) {
+      return (
+        result: 'PASS — identifiability assumptions A1–A3, geometric '
+            'ergodicity conditions and honest proof labelling are present.',
+        evidence: evidence,
+      );
     }
-    return 'FLAG — $passed/3 rigor signals (numbered statements / proof sketches / dimensional checks).';
+    return (
+      result: 'WARN — ${checks.length - missing.length}/${checks.length} '
+          'rigor signals present; incomplete analytic proofs must be labelled '
+          '“Conditional Proof Sketch (Under Regularity Assumptions)”.',
+      evidence: evidence,
+    );
   }
 
-  String _methodologyCheck(String body) {
+  ({String result, String evidence}) _methodologyCheck(String body) {
     final lower = body.toLowerCase();
     final signals = <String>[
       'identifiab',
@@ -621,9 +779,20 @@ class ResearchIntegrityAuditor {
       'توزيع قبلي',
       'معايرة',
     ];
-    final hits = signals.where(lower.contains).length;
-    return hits >= 3
-        ? 'PASS — assumptions, identifiability, priors, and calibration addressed.'
-        : 'FLAG — only $hits methodological signals found.';
+    final present = signals.where(lower.contains).toList(growable: false);
+    final evidence = 'Methodological signals found: '
+        '${present.isEmpty ? 'none' : present.join(', ')} '
+        '(${present.length}/${signals.length}).';
+    return present.length >= 3
+        ? (
+            result: 'PASS — assumptions, identifiability, priors and '
+                'calibration are addressed.',
+            evidence: evidence,
+          )
+        : (
+            result: 'WARN — only ${present.length}/${signals.length} '
+                'methodological signals found.',
+            evidence: evidence,
+          );
   }
 }

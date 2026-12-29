@@ -79,6 +79,81 @@ model {
 }
 ```''';
 
+const passingPyMCSectionSix = '''```python
+# Requirements: pymc>=5.10, pytensor>=2.18, numpy>=1.26, arviz>=0.17
+import numpy as np
+import pymc as pm
+import pytensor.tensor as pt
+from pytensor import scan
+
+RANDOM_SEED = 42
+
+def generate_synthetic_multiseasonal_data(seed=42):
+    rng = np.random.default_rng(seed)
+    return rng.normal(size=120)
+
+y = generate_synthetic_multiseasonal_data(seed=RANDOM_SEED)
+
+with pm.Model() as model:
+    R_mat = pm.HalfNormal("R_mat", sigma=1.0)
+    Q_cov = pm.HalfNormal("Q_cov", sigma=1.0)
+    sigma_e = pm.HalfNormal("sigma_e", sigma=1.0)
+    seasonal_1 = pm.Normal("seasonal_1", mu=0.0, sigma=1.0, shape=12)
+
+    def step(state, R_mat, Q_cov, seasonal_1):
+        mu_t = state + R_mat * seasonal_1[0] + Q_cov * 0.1
+        return mu_t
+
+    states, _ = scan(
+        fn=step,
+        outputs_info=pt.zeros(1),
+        non_sequences=[R_mat, Q_cov, seasonal_1],
+        n_steps=y.shape[0],
+    )
+    mu = states[:, 0] + sigma_e * 0.0
+    y_obs = pm.Normal("y_obs", mu=mu, sigma=sigma_e, observed=y)
+```''';
+
+const unusedVariablePyMCSectionSix = '''```python
+import pymc as pm
+import pytensor.tensor as pt
+from pytensor import scan
+
+y = pt.zeros(20)
+
+with pm.Model() as model:
+    R_mat = pm.HalfNormal("R_mat", sigma=1.0)
+    Q_cov = pm.HalfNormal("Q_cov", sigma=1.0)
+    sigma_e = pm.HalfNormal("sigma_e", sigma=1.0)
+
+    def step(state):
+        return state
+
+    states, _ = scan(fn=step, outputs_info=pt.zeros(1), n_steps=y.shape[0])
+    mu = states[:, 0] + Q_cov * 0.1 + sigma_e * 0.0
+    y_obs = pm.Normal("y_obs", mu=mu, sigma=sigma_e, observed=y)
+```''';
+
+const missingObservedPyMCSectionSix = '''```python
+import pymc as pm
+import pytensor.tensor as pt
+from pytensor import scan
+
+y = pt.zeros(20)
+
+with pm.Model() as model:
+    R_mat = pm.HalfNormal("R_mat", sigma=1.0)
+    Q_cov = pm.HalfNormal("Q_cov", sigma=1.0)
+    sigma_e = pm.HalfNormal("sigma_e", sigma=1.0)
+
+    def step(state, R_mat, Q_cov):
+        return state + R_mat * Q_cov
+
+    states, _ = scan(fn=step, outputs_info=pt.zeros(1), n_steps=y.shape[0])
+    mu = states[:, 0] + sigma_e * 0.0
+    y_obs = pm.Normal("y_obs", mu=mu, sigma=sigma_e)
+```''';
+
 void main() {
   const validator = AcademicIntegrityValidator();
 
@@ -268,6 +343,126 @@ model {
       );
       expect(summary, contains('NEEDS REVISION'));
       expect(summary, isNot(contains('| Citation audit | PASS')));
+    });
+  });
+
+  group('PyMC data-flow audit', () {
+    test('passes when R_mat, Q_cov, sigma_e and step are used after definition',
+        () {
+      final result = validator.auditPyMCDataFlow(passingPyMCSectionSix);
+      expect(result.applicable, isTrue);
+      expect(result.passed, isTrue, reason: result.issues.join('; '));
+      expect(result.status, 'PASS');
+      expect(result.evidenceReason, contains('observed=: present'));
+      expect(result.evidenceReason, contains('R_mat: defined at line'));
+      expect(result.evidenceReason, contains('Q_cov: defined at line'));
+      expect(result.evidenceReason, contains('sigma_e: defined at line'));
+      expect(result.evidenceReason, contains('step: defined at line'));
+    });
+
+    test('fails a defined-but-unused R_mat instead of accepting declaration only',
+        () {
+      final result = validator.auditPyMCDataFlow(unusedVariablePyMCSectionSix);
+      expect(result.applicable, isTrue);
+      expect(result.passed, isFalse);
+      expect(result.status, 'FAIL');
+      expect(result.issues.join(' '), contains('R_mat'));
+      expect(result.issues.join(' '), contains('defined but never used'));
+    });
+
+    test('fails when the likelihood is not connected with observed=', () {
+      final result =
+          validator.auditPyMCDataFlow(missingObservedPyMCSectionSix);
+      expect(result.passed, isFalse);
+      expect(result.issues.join(' '), contains('observed='));
+    });
+
+    test('reports N/A for Stan code and keeps the Stan equation audit', () {
+      final audit = validator.auditEquationCode(
+        sectionTwo: passingSectionTwo,
+        sectionSix: passingSectionSix,
+      );
+      expect(audit.dataFlow.applicable, isFalse);
+      expect(audit.dataFlow.status, 'N/A');
+      expect(audit.passed, isTrue, reason: audit.issues.join('; '));
+    });
+
+    test('passes a full additive PyMC model across Sections 2, 3 and 6', () {
+      final audit = validator.auditEquationCode(
+        sectionTwo: passingSectionTwo,
+        sectionThree: '## Posterior\nθ_t = θ_{t-1} + η_t',
+        sectionSix: passingPyMCSectionSix,
+      );
+      expect(audit.passed, isTrue, reason: audit.issues.join('; '));
+      expect(audit.modelStructure, 'additive');
+      expect(audit.modelStructureStatus, 'PASS');
+      expect(audit.dataFlow.status, 'PASS');
+    });
+
+    test('flags a model structure change between Sections 2 and 3', () {
+      final audit = validator.auditEquationCode(
+        sectionTwo: passingSectionTwo,
+        sectionThree: '## Posterior\nμ_t = \\theta_t \\times \\gamma_t',
+        sectionSix: passingPyMCSectionSix,
+      );
+      expect(audit.passed, isFalse);
+      expect(audit.modelStructureStatus, 'FAIL');
+      expect(audit.issues.join(' '), contains('Section 3'));
+      expect(audit.issues.join(' '), contains('multiplicative'));
+    });
+  });
+
+  group('executed-results guard and audited summary reasons', () {
+    test('flags unquoted numeric ESS/R̂/CRPS/MASE values', () {
+      final result = validator.auditReportedMetrics(
+        'Our sampler achieved ESS = 5000 and R̂ = 1.00.\n'
+        'The model reached CRPS = 0.31 and MASE = 0.77.',
+      );
+      expect(result.passed, isFalse);
+      expect(result.status, 'WARN');
+      expect(result.violations, hasLength(2));
+      expect(result.statusLine, contains('ESS = 5000'));
+    });
+
+    test('allows targets and values quoted from a verified [N]', () {
+      final result = validator.auditReportedMetrics(
+        'Target acceptance criteria: R̂ < 1.01 and ESS_bulk > 400.\n'
+        'The reported CRPSS = 0.42 [2] on the same dataset.\n'
+        'MASE = 0.88 is the target threshold.',
+      );
+      expect(result.passed, isTrue);
+      expect(result.status, 'PASS');
+    });
+
+    test('adds an Audit Evidence & Reason column and static execution status',
+        () {
+      final citations = validator.auditCitations(
+        text: 'Claim [Verified] [1].',
+        matrix: matrixWith(),
+        sourceCount: 1,
+      );
+      final equation = validator.auditEquationCode(
+        sectionTwo: passingSectionTwo,
+        sectionThree: 'θ_t = θ_{t-1} + η_t',
+        sectionSix: unusedVariablePyMCSectionSix,
+      );
+      final metrics = validator.auditReportedMetrics('ESS = 5000');
+      final summary = validator.buildSummaryMarkdown(
+        citations: citations,
+        equation: equation,
+        isEnglish: true,
+        unmappedCitations: 0,
+        fillerParagraphsRemoved: 0,
+        metrics: metrics,
+      );
+      expect(summary, contains('Audit Evidence & Reason'));
+      expect(summary, contains('PyMC data-flow audit'));
+      expect(summary, contains('Model structure consistency (2/3/6)'));
+      expect(summary, contains('STATICALLY VERIFIED (No Live Runtime Execution)'));
+      expect(summary, contains('TARGETS ONLY — NOT EXECUTED'));
+      expect(summary, contains('R_mat'));
+      expect(summary, contains('defined but never used'));
+      expect(summary, contains('ESS = 5000'));
     });
   });
 }
