@@ -222,9 +222,12 @@ class ResearchSearchProviders {
             .timeout(const Duration(seconds: 60));
         final payload = _decode(response);
         final candidates = payload['candidates'];
-        final grounding = candidates is List && candidates.isNotEmpty
-            ? (candidates.first as Map?)?['groundingMetadata']
-            : null;
+        Object? grounding;
+        if (candidates is List &&
+            candidates.isNotEmpty &&
+            candidates.first is Map) {
+          grounding = (candidates.first as Map)['groundingMetadata'];
+        }
         final chunks = grounding is Map ? grounding['groundingChunks'] : null;
         if (chunks is! List) return const [];
         final sources = <ResearchEvidenceCard>[];
