@@ -558,49 +558,71 @@ class ResearchExportService {
       ),
       (m) => m.group(1) ?? '',
     );
-    // Convert common LaTeX math macros to clean readable Unicode
+    // Convert \frac{a}{b} -> (a)/(b)
+    out = out.replaceAllMapped(
+      RegExp(r'\\frac\{([^{}]+)\}\{([^{}]+)\}'),
+      (m) => '(${m.group(1)})/(${m.group(2)})',
+    );
+    // Convert LaTeX Greek letters and math macros to Cairo-safe ASCII
     const latexMap = <String, String>{
-      r'\alpha': 'α',
-      r'\beta': 'β',
-      r'\gamma': 'γ',
-      r'\theta': 'θ',
-      r'\omega': 'ω',
-      r'\sigma': 'σ',
-      r'\pi': 'π',
-      r'\eta': 'η',
-      r'\tau': 'τ',
-      r'\varepsilon': 'ε',
-      r'\epsilon': 'ε',
-      r'\sum': '∑',
-      r'\int': '∫',
-      r'\infty': '∞',
-      r'\approx': '≈',
-      r'\leq': '≤',
-      r'\le': '≤',
-      r'\geq': '≥',
-      r'\ge': '≥',
+      r'\varepsilon': 'eps',
+      r'\epsilon': 'eps',
+      r'\varphi': 'phi',
+      r'\alpha': 'alpha',
+      r'\beta': 'beta',
+      r'\gamma': 'gamma',
+      r'\delta': 'delta',
+      r'\zeta': 'zeta',
+      r'\theta': 'theta',
+      r'\kappa': 'kappa',
+      r'\mu': 'mu',
+      r'\eta': 'eta',
+      r'\tau': 'tau',
+      r'\omega': 'omega',
+      r'\sigma': 'sigma',
+      r'\Sigma': 'Sigma',
+      r'\phi': 'phi',
+      r'\psi': 'psi',
+      r'\pi': 'pi',
+      r'\sum': 'Sum',
+      r'\int': 'Int',
+      r'\infty': 'inf',
+      r'\approx': '~=',
+      r'\leq': '<=',
+      r'\le': '<=',
+      r'\geq': '>=',
+      r'\ge': '>=',
+      r'\neq': '!=',
       r'\sim': '~',
-      r'\propto': '∝',
-      r'\cdot': '·',
+      r'\propto': 'propto',
+      r'\cdot': '*',
+      r'\otimes': '(x)',
+      r'\circ': 'o',
       r'\mid': '|',
-      r'^\top': 'ᵀ',
-      r'\top': 'ᵀ',
-      r'\times': '×',
-      r'\pm': '±',
-      r'\neq': '≠',
-      r'\in': '∈',
-      r'\partial': '∂',
-      r'\nabla': '∇',
+      r'^\top': '^T',
+      r'\top': 'T',
+      r'\times': 'x',
+      r'\pm': '+/-',
+      r'\in': 'in',
+      r'\partial': 'd',
+      r'\nabla': 'grad',
       r'\mathcal{O}': 'O',
-      r'\hat{R}': 'R̂',
+      r'\hat{R}': 'R_hat',
+      r'\left': '',
+      r'\right': '',
+      r'\quad': ' ',
       r'\ldots': '...',
       r'\dots': '...',
       r'\text{N}': 'N',
       r'\mathbb{I}': 'I',
     };
-    latexMap.forEach((latex, unicode) {
-      out = out.replaceAll(latex, unicode);
+    latexMap.forEach((latex, ascii) {
+      out = out.replaceAll(latex, ascii);
     });
+    // Strip any residual unsupported Unicode Greek / math operator glyphs
+    out = out
+        .replaceAll(RegExp(r'[\u0370-\u03FF]'), '')
+        .replaceAll(RegExp(r'[\u2200-\u22FF]'), ' ');
     return out.trim();
   }
 
@@ -656,18 +678,24 @@ class ResearchExportService {
                 : null,
             children: [
               for (final cell in cells)
-                pw.Container(
-                  padding: const pw.EdgeInsets.all(5),
-                  child: pw.Text(
-                    _plainText(cell).trim(),
-                    textDirection: pw.TextDirection.rtl,
-                    textAlign: pw.TextAlign.right,
-                    style: pw.TextStyle(
-                      font: isHeader ? bold : regular,
-                      fontSize: slideMode ? 7 : 8,
+                () {
+                  final cellText = _plainText(cell).trim();
+                  final isLtr = _isPredominantlyEnglish(cellText);
+                  return pw.Container(
+                    padding: const pw.EdgeInsets.all(5),
+                    child: pw.Text(
+                      cellText,
+                      textDirection: isLtr
+                          ? pw.TextDirection.ltr
+                          : pw.TextDirection.rtl,
+                      textAlign: isLtr ? pw.TextAlign.left : pw.TextAlign.right,
+                      style: pw.TextStyle(
+                        font: isHeader ? bold : regular,
+                        fontSize: slideMode ? 7 : 8,
+                      ),
                     ),
-                  ),
-                ),
+                  );
+                }(),
             ],
           ),
         ));
@@ -712,7 +740,11 @@ class ResearchExportService {
     final children = node.children?.map(_plainText).join() ?? '';
     final uri = node.attributes['href'];
     if (node.tag == 'a' && uri is String) {
-      return '$children (${ResearchText.decodeUrl(uri)})';
+      final decoded = ResearchText.decodeUrl(uri);
+      if (children.contains(decoded) || children.trim() == decoded.trim()) {
+        return children;
+      }
+      return '$children ($decoded)';
     }
     return children;
   }
