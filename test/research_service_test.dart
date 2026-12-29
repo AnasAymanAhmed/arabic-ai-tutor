@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -50,6 +51,7 @@ void main() {
         contains('gemini-3.5-flash-lite:generateContent'),
       );
       final body = jsonDecode(request.body) as Map<String, dynamic>;
+      if (isNormalizerBody(body)) return normalizerHttpResponse(request);
       expect(body['tools'], isNotEmpty);
       return httpResponse({
         'candidates': [
@@ -97,6 +99,7 @@ void main() {
   test('tries the next Google key when the first key is rejected', () async {
     final usedKeys = <String>[];
     final client = MockClient((request) async {
+      if (isNormalizerRequest(request)) return normalizerHttpResponse(request);
       usedKeys.add(request.url.queryParameters['key']!);
       if (usedKeys.length == 1) {
         return httpResponse(
@@ -143,6 +146,7 @@ void main() {
   test('tries Groq models before falling back to the next provider', () async {
     final requests = <String>[];
     final client = MockClient((request) async {
+      if (isNormalizerRequest(request)) return normalizerHttpResponse(request);
       final model = request.url.host == 'generativelanguage.googleapis.com'
           ? 'google'
           : (jsonDecode(request.body) as Map)['model'] as String;
@@ -177,7 +181,6 @@ void main() {
 
     expect(requests, [
       'generativelanguage.googleapis.com:google',
-      'generativelanguage.googleapis.com:google',
       'api.groq.com:llama-3.3-70b-versatile',
       'api.groq.com:llama-3.1-8b-instant',
     ]);
@@ -186,6 +189,7 @@ void main() {
   test('falls through unavailable OpenRouter free models', () async {
     final models = <String>[];
     final client = MockClient((request) async {
+      if (isNormalizerRequest(request)) return normalizerHttpResponse(request);
       final model = (jsonDecode(request.body) as Map)['model'] as String;
       models.add(model);
       if (model == 'openrouter/free') {
@@ -214,6 +218,91 @@ void main() {
 
     expect(models, ['openrouter/free', 'google/gemma-3-27b-it:free']);
     expect(result.text, contains('Research response'));
+  });
+
+  test('fails over to healthy providers when one chapter host is down', () async {
+    var groqCalls = 0;
+    final client = MockClient((request) async {
+      if (request.url.host == 'api.groq.com') {
+        groqCalls++;
+        return httpResponse({
+          'choices': [
+            {
+              'message': {
+                'content': '## الفصل\n\nتحليل عربي موثق بالدليل [1].',
+              },
+            },
+          ],
+        });
+      }
+      throw const SocketException('dns lookup failed');
+    });
+    final service = ResearchService(client: client);
+    addTearDown(service.close);
+
+    final result = await service.executePlan(
+      prompt: 'أثر التغير المناخي',
+      plan: '# خطة البحث\n1. الإطار النظري\n2. التحليل\n3. الخاتمة',
+      path: ResearchPath.academic,
+      depth: ResearchDepth.medium,
+      keys: const ResearchKeys(
+        google: ['AIzaBroken'],
+        groq: ['gsk-working'],
+      ),
+      sources: const [],
+    );
+
+    expect(result.provider, 'parallel-writers');
+    expect(result.text, contains('الفصل'));
+    expect(groqCalls, greaterThanOrEqualTo(3));
+  });
+}
+
+const normalizerProfile = {
+  'subject': 'التغير المناخي',
+  'subject_en': 'climate change',
+  'keywords': ['التغير المناخي', 'climate change'],
+  'queries_ar': ['التغير المناخي دراسة أكاديمية'],
+  'queries_en': ['climate change academic study'],
+};
+
+bool isNormalizerRequest(http.Request request) {
+  try {
+    final body = jsonDecode(request.body);
+    if (body is! Map) return false;
+    return isNormalizerBody(body);
+  } on Object {
+    return false;
+  }
+}
+
+bool isNormalizerBody(Map<dynamic, dynamic> body) {
+  if (body['response_format'] != null) return true;
+  final config = body['generationConfig'];
+  return config is Map && config['responseMimeType'] == 'application/json';
+}
+
+http.Response normalizerHttpResponse(http.Request request) {
+  final payload = jsonEncode(normalizerProfile);
+  if (request.url.host == 'generativelanguage.googleapis.com') {
+    return httpResponse({
+      'candidates': [
+        {
+          'content': {
+            'parts': [
+              {'text': payload},
+            ],
+          },
+        },
+      ],
+    });
+  }
+  return httpResponse({
+    'choices': [
+      {
+        'message': {'content': payload},
+      },
+    ],
   });
 }
 

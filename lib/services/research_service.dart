@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 
 import '../models/chat_attachment.dart';
 import '../models/research_evidence_drawer.dart';
+import '../models/research_topic_profile.dart';
 import '../storage/app_storage.dart';
 import 'curriculum_context_service.dart';
 import 'research_evidence_engine.dart';
@@ -207,6 +208,12 @@ class ResearchService {
   final CriticalReviewer _reviewer = const CriticalReviewer();
   final SourceEvaluator _evaluator = const SourceEvaluator();
   final CurriculumContextService _curriculum = const CurriculumContextService();
+  final Map<String, ResearchTopicProfile> _topicProfiles = {};
+  final _ProviderHealth _health = _ProviderHealth();
+
+  void _beginRun() {
+    _health.reset();
+  }
 
   void close() {
     _client.close();
@@ -222,6 +229,7 @@ class ResearchService {
     void Function(String stage)? onProgress,
   }) async {
     _ensureKeys(keys);
+    _beginRun();
     if (path == ResearchPath.school) {
       if (depth == ResearchDepth.low) {
         return _schoolQuickResearch(
@@ -278,9 +286,13 @@ class ResearchService {
     } else {
       progress('📚 الموضوع خارج المنهج؛ الاعتماد على مصادر خارجية موثقة.');
     }
+    final profile = keys.google.isEmpty
+        ? ResearchTopicProfile.fallback(prompt)
+        : await _normalizeTopic(prompt, keys);
+    final subject = profile.subject;
     final questions = _planner
         .buildQuestions(
-          topic: prompt,
+          topic: subject,
           pathName: ResearchPath.school.name,
           curriculum: match,
         )
@@ -291,13 +303,18 @@ class ResearchService {
             errors: ['لا يوجد مفتاح Google لجمع مصادر Grounding.'],
           )
         : await _collector.collect(
-            topic: prompt,
+            topic: subject,
             questions: questions,
             googleKeys: keys.google,
             googleQueries: [
-              prompt,
-              '$prompt أحدث المعلومات والأمثلة والحقائق',
+              subject,
+              '$subject أحدث المعلومات والأمثلة والحقائق',
             ],
+            searchQueries: [
+              subject,
+              '$subject أحدث المعلومات والأمثلة والحقائق',
+            ],
+            topicProfile: profile,
             targetCards: 14,
             deep: true,
             includeTavily: false,
@@ -309,7 +326,7 @@ class ResearchService {
       progress('⚠️ لا يوجد مفتاح Google؛ ستُكتب المحاور دون مصادر موثقة.');
     }
     final plan = _planner.heuristicPlan(
-      topic: prompt,
+      topic: subject,
       pathName: ResearchPath.school.name,
       depthName: ResearchDepth.low.name,
       curriculum: match,
@@ -334,7 +351,7 @@ class ResearchService {
     final drafts = await Future.wait([
       for (var index = 0; index < package.plan.chapters.length; index++)
         _writeChapter(
-          topic: prompt,
+          topic: subject,
           chapter: package.plan.chapters[index],
           cards: package.cardsFor(package.plan.chapters[index]),
           keys: _chapterKeys(keys, index),
@@ -389,17 +406,21 @@ class ResearchService {
     if (match != null) {
       progress('📚 ربط الموضوع بالمنهج: ${match.label}');
     }
+    final profile = await _normalizeTopic(prompt, keys, onProgress: progress);
+    final subject = profile.subject;
     final questions = _planner.buildQuestions(
-      topic: prompt,
+      topic: subject,
       pathName: ResearchPath.academic.name,
       curriculum: match,
     );
     progress('🔎 مسح متوازٍ: Tavily + OpenAlex');
     final collection = await _collector.collect(
-      topic: prompt,
+      topic: subject,
       questions: questions,
       tavilyKeys: keys.tavily,
       googleKeys: keys.google,
+      searchQueries: profile.queries,
+      topicProfile: profile,
       targetCards: 8,
       deep: true,
       includeTavily: keys.tavily.isNotEmpty,
@@ -421,7 +442,7 @@ class ResearchService {
           [
             _academicPaperSystem(ResearchDepth.low),
             if (curriculumBlock.isNotEmpty) curriculumBlock,
-            'اكتب ورقة أكاديمية موثقة من 1,200 إلى 1,800 كلمة حول: $prompt',
+            'اكتب ورقة أكاديمية موثقة من 1,200 إلى 1,800 كلمة حول: $subject',
             'استخدم استشهادات [1] و[2] من نتائج البحث فقط، ولا تضف أسئلة مناقشة.',
           ].join('\n\n'),
           useSearch: true,
@@ -435,7 +456,7 @@ class ResearchService {
           final cards = _cardsFromSources(sources);
           final package = ResearchPackage(
             plan: ResearchPlan(
-              title: prompt,
+              title: subject,
               pathName: ResearchPath.academic.name,
               depthName: ResearchDepth.low.name,
               questions: questions,
@@ -445,7 +466,7 @@ class ResearchService {
             ),
             cards: cards,
             curriculum: match,
-            queries: [prompt],
+            queries: profile.queries,
           );
           return ResearchResult(
             text: text,
@@ -467,7 +488,7 @@ class ResearchService {
         system: _academicPaperSystem(ResearchDepth.low),
         user: [
           if (curriculumBlock.isNotEmpty) curriculumBlock,
-          'موضوع الورقة: $prompt',
+          'موضوع الورقة: $subject',
           'الأدلة المتاحة فقط:\n${drawer.evidence}',
           'اكتب ورقة أكاديمية من 1,200 إلى 1,800 كلمة.',
           'استشهد داخل المتن بالأرقام [1]، [2]… من الأدلة أعلاه فقط.',
@@ -488,7 +509,7 @@ class ResearchService {
       );
       final package = ResearchPackage(
         plan: ResearchPlan(
-          title: prompt,
+          title: subject,
           pathName: ResearchPath.academic.name,
           depthName: ResearchDepth.low.name,
           questions: questions,
@@ -517,7 +538,7 @@ class ResearchService {
       system: _academicPaperSystem(ResearchDepth.low),
       user: [
         if (curriculumBlock.isNotEmpty) curriculumBlock,
-        'اكتب ورقة أكاديمية من 1,200 إلى 1,800 كلمة حول: $prompt',
+        'اكتب ورقة أكاديمية من 1,200 إلى 1,800 كلمة حول: $subject',
         'لا توجد مصادر متحققة؛ لا تنشئ مراجع أو روابط أو استشهادات وهمية.',
         'لا تكتب أسئلة مناقشة.',
       ].join('\n\n'),
@@ -554,6 +575,7 @@ class ResearchService {
     void Function(String stage)? onProgress,
   }) async {
     _ensureKeys(keys);
+    _beginRun();
     final log = <String>[];
     void progress(String stage) {
       log.add(stage);
@@ -567,8 +589,10 @@ class ResearchService {
     } else {
       progress('📚 الموضوع خارج المنهج؛ الاعتماد على مصادر خارجية موثقة.');
     }
+    final profile = await _normalizeTopic(prompt, keys, onProgress: progress);
+    final subject = profile.subject;
     final questions = _planner.buildQuestions(
-      topic: prompt,
+      topic: subject,
       pathName: path.name,
       curriculum: match,
     );
@@ -587,10 +611,12 @@ class ResearchService {
       '${attachments.any((item) => item.isPdfText) ? ' + ملفات PDF' : ''}',
     );
     var collection = await _collector.collect(
-      topic: prompt,
+      topic: subject,
       questions: questions,
       tavilyKeys: keys.tavily,
       googleKeys: keys.google,
+      searchQueries: profile.queries,
+      topicProfile: profile,
       targetCards: targetCards,
       deep: true,
       includeTavily: keys.tavily.isNotEmpty,
@@ -600,7 +626,7 @@ class ResearchService {
       onProgress: progress,
     );
     var provisionalPlan = _planner.heuristicPlan(
-      topic: prompt,
+      topic: subject,
       pathName: path.name,
       depthName: depth.name,
       curriculum: match,
@@ -632,10 +658,11 @@ class ResearchService {
     if (needsMoreEvidence && canExpand) {
       progress('🧭 الباحث التكيفي: سد الفجوات قبل عرض الخطة...');
       final expansion = await _adaptiveResearcher.expand(
-        topic: prompt,
+        topic: subject,
         package: provisional,
         tavilyKeys: keys.tavily,
         googleKeys: keys.google,
+        topicProfile: profile,
         extraCards: depth == ResearchDepth.high ? 10 : 6,
         attachments: attachments,
         includeTavily: keys.tavily.isNotEmpty,
@@ -660,12 +687,13 @@ class ResearchService {
     }
     progress('🕳️ فحص الفجوات والتعارضات: ${assessment.gaps.length} فجوة');
     final plan = await _planner.build(
-      topic: prompt,
+      topic: subject,
       pathName: path.name,
       depthName: depth.name,
       curriculum: match,
       cards: collection.cards,
       chapterCount: chapterCount,
+      topicProfile: profile,
       complete: (system, user, offset) => _completeWithFallback(
         _chapterKeys(keys, offset),
         system: system,
@@ -733,6 +761,7 @@ class ResearchService {
     void Function(String stage)? onProgress,
   }) async {
     _ensureKeys(keys);
+    _beginRun();
     if (depth == ResearchDepth.high &&
         (keys.google + keys.groq + keys.openRouter).toSet().length < 2) {
       throw StateError(
@@ -855,6 +884,7 @@ class ResearchService {
     void Function(String stage)? onProgress,
   }) async {
     _ensureKeys(keys);
+    _beginRun();
     final log = <String>[];
     void progress(String stage) {
       log.add(stage);
@@ -862,11 +892,13 @@ class ResearchService {
     }
 
     progress('🧭 استكمال البحث لسد النواقص...');
+    final profile = await _normalizeTopic(prompt, keys, onProgress: progress);
     final expansion = await _adaptiveResearcher.expand(
-      topic: prompt,
+      topic: profile.subject,
       package: package,
       tavilyKeys: keys.tavily,
       googleKeys: keys.google,
+      topicProfile: profile,
       extraCards: depth == ResearchDepth.high
           ? 10
           : depth == ResearchDepth.medium
@@ -1105,6 +1137,62 @@ class ResearchService {
   }
 
 
+  static const String _topicNormalizerSystem =
+      'أنت مُطبِّع استعلامات بحث أكاديمي دقيق. تستخرج الموضوع الأساسي من '
+      'طلب المستخدم وتتجاهل عبارات الحشو والعامية وطريقة الطلب.';
+
+  static String _topicNormalizerUser(String prompt) => [
+    'طلب المستخدم: «$prompt»',
+    'استخرج الموضوع البحثي الأساسي فقط وأعد JSON صالحًا دون أي شرح.',
+    'المخطط المطلوب:',
+    '{"subject":"الموضوع بالعربية الفصحى","subject_en":"topic in English",'
+        '"keywords":["كلمة مفتاحية عربية","english keyword"],'
+        '"queries_ar":["استعلام أكاديمي عربي","استعلام أكاديمي ثانٍ"],'
+        '"queries_en":["english academic query","second english query"]}',
+    'شروط: subject جملة اسمية قصيرة؛ keywords من 3 إلى 8 كلمات جوهرية '
+        'بالعربية والإنجليزية؛ queries_ar وqueries_en من 2 إلى 3 استعلامات '
+        'دقيقة بدون حشو.',
+  ].join('\n');
+
+  Future<ResearchTopicProfile> _normalizeTopic(
+    String prompt,
+    ResearchKeys keys, {
+    void Function(String stage)? onProgress,
+  }) async {
+    final cached = _topicProfiles[prompt];
+    if (cached != null) return cached;
+    final fallback = ResearchTopicProfile.fallback(prompt);
+    try {
+      onProgress?.call('🧭 تطبيع استعلامات البحث حول الموضوع...');
+      final raw = await _completeWithFallback(
+        keys,
+        system: _topicNormalizerSystem,
+        user: _topicNormalizerUser(prompt),
+        preferredProvider: keys.google.isNotEmpty
+            ? ResearchProvider.google
+            : keys.groq.isNotEmpty
+            ? ResearchProvider.groq
+            : keys.openRouter.isNotEmpty
+            ? ResearchProvider.openRouter
+            : null,
+        jsonResponse: true,
+        trackHealth: false,
+        maxAttempts: 1,
+      );
+      final profile = ResearchTopicProfile.parse(prompt, raw);
+      _topicProfiles[prompt] = profile;
+      onProgress?.call('🎯 موضوع البحث المطبَّع: ${profile.subject}');
+      return profile;
+    } on Object {
+      _topicProfiles[prompt] = fallback;
+      onProgress?.call('🎯 موضوع البحث: ${fallback.subject}');
+      return fallback;
+    }
+  }
+
+  /// Tries every healthy provider/key/model for one completion. A failing
+  /// provider or key is marked temporarily unhealthy for the current run so
+  /// parallel chapter writers fail over instead of crashing together.
   Future<String> _completeWithFallback(
     ResearchKeys keys, {
     required String system,
@@ -1112,8 +1200,12 @@ class ResearchService {
     void Function(String key)? onProviderUsed,
     String? preferredOpenRouterModel,
     ResearchProvider? preferredProvider,
+    bool jsonResponse = false,
+    bool trackHealth = true,
+    int maxAttempts = 2,
   }) async {
     Object? lastError;
+    var attempted = false;
     final order = <ResearchProvider>[
       if (preferredProvider != null) preferredProvider,
       ...ResearchProvider.values.where(
@@ -1121,71 +1213,75 @@ class ResearchService {
       ),
     ];
     for (final provider in order) {
+      if (trackHealth && _health.isProviderUnhealthy(provider)) continue;
+      final providerKeys = switch (provider) {
+        ResearchProvider.google => keys.google,
+        ResearchProvider.groq => keys.groq,
+        ResearchProvider.openRouter => keys.openRouter,
+      };
+      final keysToTry = trackHealth
+          ? _health.healthyKeys(providerKeys)
+          : providerKeys;
+      if (keysToTry.isEmpty) {
+        if (trackHealth && providerKeys.isNotEmpty) {
+          _health.markProviderUnhealthy(provider);
+        }
+        continue;
+      }
       if (provider == ResearchProvider.google) {
-        if (keys.google.isEmpty) continue;
+        attempted = true;
         final result = await _googleGenerateWithFallback(
-          keys.google,
+          keysToTry,
           '$system\n\n$user',
           useSearch: false,
+          jsonResponse: jsonResponse,
+          trackHealth: trackHealth,
+          maxAttempts: maxAttempts,
           onError: (error) => lastError = error,
           onSuccess: (key) => onProviderUsed?.call(key),
         );
         if (result != null) return result.text;
-      } else if (provider == ResearchProvider.groq) {
-        if (keys.groq.isEmpty) continue;
-        for (final key in keys.groq) {
-          for (final model in _groqModels) {
-            try {
-              final result = await _openAiCompletion(
-                key,
-                endpoint: 'https://api.groq.com/openai/v1/chat/completions',
-                model: model,
-                system: system,
-                user: user,
-              );
-              onProviderUsed?.call(key);
-              return result;
-            } on ResearchProviderException catch (error) {
-              lastError = error;
-            } on TimeoutException catch (error) {
-              lastError = error;
-            } on http.ClientException catch (error) {
-              lastError = error;
-            }
-          }
-        }
-      } else {
-        if (keys.openRouter.isEmpty) continue;
-        final models = <String>[
-          if (preferredOpenRouterModel != null) preferredOpenRouterModel,
-          ..._openRouterModels.where(
-            (model) => model != preferredOpenRouterModel,
-          ),
-        ];
-        for (final key in keys.openRouter) {
-          for (final model in models) {
-            try {
-              final result = await _openAiCompletion(
-                key,
-                endpoint: 'https://openrouter.ai/api/v1/chat/completions',
-                model: model,
-                system: system,
-                user: user,
-              );
-              onProviderUsed?.call(key);
-              return result;
-            } on ResearchProviderException catch (error) {
-              lastError = error;
-            } on TimeoutException catch (error) {
-              lastError = error;
-            } on http.ClientException catch (error) {
-              lastError = error;
-            }
-          }
-        }
+        if (trackHealth) _health.markProviderUnhealthy(provider);
+        continue;
       }
+      final models = provider == ResearchProvider.groq
+          ? _groqModels
+          : <String>[
+              if (preferredOpenRouterModel != null) preferredOpenRouterModel,
+              ..._openRouterModels.where(
+                (model) => model != preferredOpenRouterModel,
+              ),
+            ];
+      final endpoint = provider == ResearchProvider.groq
+          ? 'https://api.groq.com/openai/v1/chat/completions'
+          : 'https://openrouter.ai/api/v1/chat/completions';
+      for (final key in keysToTry) {
+        for (final model in models) {
+          for (var attempt = 0; attempt < maxAttempts; attempt++) {
+            try {
+              attempted = true;
+              final result = await _openAiCompletion(
+                key,
+                endpoint: endpoint,
+                model: model,
+                system: system,
+                user: user,
+                jsonResponse: jsonResponse,
+              );
+              onProviderUsed?.call(key);
+              return result;
+            } on Object catch (error) {
+              lastError = error;
+              if (!_isRetryable(error) || attempt == maxAttempts - 1) break;
+              await Future<void>.delayed(_retryDelay(attempt));
+            }
+          }
+        }
+        if (trackHealth) _health.markKeyUnhealthy(key);
+      }
+      if (trackHealth) _health.markProviderUnhealthy(provider);
     }
-    if (lastError != null) {
+    if (attempted && lastError != null) {
       throw StateError('تعذر الاتصال بمزودي وضع البحوث: $lastError');
     }
     throw StateError(
@@ -1199,29 +1295,53 @@ class ResearchService {
     String prompt, {
     List<ChatAttachment> attachments = const [],
     required bool useSearch,
+    bool jsonResponse = false,
+    bool trackHealth = true,
+    int maxAttempts = 2,
     void Function(Object error)? onError,
     void Function(String key)? onSuccess,
   }) async {
     for (final key in keys) {
-      try {
-        final result = await _googleGenerate(
-          key,
-          prompt,
-          attachments: attachments,
-          useSearch: useSearch,
-        );
-        onSuccess?.call(key);
-        return result;
-      } on ResearchProviderException catch (error) {
-        onError?.call(error);
-      } on TimeoutException catch (error) {
-        onError?.call(error);
-      } on http.ClientException catch (error) {
-        onError?.call(error);
+      for (var attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+          final result = await _googleGenerate(
+            key,
+            prompt,
+            attachments: attachments,
+            useSearch: useSearch,
+            jsonResponse: jsonResponse,
+          );
+          onSuccess?.call(key);
+          return result;
+        } on Object catch (error) {
+          onError?.call(error);
+          if (!_isRetryable(error) || attempt == maxAttempts - 1) {
+            if (trackHealth) _health.markKeyUnhealthy(key);
+            break;
+          }
+          await Future<void>.delayed(_retryDelay(attempt));
+        }
       }
     }
     return null;
   }
+
+  static bool _isRetryable(Object error) {
+    if (error is TimeoutException) return true;
+    if (error is http.ClientException) return true;
+    if (error is ResearchProviderException) {
+      final status = error.statusCode;
+      if (status == null) return true;
+      return status == 408 ||
+          status == 425 ||
+          status == 429 ||
+          status >= 500;
+    }
+    return true;
+  }
+
+  static Duration _retryDelay(int attempt) =>
+      Duration(milliseconds: 200 + attempt * 300);
 
   Future<String> _openAiCompletion(
     String key, {
@@ -1229,6 +1349,7 @@ class ResearchService {
     required String model,
     required String system,
     required String user,
+    bool jsonResponse = false,
   }) async {
     final response = await _client
         .post(
@@ -1244,6 +1365,7 @@ class ResearchService {
               {'role': 'user', 'content': user},
             ],
             'temperature': 0.35,
+            if (jsonResponse) 'response_format': {'type': 'json_object'},
           }),
         )
         .timeout(const Duration(seconds: 90));
@@ -1263,6 +1385,7 @@ class ResearchService {
     String prompt, {
     List<ChatAttachment> attachments = const [],
     required bool useSearch,
+    bool jsonResponse = false,
   }) async {
     final uri = Uri.https(
       'generativelanguage.googleapis.com',
@@ -1291,7 +1414,10 @@ class ResearchService {
           'parts': parts,
         },
       ],
-      'generationConfig': {'temperature': 0.35},
+      'generationConfig': {
+        'temperature': 0.35,
+        if (jsonResponse) 'responseMimeType': 'application/json',
+      },
       if (useSearch)
         'tools': [
           {'google_search': <String, dynamic>{}},
@@ -1511,4 +1637,31 @@ class ResearchProviderException implements Exception {
 
   @override
   String toString() => message;
+}
+
+/// Runtime health of providers and keys for the current research run.
+///
+/// A chapter that fails on one provider marks it unhealthy so the remaining
+/// parallel chapters skip it instead of hammering dead hosts and aborting.
+class _ProviderHealth {
+  final Set<String> _unhealthyKeys = <String>{};
+  final Set<ResearchProvider> _unhealthyProviders = <ResearchProvider>{};
+
+  void reset() {
+    _unhealthyKeys.clear();
+    _unhealthyProviders.clear();
+  }
+
+  bool isProviderUnhealthy(ResearchProvider provider) =>
+      _unhealthyProviders.contains(provider);
+
+  List<String> healthyKeys(Iterable<String> keys) => [
+    for (final key in keys)
+      if (!_unhealthyKeys.contains(key)) key,
+  ];
+
+  void markKeyUnhealthy(String key) => _unhealthyKeys.add(key);
+
+  void markProviderUnhealthy(ResearchProvider provider) =>
+      _unhealthyProviders.add(provider);
 }

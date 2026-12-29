@@ -9,6 +9,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
+import '../utils/research_text.dart';
+
 class ResearchExportService {
   static final RegExp _slideHeading = RegExp(
     r'^#{1,3}\s*(?:slide|الشريحة)\s*(\d+)\s*[:：.\-–—]?\s*(.*)$',
@@ -580,7 +582,7 @@ class ResearchExportService {
     final children = node.children?.map(_plainText).join() ?? '';
     final uri = node.attributes['href'];
     if (node.tag == 'a' && uri is String) {
-      return '$children ($uri)';
+      return '$children (${ResearchText.decodeUrl(uri)})';
     }
     return children;
   }

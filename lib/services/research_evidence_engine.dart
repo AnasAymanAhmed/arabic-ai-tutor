@@ -1,5 +1,6 @@
 import '../models/chat_attachment.dart';
 import '../models/research_evidence_drawer.dart';
+import '../models/research_topic_profile.dart';
 import 'curriculum_context_service.dart';
 import 'research_search_providers.dart';
 
@@ -573,6 +574,8 @@ class EvidenceCollector {
     List<String> tavilyKeys = const [],
     List<String> googleKeys = const [],
     List<String> googleQueries = const [],
+    List<String> searchQueries = const [],
+    ResearchTopicProfile? topicProfile,
     int targetCards = 12,
     bool deep = true,
     bool includeTavily = true,
@@ -588,6 +591,8 @@ class EvidenceCollector {
       tavilyKeys: tavilyKeys,
       googleKeys: googleKeys,
       googleQueries: googleQueries,
+      searchQueries: searchQueries,
+      topicProfile: topicProfile,
       targetCards: targetCards,
       deep: deep,
       includeTavily: includeTavily,
@@ -595,9 +600,22 @@ class EvidenceCollector {
       includeGoogle: includeGoogle,
       onProgress: onProgress,
     );
+    final profile = topicProfile;
+    final searchCards = profile == null
+        ? results.sources
+        : [
+            for (final card in results.sources)
+              if (profile.matches('${card.title} ${card.content}')) card,
+          ];
+    if (profile != null && searchCards.length != results.sources.length) {
+      onProgress?.call(
+        '🧹 تنقية النتائج: أُبقيت ${searchCards.length} من '
+        '${results.sources.length} نتيجة مرتبطة بالموضوع',
+      );
+    }
     final merged = <ResearchEvidenceCard>[
       ...existingCards,
-      ...results.sources,
+      ...searchCards,
       ..._pdfCards(attachments),
     ];
     final unique = <ResearchEvidenceCard>[];
@@ -700,6 +718,7 @@ class AdaptiveResearcher {
     required ResearchPackage package,
     List<String> tavilyKeys = const [],
     List<String> googleKeys = const [],
+    ResearchTopicProfile? topicProfile,
     int extraCards = 8,
     List<ChatAttachment> attachments = const [],
     bool includeTavily = true,
@@ -707,6 +726,7 @@ class AdaptiveResearcher {
     bool includeGoogle = true,
     void Function(String stage)? onProgress,
   }) async {
+    final subject = topicProfile?.subject ?? topic;
     final queries = <String>[];
     void add(String query) {
       final clean = query.replaceAll(RegExp(r'\s+'), ' ').trim();
@@ -717,18 +737,18 @@ class AdaptiveResearcher {
 
     for (final gap in package.gaps) {
       if (gap.contains('زمنية')) {
-        add('$topic أحدث الدراسات والتقارير 2025 2026');
+        add('$subject أحدث الدراسات والتقارير 2025 2026');
       } else if (gap.contains('محكّمة') || gap.contains('محكم')) {
-        add('$topic systematic review meta-analysis peer reviewed');
+        add('$subject systematic review meta-analysis peer reviewed');
       } else if (gap.contains('رسمية')) {
-        add('$topic official report statistics');
+        add('$subject official report statistics');
       } else if (gap.contains('النص الكامل')) {
-        add('$topic full text pdf study');
+        add('$subject full text pdf study');
       } else if (gap.contains('سؤال بلا أدلة')) {
         final index = gap.indexOf(':');
         if (index >= 0) add(gap.substring(index + 1).trim());
       } else {
-        add('$topic أدلة إضافية ودراسات حديثة');
+        add('$subject أدلة إضافية ودراسات حديثة');
       }
       if (queries.length >= 4) break;
     }
@@ -740,14 +760,16 @@ class AdaptiveResearcher {
       if (queries.length >= 5) break;
       final title = chapter.title.toLowerCase();
       if (covered.contains(title)) continue;
-      add('$topic ${chapter.title}');
+      add('$subject ${chapter.title}');
     }
     if (queries.isEmpty) {
-      add('$topic أحدث الدراسات والأدلة العلمية');
+      add('$subject أحدث الدراسات والأدلة العلمية');
     }
     onProgress?.call('🧭 الباحث التكيفي: استكمال ${queries.length} استعلامات');
     return collector.collect(
-      topic: topic,
+      topic: subject,
+      searchQueries: queries,
+      topicProfile: topicProfile,
       questions: [
         for (var index = 0; index < queries.length; index++)
           ResearchQuestion(
@@ -830,14 +852,24 @@ class ResearchPlanner {
     required int chapterCount,
     required ResearchCompletion complete,
     required void Function(String stage) onProgress,
+    ResearchTopicProfile? topicProfile,
   }) async {
+    final subject = (topicProfile?.subject.trim().isNotEmpty ?? false)
+        ? topicProfile!.subject.trim()
+        : topic;
     final questions = buildQuestions(
-      topic: topic,
+      topic: subject,
       pathName: pathName,
       curriculum: curriculum,
     );
     onProgress('📝 إعداد خطة $chapterCount فصلاً');
-    final evidencePreview = cards
+    final relevantCards = topicProfile == null
+        ? cards
+        : [
+            for (final card in cards)
+              if (topicProfile.matches('${card.title} ${card.content}')) card,
+          ];
+    final evidencePreview = relevantCards
         .take(8)
         .map(
           (card) =>
@@ -850,7 +882,9 @@ class ResearchPlanner {
         ? 'أنت مخطط أبحاث مدرسية للصف الأول الثانوي. تكتب عناوين جذابة ومختصرة بالعربية.'
         : 'أنت مخطط أبحاث أكاديمية. تبني خطة تحليلية نقدية بالعربية.';
     final user = [
-      'الموضوع: $topic',
+      'الموضوع: $subject',
+      'ابقَ ملتزمًا حصريًا بهذا الموضوع: «$subject». '
+          'لا تكتب أي فصل عن موضوع آخر حتى لو ظهرت أدلة غير مرتبطة.',
       if (curriculum != null) curriculum.promptBlock,
       if (evidencePreview.isNotEmpty) 'أدلة متاحة:\n$evidencePreview',
       'أخرج قائمة مرقمة فقط بعدد $chapterCount عناوين.',
@@ -867,7 +901,7 @@ class ResearchPlanner {
       response = '';
     }
     final heuristic = heuristicPlan(
-      topic: topic,
+      topic: subject,
       pathName: pathName,
       depthName: depthName,
       curriculum: curriculum,
@@ -876,16 +910,22 @@ class ResearchPlanner {
     );
     final parsed = ResearchPlan.fromMarkdown(
       response,
-      topic: topic,
+      topic: subject,
       pathName: pathName,
       depthName: depthName,
       questions: questions,
       fallbackChapters: heuristic.chapters,
     );
-    if (parsed.chapters.length < chapterCount * 0.6) {
+    final locked = topicProfile == null
+        ? parsed.chapters
+        : [
+            for (final chapter in parsed.chapters)
+              if (topicProfile.isRelevantChapter(chapter.title)) chapter,
+          ];
+    if (locked.length < chapterCount * 0.6) {
       return heuristic;
     }
-    return parsed.copyWith(questions: questions);
+    return parsed.copyWith(chapters: locked, questions: questions);
   }
 
   ResearchPlan heuristicPlan({

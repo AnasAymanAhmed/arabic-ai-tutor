@@ -139,4 +139,55 @@ void main() {
     await showMessage('debate-mode');
     expect(find.byTooltip('تعديل الرد'), findsNothing);
   });
+
+  testWidgets('keeps the research chat compact and hides the source list', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MessageBubble(
+            msg: {
+              'role': 'ai',
+              'modelId': 'research-mode',
+              'text': '# خطة البحث\n1. الإطار النظري',
+              'researchPackage': {
+                'plan': {'title': 'خطة البحث'},
+                'cards': [
+                  {
+                    'number': 1,
+                    'title': 'عنوان المصدر الأول',
+                    'uri':
+                        'https://ar.wikipedia.org/wiki/%D8%A7%D9%84%D8%AA%D8%BA%D9%8A%D8%B1',
+                    'kind': 'snippet',
+                    'excerpt': 'مقتطف من المصدر',
+                  },
+                ],
+                'gaps': <String>[],
+                'conflicts': <String>[],
+              },
+              'researchSources': [
+                {
+                  'title': 'عنوان المصدر الأول',
+                  'uri': 'https://ar.wikipedia.org/wiki/%D8%A7%D9%84%D8%AA%D8%BA%D9%8A%D8%B1',
+                },
+              ],
+            },
+            isLastAi: true,
+            isLoading: false,
+            onEdit: () {},
+            onRegenerate: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('درج الأدلة البحثي (1)'), findsOneWidget);
+    expect(find.text('عنوان المصدر الأول'), findsNothing);
+
+    await tester.tap(find.text('درج الأدلة البحثي (1)'));
+    await tester.pumpAndSettle();
+    expect(find.text('عنوان المصدر الأول'), findsOneWidget);
+  });
 }
