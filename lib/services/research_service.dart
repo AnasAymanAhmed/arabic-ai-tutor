@@ -852,6 +852,25 @@ class ResearchService {
     }
 
     emitChapters();
+    final isAcademicHigh =
+        path == ResearchPath.academic && depth == ResearchDepth.high;
+    final isEnglishReport = detectReportLanguage(prompt) == 'en';
+    var notationContract = '';
+    if (isAcademicHigh) {
+      progress(
+        isEnglishReport
+            ? 'Generating Unified Notation & Terminology Contract...'
+            : 'إعداد ميثاق الرموز والمصطلحات الموحّد لضمان اتساق الفصول...',
+      );
+      notationContract = await _generateNotationContract(
+        topic: prompt,
+        planTitles: working.plan.chapters
+            .map((c) => c.title)
+            .toList(growable: false),
+        keys: keys,
+        isEnglish: isEnglishReport,
+      );
+    }
     progress(
       '✍️ كتابة $chapterCount فصلاً بالتوازي على '
       '${keys.availableProviders.length} مزوّد...',
@@ -890,6 +909,7 @@ class ResearchService {
               planTitles: working.plan.chapters
                   .map((c) => c.title)
                   .toList(growable: false),
+              notationContract: notationContract,
               onStage: progress,
               onProviderUsed: (key) {
                 chapterStates[index]['provider'] = _providerName(key);
@@ -1040,6 +1060,7 @@ class ResearchService {
     required int minWords,
     required int maxWords,
     required List<String> planTitles,
+    String notationContract = '',
     void Function(String stage)? onStage,
     void Function(String key)? onProviderUsed,
   }) async {
@@ -1054,11 +1075,33 @@ class ResearchService {
         .join('\n');
     final isEnglish = detectReportLanguage(topic) == 'en';
     final effectiveMatch = path == ResearchPath.school ? match : null;
+    final isAcademicHigh =
+        path == ResearchPath.academic && depth == ResearchDepth.high;
+    final roleMandate = isAcademicHigh
+        ? _academicHighChapterMandate(index, total, isEnglish)
+        : '';
     final user = [
       if (isEnglish)
         'LANGUAGE REQUIREMENT: Write the ENTIRE chapter (heading, prose, analysis, tables, and captions) in formal, publication-grade English. Do NOT output Arabic text.'
       else
         'اكتب الفصل كاملًا باللغة العربية الفصحى الأكاديمية الرصينة.',
+      if (isAcademicHigh)
+        isEnglish
+            ? 'ANTI-FLUFF & CITATION DISCIPLINE:\n'
+                  '- Strictly BAN motivational/generic openers (e.g., "In today\'s rapidly evolving world...", "This plays a crucial role..."). Start directly with dense technical substance.\n'
+                  '- Actively cross-cite and contrast multiple retrieved sources [N] directly (e.g., "Whereas [2] assumes..., [6] demonstrates...").\n'
+                  '- Include at least ONE structured analytical artifact: a Markdown comparison table, a readable Unicode/ASCII mathematical derivation (no raw \$\$), or a step-by-step algorithmic pseudocode block.\n'
+                  '- Do NOT repeat background definitions assigned to earlier chapters.'
+            : 'ضوابط الكتابة الأكاديمية المعمقة (HIGH):\n'
+                  '- يُحظر تمامًا البدء بجمل إنشائية عامة أو حشو (مثل: في ظل التطور المتسارع...). ابدأ مباشرة بالمضمون العلمي الدقيق.\n'
+                  '- قارن بين المصادر الموثقة [N] بشكل تحليلي مباشر (مثل: بينما يفترض [2]... يُثبت [6]...).\n'
+                  '- أدرج أداة تحليلية واحدة على الأقل داخل الفصل: جدول مقارنة Markdown، أو اشتقاق رياضي واضح دون علامات \$\$، أو خطوات خوارزمية منظمة.\n'
+                  '- لا تكرر التعريفات الأساسية المخصصة للفصول السابقة.',
+      if (isAcademicHigh && notationContract.trim().isNotEmpty)
+        isEnglish
+            ? 'UNIFIED NOTATION & TERMINOLOGY CONTRACT (MUST FOLLOW EXACTLY):\n$notationContract'
+            : 'ميثاق الرموز والمصطلحات الموحّد (التزم به حرفيًا في كامل الفصل):\n$notationContract',
+      if (roleMandate.isNotEmpty) roleMandate,
       'الموضوع العام للبحث: $topic',
       'هذا هو الفصل ${index + 1} من $total.',
       'عنوان الفصل: ${chapter.title}',
@@ -1090,6 +1133,57 @@ class ResearchService {
           ? _openRouterModels[index % _openRouterModels.length]
           : null,
     );
+  }
+
+  Future<String> _generateNotationContract({
+    required String topic,
+    required List<String> planTitles,
+    required ResearchKeys keys,
+    required bool isEnglish,
+  }) async {
+    try {
+      final prompt = isEnglish
+          ? 'Create a compact Unified Notation & Terminology Contract (max 180 words) for a multi-chapter peer-reviewed paper on "$topic" with chapters: ${planTitles.join('; ')}. '
+                'List exact mathematical symbols (e.g., y_t, latent states, seasonal periods, hyperparameters) and canonical acronyms/terms so every parallel chapter stays 100% consistent. Output plain bullet points only.'
+          : 'أنشئ ميثاق رموز ومصطلحات موحّد مختصر (بحد أقصى 180 كلمة) لبحث أكاديمي محكّم بعنوان «$topic» بفصوله: ${planTitles.join('؛ ')}. '
+                'حدد الرموز الرياضية الدقيقة والمصطلحات المعتمدة والاختصارات حتى تلتزم بها جميع الفصول المتوازية باتساق تام. أخرج نقاطًا مختصرة فقط.';
+      return await _completeWithFallback(
+        keys,
+        system: isEnglish
+            ? 'You are a rigorous mathematical copy-editor defining a canonical notation sheet.'
+            : 'أنت محرر علمي دقيق تضع جدول رموز ومصطلحات موحّد لبحث أكاديمي.',
+        user: prompt,
+      );
+    } on Object {
+      return '';
+    }
+  }
+
+  static String _academicHighChapterMandate(
+    int index,
+    int total,
+    bool isEnglish,
+  ) {
+    if (isEnglish) {
+      final roles = <String>[
+        'EXCLUSIVE ROLE (Abstract & Formal Formulation): Open with a 200-250 word Structured Academic Abstract (Problem Context, Methodological Scope, Comparative Findings, Core Gaps), then present formal mathematical definitions, clean Unicode/ASCII equations, symbol explanations, and assumptions. STRICT SCOPE BOUNDARY: Do not benchmark software or give algorithmic pseudocode.',
+        'EXCLUSIVE ROLE (Core Methodologies & Algorithmic Mechanics): Provide a deep internal breakdown of primary models and inference algorithms, including a step-by-step Algorithmic Procedure / Pseudocode block, convergence behavior, and time/space complexity analysis. STRICT SCOPE BOUNDARY: Do not repeat introductory definitions from Chapter 1.',
+        'EXCLUSIVE ROLE (Comparative Synthesis & Trade-Off Matrix): Deliver a rigorous cross-paper comparison contrasting competing approaches across assumptions, accuracy, scalability, noise/missing-data robustness, and a concrete Decision Matrix (exact conditions where Method A outperforms Method B). STRICT SCOPE BOUNDARY: Focus on comparative trade-offs rather than re-deriving Chapter 1 equations.',
+        'EXCLUSIVE ROLE (Advanced Extensions & Structural Modeling): Cover specialized extensions, hierarchical/multivariate formulations, and non-stationary adaptations from recent literature. STRICT SCOPE BOUNDARY: Build directly on earlier notation without re-introducing basics.',
+        'EXCLUSIVE ROLE (Empirical Benchmarks, Diagnostics & Practical Workflow): Present standard evaluation metrics, residual/convergence diagnostics, actual open-source software ecosystems/libraries cited in evidence (e.g., R/Python packages), and a reproducible step-by-step workflow. STRICT SCOPE BOUNDARY: Do not repeat theoretical proofs.',
+        'EXCLUSIVE ROLE (Critical Methodological Critique & Actionable Research Roadmap): Deliver an objective critique of methodological weaknesses, identifiability bottlenecks, and approximation biases in existing papers, concluding with a structured Markdown table of concrete open research problems and proposed methodologies.',
+      ];
+      return roles[index % roles.length];
+    }
+    final rolesAr = <String>[
+      'الدور الحصري لهذا الفصل (الملخص المهيكل والصياغة الرياضية الرسمية): ابدأ بملخص أكاديمي مهيكل (200-250 كلمة) يشمل السياق والنطاق والنتائج المقارنة والفجوات، ثم قدم التعريفات الرياضية الرسمية والمعادلات الواضحة (دون \$\$) وشرح الرموز والافتراضات. حد النطاق: لا تدخل في المقارنات البرمجية أو الشفرة الزائفة.',
+      'الدور الحصري لهذا الفصل (المنهجيات الأساسية وآليات الخوارزميات): قدم تفكيكًا معمقًا للنماذج وخوارزميات الاستدلال متضمنًا إجراءً خوارزميًا / Pseudocode خطوة بخطوة، وسلوك التقارب، وتحليل التعقيد الزمني والمكاني. حد النطاق: لا تكرر تعريفات الفصل الأول.',
+      'الدور الحصري لهذا الفصل (التركيب المقارن ومصفوفة المفاضلات): قدم مقارنة صارمة بين المناهج المتنافسة من حيث الافتراضات والدقة وقابلية التوسع والمتانة أمام الضوضاء، واختم بمصفوفة قرار واضحة (متى يتفوق المنهج أ على ب).',
+      'الدور الحصري لهذا الفصل (الامتدادات المتقدمة والنمذجة البنيوية): تناول الامتدادات الحديثة والنماذج الهرمية/متعددة المتغيرات والتكيفات غير المستقرة من الأدبيات الحديثة مع الالتزام بالميثاق الموحّد.',
+      'الدور الحصري لهذا الفصل (المقارنات المعيارية والتشخيص وسير العمل التطبيقي): اعرض مقاييس التقييم القياسية وتشخيصات البواقي والتقارب والمكتبات البرمجية مفتوحة المصدر المذكورة في الأدلة وسير عمل قابلًا لإعادة الإنتاج.',
+      'الدور الحصري لهذا الفصل (النقد المنهجي وخارطة طريق البحث المستقبلية): قدم نقدًا موضوعيًا لنقاط الضعف ومشكلات التحديد والتحيزات التقريبية في الأدبيات، واختم بجدول Markdown منظم للمشكلات البحثية المفتوحة والمنهجيات المقترحة.',
+    ];
+    return rolesAr[index % rolesAr.length];
   }
 
   static ResearchKeys _chapterKeys(ResearchKeys keys, int index) {
