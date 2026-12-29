@@ -206,7 +206,14 @@ class ResearchEvidenceCard {
     if (uri != null && uri!.trim().isNotEmpty) {
       final link = uri!.trim();
       final label = ResearchText.decodeUrl(link);
-      line = markdownLink ? '$line [الرابط]($link)' : '$line $label';
+      final latin = RegExp(r'[A-Za-z]').allMatches(line).length;
+      final arabic = RegExp(r'[\u0600-\u06FF]').allMatches(line).length;
+      final isEnglishEntry = latin > arabic && latin > 0;
+      if (isEnglishEntry) {
+        line = '$line\n($label)';
+      } else {
+        line = markdownLink ? '$line [الرابط]($link)' : '$line $label';
+      }
     } else if (type == 'file') {
       line = '$line (ملف المستخدم المرفوع: ${title.trim()})';
     }

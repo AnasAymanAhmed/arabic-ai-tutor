@@ -1075,24 +1075,26 @@ class ResearchService {
         .join('\n');
     final isEnglish = detectReportLanguage(topic) == 'en';
     final effectiveMatch = path == ResearchPath.school ? match : null;
-    final isAcademicHigh =
-        path == ResearchPath.academic && depth == ResearchDepth.high;
-    final roleMandate = isAcademicHigh
-        ? _academicHighChapterMandate(index, total, isEnglish)
+    final isAcademic = path == ResearchPath.academic;
+    final isAcademicHigh = isAcademic && depth == ResearchDepth.high;
+    final roleMandate = isAcademic
+        ? (isAcademicHigh
+              ? _academicHighChapterMandate(index, total, isEnglish)
+              : _academicTierChapterMandate(index, depth, isEnglish))
         : '';
     final user = [
       if (isEnglish)
         'LANGUAGE REQUIREMENT: Write the ENTIRE chapter (heading, prose, analysis, tables, and captions) in formal, publication-grade English. Do NOT output Arabic text.'
       else
         'اكتب الفصل كاملًا باللغة العربية الفصحى الأكاديمية الرصينة.',
-      if (isAcademicHigh)
+      if (isAcademic)
         isEnglish
             ? 'ANTI-FLUFF & CITATION DISCIPLINE:\n'
                   '- Strictly BAN motivational/generic openers (e.g., "In today\'s rapidly evolving world...", "This plays a crucial role..."). Start directly with dense technical substance.\n'
                   '- Actively cross-cite and contrast multiple retrieved sources [N] directly (e.g., "Whereas [2] assumes..., [6] demonstrates...").\n'
                   '- Include at least ONE structured analytical artifact: a Markdown comparison table, a readable Unicode/ASCII mathematical derivation (no raw \$\$), or a step-by-step algorithmic pseudocode block.\n'
                   '- Do NOT repeat background definitions assigned to earlier chapters.'
-            : 'ضوابط الكتابة الأكاديمية المعمقة (HIGH):\n'
+            : 'ضوابط الكتابة الأكاديمية المعمقة:\n'
                   '- يُحظر تمامًا البدء بجمل إنشائية عامة أو حشو (مثل: في ظل التطور المتسارع...). ابدأ مباشرة بالمضمون العلمي الدقيق.\n'
                   '- قارن بين المصادر الموثقة [N] بشكل تحليلي مباشر (مثل: بينما يفترض [2]... يُثبت [6]...).\n'
                   '- أدرج أداة تحليلية واحدة على الأقل داخل الفصل: جدول مقارنة Markdown، أو اشتقاق رياضي واضح دون علامات \$\$، أو خطوات خوارزمية منظمة.\n'
@@ -1184,6 +1186,45 @@ class ResearchService {
       'الدور الحصري لهذا الفصل (النقد المنهجي وخارطة طريق البحث المستقبلية): قدم نقدًا موضوعيًا لنقاط الضعف ومشكلات التحديد والتحيزات التقريبية في الأدبيات، واختم بجدول Markdown منظم للمشكلات البحثية المفتوحة والمنهجيات المقترحة.',
     ];
     return rolesAr[index % rolesAr.length];
+  }
+
+  static String _academicTierChapterMandate(
+    int index,
+    ResearchDepth depth,
+    bool isEnglish,
+  ) {
+    if (depth == ResearchDepth.low) {
+      if (isEnglish) {
+        const lowEn = <String>[
+          'EXCLUSIVE ROLE (Core Concept & Mathematical Definition): State the direct formula/notation and concise symbol meanings. Zero motivational fluff.',
+          'EXCLUSIVE ROLE (Key Methods & Trade-Off Comparison): Provide a concise Markdown comparison table contrasting primary approaches with direct citations [N].',
+          'EXCLUSIVE ROLE (Practical Takeaways & Open Limitations): Deliver an actionable summary and core methodological caveats without repeating earlier sections.',
+        ];
+        return lowEn[index % lowEn.length];
+      }
+      const lowAr = <String>[
+        'الدور الحصري (المفهوم الأساسي والتعريف الرياضي): اعرض الصيغة/الرموز المباشرة ومعانيها باختصار شديد ودون حشو إنشائي.',
+        'الدور الحصري (الطرق الرئيسية ومقارنة المفاضلات): قدّم جدول مقارنة Markdown مختصرًا يوازن بين المناهج الأساسية مع استشهادات مباشرة [N].',
+        'الدور الحصري (الخلاصة العملية والقيود المفتوحة): لخّص النقاط القابلة للتطبيق والقيود المنهجية الجوهرية دون تكرار ما سبق.',
+      ];
+      return lowAr[index % lowAr.length];
+    }
+    if (isEnglish) {
+      const midEn = <String>[
+        'EXCLUSIVE ROLE (Foundations & Formulation): Present formal definitions, core notation, and key assumptions concisely. Do not benchmark software.',
+        'EXCLUSIVE ROLE (Core Methodologies & Mechanics): Explain primary models and estimation/inference steps cleanly. Do not repeat Chapter 1 definitions.',
+        'EXCLUSIVE ROLE (Comparative Trade-Off Matrix): Contrast competing methods in a structured Markdown comparison table with direct [N] citations.',
+        'EXCLUSIVE ROLE (Practical Application & Critical Limitations): Cover workflow guidance, concrete caveats, and open limitations without re-introducing basics.',
+      ];
+      return midEn[index % midEn.length];
+    }
+    const midAr = <String>[
+      'الدور الحصري (الأسس والصياغة): اعرض التعريفات الرسمية والرموز الأساسية والافتراضات بإيجاز ودقة دون الدخول في المقارنات البرمجية.',
+      'الدور الحصري (المنهجيات الأساسية والآليات): اشرح النماذج الرئيسية وخطوات الاستدلال والتقدير بوضوح دون تكرار تعريفات الفصل الأول.',
+      'الدور الحصري (مصفوفة المقارنة والمفاضلات): قارن بين المناهج المتنافسة في جدول Markdown منظم مع استشهادات [N] مباشرة.',
+      'الدور الحصري (التطبيق العملي والقيود النقدية): تناول سير العمل والقيود المنهجية الحرجة دون إعادة طرح الأساسيات.',
+    ];
+    return midAr[index % midAr.length];
   }
 
   static ResearchKeys _chapterKeys(ResearchKeys keys, int index) {
