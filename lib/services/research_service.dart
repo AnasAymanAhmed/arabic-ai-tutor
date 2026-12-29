@@ -4,7 +4,9 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../models/chat_attachment.dart';
+import '../models/research_evidence_drawer.dart';
 import '../storage/app_storage.dart';
+import 'research_search_providers.dart';
 
 enum ResearchProvider { google, groq, openRouter }
 
@@ -16,11 +18,13 @@ class ResearchKeys {
   final List<String> google;
   final List<String> groq;
   final List<String> openRouter;
+  final List<String> tavily;
 
   const ResearchKeys({
     this.google = const [],
     this.groq = const [],
     this.openRouter = const [],
+    this.tavily = const [],
   });
 
   factory ResearchKeys.fromSettings(Map<String, dynamic> settings) {
@@ -54,6 +58,9 @@ class ResearchKeys {
       openRouter: configuredKeys
           .where((key) => providerForKey(key) == ResearchProvider.openRouter)
           .toList(growable: false),
+      tavily: split(settings['researchTavilyKeys'])
+          .where((key) => key.startsWith('tvly-'))
+          .toList(growable: false),
     );
   }
 
@@ -76,6 +83,8 @@ class ResearchSource {
   final String type;
   final String? fileName;
   final int? page;
+  final List<String> authors;
+  final int? year;
 
   const ResearchSource({
     required this.title,
@@ -84,6 +93,8 @@ class ResearchSource {
     this.type = 'web',
     this.fileName,
     this.page,
+    this.authors = const [],
+    this.year,
   });
 
   Map<String, dynamic> toJson() => {
@@ -93,6 +104,8 @@ class ResearchSource {
         'type': type,
         if (fileName != null) 'fileName': fileName,
         if (page != null) 'page': page,
+        if (authors.isNotEmpty) 'authors': authors,
+        if (year != null) 'year': year,
       };
 
   factory ResearchSource.fromJson(Map value) => ResearchSource(
@@ -102,6 +115,9 @@ class ResearchSource {
         type: value['type'] as String? ?? 'web',
         fileName: value['fileName'] as String?,
         page: value['page'] as int?,
+        authors: (value['authors'] as List?)?.whereType<String>().toList() ??
+            const [],
+        year: value['year'] as int?,
       );
 }
 
@@ -129,7 +145,9 @@ class ResearchResult {
 }
 
 class ResearchService {
-  ResearchService({http.Client? client}) : _client = client ?? http.Client();
+  ResearchService({http.Client? client}) : _client = client ?? http.Client() {
+    _searchProviders = ResearchSearchProviders(client: _client);
+  }
 
   static const _googleModel = 'gemini-3.5-flash-lite';
   static const _groqModels = [
@@ -144,8 +162,12 @@ class ResearchService {
   ];
 
   final http.Client _client;
+  late final ResearchSearchProviders _searchProviders;
 
-  void close() => _client.close();
+  void close() {
+    _client.close();
+    _searchProviders.close();
+  }
 
   Future<ResearchResult> answer({
     required String prompt,
@@ -160,12 +182,28 @@ class ResearchService {
         : 'بحث أكاديمي معمّق';
     final depthLabel = depth.name;
     final sources = _fileSources(attachments);
+    onProgress?.call('جاري البحث في المصادر الرسمية والأكاديمية...');
+    final searchResults = await _searchProviders.search(
+      query: prompt,
+      tavilyKeys: keys.tavily,
+      googleKeys: keys.google,
+    );
+    if (searchResults.sources.isEmpty && searchResults.errors.isNotEmpty) {
+      throw StateError(
+        'تعذر الوصول إلى مزودي البحث: ${searchResults.errors.join('؛ ')}',
+      );
+    }
+    final liveSources = _sourcesFromEvidence(searchResults.sources);
     final request = [
       if (depth != ResearchDepth.low)
         'أنشئ خطة فقط من 3 إلى 5 محاور ولا تكتب البحث النهائي.',
       'المسار: $pathLabel. مستوى العمق: $depthLabel.',
       _formattingRules(path),
       if (sources.isNotEmpty) _fileSourceInstructions(sources),
+      if (searchResults.evidence.isNotEmpty)
+        'أدلة البحث الحي:\n${searchResults.evidence}',
+      if (liveSources.isNotEmpty)
+        'المصادر الحقيقية:\n${_sourceContext(liveSources)}',
       'طلب المستخدم:\n$prompt',
     ].join('\n\n');
 
@@ -189,11 +227,19 @@ class ResearchService {
           'تعذر تحليل الصور باستخدام مفاتيح Google المتاحة: $googleError',
         );
       }
-      return _withFileSources(result, sources);
+      return _withFileSources(
+        result,
+        [...liveSources, ...sources],
+      );
     }
 
     onProgress?.call('جاري جمع المصادر وصياغة الرد...');
-    return _answerOnce(request, keys, fileSources: sources);
+    return _answerOnce(
+      request,
+      keys,
+      fileSources: [...liveSources, ...sources],
+      evidence: searchResults.evidence,
+    );
   }
 
   Future<ResearchResult> createPlan({
@@ -204,16 +250,31 @@ class ResearchService {
     List<ChatAttachment> attachments = const [],
     void Function(String stage)? onProgress,
   }) async {
-    onProgress?.call('جاري تحليل المرفقات وإعداد الخطة...');
+    final fileSources = _fileSources(attachments);
+    onProgress?.call('جاري البحث في المصادر الرسمية والأكاديمية...');
+    final evidenceResult = await _searchProviders.search(
+      query: prompt,
+      tavilyKeys: keys.tavily,
+      googleKeys: keys.google,
+    );
+    if (evidenceResult.sources.isEmpty && evidenceResult.errors.isNotEmpty) {
+      throw StateError(
+        'تعذر الوصول إلى مزودي البحث: ${evidenceResult.errors.join('؛ ')}',
+      );
+    }
+    final liveSources = _sourcesFromEvidence(evidenceResult.sources);
     final request = [
       'المسار: ${path.name}. مستوى العمق: ${depth.name}.',
       _formattingRules(path),
       'موضوع البحث:\n$prompt',
-      if (attachments.any((attachment) => attachment.isPdfText))
-        _fileSourceInstructions(_fileSources(attachments)),
+      if (fileSources.isNotEmpty) _fileSourceInstructions(fileSources),
+      if (evidenceResult.evidence.isNotEmpty)
+        'أدلة البحث الحي:\n${evidenceResult.evidence}',
+      if (liveSources.isNotEmpty)
+        'المصادر الحقيقية:\n${_sourceContext(liveSources)}',
     ].join('\n\n');
-    final fileSources = _fileSources(attachments);
     if (attachments.any((attachment) => attachment.isImage)) {
+      onProgress?.call('جاري تحليل الصور وإعداد الخطة...');
       if (keys.google.isEmpty) {
         throw StateError('إعداد خطة من الصور يتطلب مفتاح Google.');
       }
@@ -230,45 +291,38 @@ class ResearchService {
           'تعذر إعداد الخطة من الصور باستخدام مفاتيح Google المتاحة: $googleError',
         );
       }
-      return _withFileSources(result, fileSources);
-    }
-
-    ResearchResult? evidenceResult;
-    if (keys.google.isNotEmpty) {
-      onProgress?.call('جاري تحليل المصادر الحية...');
-      evidenceResult = await _googleGenerateWithFallback(
-        keys.google,
-        'اجمع نقاطًا موجزة ذات صلة وموثقة بالبحث الحي للموضوع التالي. '
-        'أعد فقط المعلومات المدعومة بنتائج البحث.\n$request',
-        useSearch: true,
+      final combinedSources = [
+        ...result.sources,
+        ...liveSources,
+        ...fileSources,
+      ];
+      return ResearchResult(
+        text: _sanitizeReferences(result.text, combinedSources),
+        sources: combinedSources,
+        verified: combinedSources.any(
+          (source) => source.type == 'web' || source.type == 'academic',
+        ),
+        provider: result.provider,
+        evidence: evidenceResult.evidence,
       );
     }
 
     onProgress?.call('جاري إعداد الخطة للمراجعة...');
-    final evidence = evidenceResult?.text;
+    final evidence = evidenceResult.evidence;
     final plan = await _completeWithFallback(
       keys,
       system: 'أنت مخطط بحثي. اكتب خطة قابلة للتنفيذ من 3 إلى 5 محاور فقط. لا تكتب البحث النهائي ولا تخترع مصادر.',
       user: [
         request,
-        if (evidence != null) 'ملخص أدلة البحث الحي:\n$evidence',
-        if (evidenceResult?.sources.isNotEmpty == true)
-          'المصادر الأصلية:\n${_sourceContext(evidenceResult!.sources)}',
-        if (evidence == null)
+        if (evidence.isEmpty)
           'لم تتوفر أدلة بحث حي؛ اكتب خطة عامة فقط ولا تخترع أي مصدر.',
       ].join('\n\n'),
     );
     return ResearchResult(
-      text: _verificationNotice(
-        _sanitizeReferences(plan, [
-          ...?evidenceResult?.sources,
-          ...fileSources,
-        ]),
-        [...?evidenceResult?.sources, ...fileSources],
-      ),
-      sources: [...?evidenceResult?.sources, ...fileSources],
-      verified: evidenceResult?.verified ?? false,
-      provider: evidenceResult?.provider ?? 'text-fallback',
+      text: _sanitizeReferences(plan, [...liveSources, ...fileSources]),
+      sources: [...liveSources, ...fileSources],
+      verified: liveSources.any((source) => source.type == 'web' || source.type == 'academic'),
+      provider: liveSources.isEmpty ? 'text-fallback' : 'research-search',
       evidence: evidence,
     );
   }
@@ -340,13 +394,12 @@ class ResearchService {
             'ملخص الأدلة الموثقة:\n$evidence',
           'ملاحظات المدقق:\n$critique',
           if (sourceContext.isNotEmpty) 'المصادر المسموح بها:\n$sourceContext',
-          if (path == ResearchPath.academic)
-            'أضف أسئلة مناقشة متوقعة. لا تنشئ مراجع أو روابط جديدة.',
+          'لا تضف أسئلة مناقشة. لا تنشئ مراجع أو روابط جديدة.',
         ].join('\n\n'),
         preferredOpenRouterModel: _openRouterModels.last,
       );
       return ResearchResult(
-        text: _verificationNotice(_sanitizeReferences(finalText, sources), sources),
+        text: _appendReferences(_sanitizeReferences(finalText, sources), sources),
         sources: sources,
         verified: sources.isNotEmpty,
         provider: 'research-team',
@@ -364,12 +417,11 @@ class ResearchService {
         if (evidence != null && evidence.isNotEmpty)
           'ملخص الأدلة الموثقة:\n$evidence',
         if (sourceContext.isNotEmpty) 'المصادر المسموح بها:\n$sourceContext',
-        if (path == ResearchPath.academic)
-          'أضف أسئلة مناقشة متوقعة ولا تنشئ مراجع غير موجودة.',
+        'لا تضف أسئلة مناقشة ولا تنشئ مراجع غير موجودة.',
       ].join('\n\n'),
     );
     return ResearchResult(
-      text: _verificationNotice(_sanitizeReferences(finalText, sources), sources),
+      text: _appendReferences(_sanitizeReferences(finalText, sources), sources),
       sources: sources,
       verified: sources.isNotEmpty,
       provider: 'parallel-writers',
@@ -380,50 +432,22 @@ class ResearchService {
     String prompt,
     ResearchKeys keys, {
     required List<ResearchSource> fileSources,
+    required String evidence,
   }) async {
-    ResearchResult? grounded;
-    if (keys.google.isNotEmpty) {
-      grounded = await _googleGenerateWithFallback(
-        keys.google,
-        prompt,
-        useSearch: true,
-      );
-      if (grounded != null && grounded.verified) {
-        if (keys.textProviderKeys.isNotEmpty) {
-          final drafted = await _completeWithFallback(
-            keys,
-            system: 'أعد صياغة الإجابة اعتمادًا على الأدلة التالية فقط. احتفظ بعلامات الاستشهاد [n] كما هي. لا تضف حقائق أو مصادر.',
-            user: [
-              grounded.text,
-              'بيانات المصادر:\n${_sourceContext(grounded.sources)}',
-            ].join('\n\n'),
-          );
-          return ResearchResult(
-            text: _sanitizeReferences(drafted, grounded.sources),
-            sources: [...grounded.sources, ...fileSources],
-            verified: true,
-            provider: 'text-provider-with-grounded-evidence',
-            evidence: grounded.text,
-          );
-        }
-        return _withFileSources(grounded, fileSources);
-      }
-    }
-
     final draft = await _completeWithFallback(
       keys,
-      system: 'أنت مساعد بحثي. اكتب إجابة منظمة. لا تختلق مراجع أو روابط أو أرقام مصادر.',
+      system: 'أنت مساعد بحثي. اكتب إجابة منظمة اعتمادًا على الأدلة المرفقة عند توفرها. لا تختلق مراجع أو روابط أو أرقام مصادر.',
       user: prompt,
     );
-    final combinedSources = [...fileSources, ...?grounded?.sources];
+    final combinedSources = fileSources;
     return ResearchResult(
-      text: _verificationNotice(
-        _sanitizeReferences(draft, combinedSources),
-        combinedSources,
-      ),
+      text: _appendReferences(_sanitizeReferences(draft, combinedSources), combinedSources),
       sources: combinedSources,
-      verified: false,
-      provider: 'text-fallback',
+      verified: combinedSources.any(
+        (source) => source.type == 'web' || source.type == 'academic',
+      ),
+      provider: evidence.isEmpty ? 'text-fallback' : 'search-evidence',
+      evidence: evidence.isEmpty ? null : evidence,
     );
   }
 
@@ -750,7 +774,7 @@ class ResearchService {
   ) {
     final sources = [...result.sources, ...fileSources];
     return ResearchResult(
-      text: _verificationNotice(_sanitizeReferences(result.text, sources), sources),
+      text: _appendReferences(_sanitizeReferences(result.text, sources), sources),
       sources: sources,
       verified: result.verified,
       provider: result.provider,
@@ -775,12 +799,45 @@ class ResearchService {
     ];
   }
 
+  List<ResearchSource> _sourcesFromEvidence(
+    List<ResearchEvidenceCard> cards,
+  ) =>
+      [
+        for (final card in cards)
+          ResearchSource(
+            title: card.title,
+            uri: card.uri,
+            snippet: card.excerpt,
+            type: card.type,
+            authors: card.authors,
+            year: card.year,
+          ),
+      ];
+
   String _sourceContext(List<ResearchSource> sources) => [
         for (var index = 0; index < sources.length; index++)
           '[${index + 1}] ${sources[index].title}'
+              '${sources[index].authors.isEmpty ? '' : ' — ${sources[index].authors.join(', ')}'}'
+              '${sources[index].year == null ? '' : ' (${sources[index].year})'}'
               '${sources[index].uri == null ? '' : ' — ${sources[index].uri}'}'
               '${sources[index].snippet == null ? '' : '\n${sources[index].snippet}'}',
       ].join('\n');
+
+  String _appendReferences(String text, List<ResearchSource> sources) {
+    final drawer = ResearchEvidenceDrawer([
+      for (final source in sources)
+        ResearchEvidenceCard(
+          number: 0,
+          title: source.title,
+          uri: source.uri,
+          excerpt: source.snippet,
+          type: source.type,
+          authors: source.authors,
+          year: source.year,
+        ),
+    ]);
+    return drawer.appendReferences(text);
+  }
 
   String _fileSourceInstructions(List<ResearchSource> sources) =>
       'ملفات المستخدم المرجعية: '
@@ -793,7 +850,7 @@ class ResearchService {
         if (path == ResearchPath.school)
           'إذا كان المطلوب عرضًا تقديميًا، أنشئ شرائح مرقمة بعناوين ونقاط شاشة وملاحظات متحدث.'
         else
-          'في الموضوع الأكاديمي، نسّق المراجع بأسلوب APA عندما تتوفر بياناتها في المصدر. إذا غاب المؤلف أو التاريخ فاكتب البيانات المتاحة فقط ووضّح الحقول الناقصة؛ لا تخترع روابط أو بيانات APA.',
+          'في الموضوع الأكاديمي استخدم بيانات المؤلف والتاريخ المتاحة في المصادر فقط. لا تضع حقولًا بديلة للمؤلف ولا تخترع بيانات أو روابط مرجعية.',
       ].join('\n');
 
   String _writerInstructions(
@@ -807,20 +864,9 @@ class ResearchService {
         if (hasSources)
           'استخدم المصادر المعطاة فقط للاستشهادات، وميّز أي استنتاج غير مباشر. لا تضف روابط أو مراجع.'
         else
-          'لا توجد مصادر متحققة. اكتب مسودة مفيدة وأضف تنبيهًا واضحًا بأنها غير موثقة؛ لا تنشئ مراجع أو روابط.',
+          'لا توجد مصادر متحققة. اكتب إجابة مفيدة ولا تنشئ مراجع أو روابط.',
         _formattingRules(path),
       ].join('\n');
-
-  String _verificationNotice(String text, List<ResearchSource> sources) {
-    if (sources.any((source) => source.type == 'web')) return text;
-    if (sources.any((source) => source.type == 'file')) {
-      if (text.contains('لا يوجد بحث حي')) return text;
-      return '> 🗂️ **لا يوجد بحث حي:** أُرفق ملف المستخدم كمصدر، وقد تتضمن المسودة معلومات من معرفة النموذج غير المتحققة.\n\n$text';
-    }
-    final notice = '> ⚠️ **مسودة غير موثقة:** لم تتوفر نتائج بحث حي قابلة للتحقق لهذا الرد.';
-    if (text.contains('مسودة غير موثقة')) return text;
-    return '$notice\n\n$text';
-  }
 
   String _sanitizeReferences(String text, List<ResearchSource> sources) {
     final codeBlocks = <String>[];
@@ -828,6 +874,18 @@ class ResearchService {
       codeBlocks.add(match.group(0)!);
       return '___RESEARCH_CODE_${codeBlocks.length - 1}___';
     });
+    result = result
+        .replaceAll('[بدون مؤلف]', '')
+        .replaceAll(
+          RegExp(r'⚠️\s*\*\*مسودة غير موثقة:\*\*[^\n]*'),
+          '',
+        )
+        .replaceAll(
+          RegExp(
+            r'\n#{1,3}\s*أسئلة(?:\s+(?:للمناقشة|مناقشة|المناقشة))[^\n]*\n[\s\S]*?(?=\n#{1,3}\s|$)',
+          ),
+          '',
+        );
     final allowedUris = sources
         .map((source) => source.uri)
         .whereType<String>()

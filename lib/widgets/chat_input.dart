@@ -24,6 +24,7 @@ class ChatInput extends StatefulWidget {
   final bool isOfflineMode;
   final bool isOnlineModel;
   final bool isGeneralMode;
+  final bool isResearchMode;
   final String subjectId;
   final List<Skill> skills;
   final ValueChanged<String> onSuggestionSelected;
@@ -39,6 +40,7 @@ class ChatInput extends StatefulWidget {
     required this.isOfflineMode,
     required this.isOnlineModel,
     required this.isGeneralMode,
+    required this.isResearchMode,
     required this.subjectId,
     required this.skills,
     required this.onSuggestionSelected,
@@ -692,8 +694,10 @@ class ChatInputState extends State<ChatInput> {
                       minLines: 1,
                       maxLines: 5,
                       textInputAction: TextInputAction.send,
-                      decoration: const InputDecoration(
-                        hintText: 'اكتب سؤالك هنا...',
+                      decoration: InputDecoration(
+                        hintText: widget.isResearchMode
+                            ? 'اكتب موضوع البحث أو أرفق مراجعك...'
+                            : 'اكتب سؤالك هنا...',
                         hintStyle: TextStyle(fontFamily: 'Cairo'),
                         filled: false,
                         contentPadding: EdgeInsets.symmetric(

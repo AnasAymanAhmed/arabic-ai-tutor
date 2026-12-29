@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -35,19 +36,20 @@ class _SettingsPageState extends State<SettingsPage> {
   late TextEditingController researchGoogleCtrl;
   late TextEditingController researchGroqCtrl;
   late TextEditingController researchOpenRouterCtrl;
+  late TextEditingController researchTavilyCtrl;
   late TextEditingController instCtrl;
   late bool isDark;
   late bool _offlineGpuEnabled;
   late double chatFontSize;
   final List<bool> _showGeminiKeys = [false, false, false];
-  final List<bool> _showResearchKeys = [false, false, false];
+  final List<bool> _showResearchKeys = [false, false, false, false];
   bool _isModelDownloaded = false;
   String? _modelPath;
   int? _modelSize;
   String? _modelError;
   final List<_KeyHealth> _keyHealth = List<_KeyHealth>.filled(3, const _KeyHealth.checking());
   final List<_KeyHealth> _researchKeyHealth = List<_KeyHealth>.filled(
-    3,
+    4,
     const _KeyHealth.checking(),
   );
   DateTime? _curriculumLastUpdated;
@@ -70,6 +72,9 @@ class _SettingsPageState extends State<SettingsPage> {
     researchOpenRouterCtrl = TextEditingController(
       text: widget.settings['researchOpenRouterKeys'] ?? '',
     );
+    researchTavilyCtrl = TextEditingController(
+      text: widget.settings['researchTavilyKeys'] ?? '',
+    );
     instCtrl = TextEditingController(text: widget.settings['customInstruction']);
     isDark = widget.settings['isDark'] ?? true;
     _offlineGpuEnabled = widget.settings['offlineGpuEnabled'] ?? true;
@@ -87,6 +92,7 @@ class _SettingsPageState extends State<SettingsPage> {
     researchGoogleCtrl.dispose();
     researchGroqCtrl.dispose();
     researchOpenRouterCtrl.dispose();
+    researchTavilyCtrl.dispose();
     instCtrl.dispose();
     super.dispose();
   }
@@ -281,13 +287,13 @@ class _SettingsPageState extends State<SettingsPage> {
     final clipboard = await Clipboard.getData(Clipboard.kTextPlain);
     final text = clipboard?.text ?? '';
     final matches = RegExp(
-      r'(?:AQ\.[A-Za-z0-9_.-]+|AIza[A-Za-z0-9_-]{25,}|gsk_[A-Za-z0-9_-]+|sk-or-[A-Za-z0-9_-]+)',
+      r'(?:AQ\.[A-Za-z0-9_.-]+|AIza[A-Za-z0-9_-]{25,}|gsk_[A-Za-z0-9_-]+|sk-or-[A-Za-z0-9_-]+|tvly-[A-Za-z0-9_-]+)',
     ).allMatches(text).map((match) => match.group(0)!).toSet();
     if (matches.isEmpty) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('لم يتم العثور على مفاتيح Google أو Groq أو OpenRouter.'),
+            content: Text('لم يتم العثور على مفاتيح Google أو Groq أو OpenRouter أو Tavily.'),
           ),
         );
       }
@@ -297,6 +303,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final google = <String>[];
     final groq = <String>[];
     final openRouter = <String>[];
+    final tavily = <String>[];
     for (final key in matches) {
       if (key.startsWith('AQ.') || key.startsWith('AIza')) {
         google.add(key);
@@ -304,11 +311,14 @@ class _SettingsPageState extends State<SettingsPage> {
         groq.add(key);
       } else if (key.startsWith('sk-or-')) {
         openRouter.add(key);
+      } else if (key.startsWith('tvly-')) {
+        tavily.add(key);
       }
     }
     researchGoogleCtrl.text = google.join(', ');
     researchGroqCtrl.text = groq.join(', ');
     researchOpenRouterCtrl.text = openRouter.join(', ');
+    researchTavilyCtrl.text = tavily.join(', ');
     await _saveSettings();
     await _checkResearchKeys();
     if (mounted) {
@@ -336,11 +346,12 @@ class _SettingsPageState extends State<SettingsPage> {
       researchGoogleCtrl,
       researchGroqCtrl,
       researchOpenRouterCtrl,
+      researchTavilyCtrl,
     ];
     setState(() {
       _researchKeyHealth.setAll(
         0,
-        List<_KeyHealth>.filled(3, const _KeyHealth.checking()),
+        List<_KeyHealth>.filled(4, const _KeyHealth.checking()),
       );
     });
     final results = await Future.wait([
@@ -362,15 +373,28 @@ class _SettingsPageState extends State<SettingsPage> {
           {'key': key},
         ),
       1 => Uri.parse('https://api.groq.com/openai/v1/models'),
-      _ => Uri.parse('https://openrouter.ai/api/v1/models'),
+      2 => Uri.parse('https://openrouter.ai/api/v1/models'),
+      _ => Uri.https('api.tavily.com', '/search'),
     };
     try {
-      final response = await http
-          .get(
-            uri,
-            headers: provider == 0 ? null : {'Authorization': 'Bearer $key'},
-          )
-          .timeout(const Duration(seconds: 8));
+      final response = provider == 3
+          ? await http
+              .post(
+                uri,
+                headers: const {'Content-Type': 'application/json'},
+                body: jsonEncode({
+                  'api_key': key,
+                  'query': 'test',
+                  'max_results': 1,
+                }),
+              )
+              .timeout(const Duration(seconds: 8))
+          : await http
+              .get(
+                uri,
+                headers: provider == 0 ? null : {'Authorization': 'Bearer $key'},
+              )
+              .timeout(const Duration(seconds: 8));
       if (response.statusCode == 200) return const _KeyHealth.online();
       if (response.statusCode == 429) {
         return const _KeyHealth.error('حصة مؤقتة/محدودة');
@@ -400,6 +424,7 @@ class _SettingsPageState extends State<SettingsPage> {
     widget.settings['researchGroqKeys'] = researchGroqCtrl.text.trim();
     widget.settings['researchOpenRouterKeys'] =
         researchOpenRouterCtrl.text.trim();
+    widget.settings['researchTavilyKeys'] = researchTavilyCtrl.text.trim();
     widget.settings['customInstruction'] = instCtrl.text.trim();
     widget.settings['isDark'] = isDark;
     widget.settings['chatFontSize'] = chatFontSize;
@@ -421,12 +446,12 @@ class _SettingsPageState extends State<SettingsPage> {
   String _researchKeysSummary() {
     final checking =
         _researchKeyHealth.where((key) => key.status == _KeyStatus.checking).length;
-    if (checking == 3) return 'حالة مفاتيح البحوث غير معروفة';
+    if (checking == 4) return 'حالة مفاتيح البحوث غير معروفة';
     final online =
         _researchKeyHealth.where((key) => key.status == _KeyStatus.online).length;
     final errors =
         _researchKeyHealth.where((key) => key.status == _KeyStatus.error).length;
-    if (online == 3) return 'المزوّدون الثلاثة متصلون';
+    if (online == 4) return 'المزوّدون الأربعة متصلون';
     if (online == 0 && errors > 0) return 'تعذر التحقق من مفاتيح بعض المزوّدين';
     if (online == 0) return 'لم يتم التحقق من مفاتيح البحث بعد';
     return '$online مزوّد متصل • $errors يحتاج إلى مراجعة';
@@ -650,7 +675,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
                 subtitle: Text(
-                  'مفاتيح مستقلة لـ Google وGroq وOpenRouter',
+                  'Google وGroq وOpenRouter وTavily للبحث الأكاديمي والويب',
                   style: TextStyle(color: colorScheme.onSurfaceVariant),
                 ),
                 childrenPadding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
@@ -709,6 +734,12 @@ class _SettingsPageState extends State<SettingsPage> {
                     controller: researchOpenRouterCtrl,
                     index: 2,
                     label: 'OpenRouter (sk-or-) — مفاتيح مفصولة بفواصل',
+                  ),
+                  const SizedBox(height: 10),
+                  _researchKeyField(
+                    controller: researchTavilyCtrl,
+                    index: 3,
+                    label: 'Tavily (tvly-) — مفاتيح مفصولة بفواصل',
                   ),
                   const SizedBox(height: 8),
                   Align(

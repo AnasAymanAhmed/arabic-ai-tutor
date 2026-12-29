@@ -41,7 +41,7 @@ class AppStorage {
     );
     return openDatabase(
       databasePath,
-      version: 3,
+      version: 4,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE app_metadata (
@@ -110,6 +110,7 @@ class AppStorage {
         await db.execute(
           'CREATE INDEX chat_sessions_pinned ON chat_sessions(pinned DESC)',
         );
+        await _createResearchTables(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -149,8 +150,98 @@ class AppStorage {
             'CREATE UNIQUE INDEX skills_code_unique ON skills(code COLLATE NOCASE)',
           );
         }
+        if (oldVersion < 4) {
+          await _createResearchTables(db);
+        }
       },
     );
+  }
+
+  static Future<void> _createResearchTables(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS research_runs (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        path TEXT NOT NULL,
+        depth TEXT NOT NULL,
+        status TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS research_sources (
+        run_id TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        source_json TEXT NOT NULL,
+        PRIMARY KEY (run_id, position),
+        FOREIGN KEY (run_id) REFERENCES research_runs(id) ON DELETE CASCADE
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS research_evidence (
+        run_id TEXT NOT NULL,
+        evidence_index INTEGER NOT NULL,
+        evidence TEXT NOT NULL,
+        PRIMARY KEY (run_id, evidence_index),
+        FOREIGN KEY (run_id) REFERENCES research_runs(id) ON DELETE CASCADE
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS research_runs_session ON research_runs(session_id, created_at DESC)',
+    );
+  }
+
+  static Future<void> saveResearchRun({
+    required String id,
+    required String sessionId,
+    required String prompt,
+    required String path,
+    required String depth,
+    required String status,
+    required List<Map<String, dynamic>> sources,
+    required String evidence,
+  }) async {
+    final db = await _database;
+    await db.transaction((transaction) async {
+      await transaction.insert(
+        'research_runs',
+        {
+          'id': id,
+          'session_id': sessionId,
+          'prompt': prompt,
+          'path': path,
+          'depth': depth,
+          'status': status,
+          'created_at': DateTime.now().toUtc().toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      await transaction.delete(
+        'research_sources',
+        where: 'run_id = ?',
+        whereArgs: [id],
+      );
+      await transaction.delete(
+        'research_evidence',
+        where: 'run_id = ?',
+        whereArgs: [id],
+      );
+      for (var index = 0; index < sources.length; index++) {
+        await transaction.insert('research_sources', {
+          'run_id': id,
+          'position': index + 1,
+          'source_json': jsonEncode(sources[index]),
+        });
+      }
+      if (evidence.isNotEmpty) {
+        await transaction.insert('research_evidence', {
+          'run_id': id,
+          'evidence_index': 1,
+          'evidence': evidence,
+        });
+      }
+    });
   }
 
   static Future<void> _ensureLegacyMigration() async {
@@ -821,6 +912,7 @@ class AppStorage {
       'researchGoogleKeys': prefs.getString('researchGoogleKeys') ?? '',
       'researchGroqKeys': prefs.getString('researchGroqKeys') ?? '',
       'researchOpenRouterKeys': prefs.getString('researchOpenRouterKeys') ?? '',
+      'researchTavilyKeys': prefs.getString('researchTavilyKeys') ?? '',
       'customInstruction': prefs.getString('customInstruction') ?? '',
       'isDark': prefs.getBool('isDark') ?? true,
       'chatFontSize': prefs.getDouble('chatFontSize') ?? 16.0,
@@ -859,6 +951,10 @@ class AppStorage {
     await prefs.setString(
       'researchOpenRouterKeys',
       settings['researchOpenRouterKeys'] ?? '',
+    );
+    await prefs.setString(
+      'researchTavilyKeys',
+      settings['researchTavilyKeys'] ?? '',
     );
     await prefs.setString(
       'customInstruction',

@@ -890,6 +890,9 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Widget _buildResearchControls(ColorScheme colorScheme) {
+    final pathColor = _researchPath == ResearchPath.school
+        ? const Color(0xFF2DD4BF)
+        : const Color(0xFF818CF8);
     Widget chip({
       required String label,
       required bool selected,
@@ -905,14 +908,22 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
         );
 
-    return Container(
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 420),
+      curve: Curves.easeInOut,
       width: double.infinity,
       height: 104,
       padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
       decoration: BoxDecoration(
+        boxShadow: [
+          BoxShadow(
+            color: pathColor.withValues(alpha: 0.08),
+            blurRadius: 16,
+          ),
+        ],
         border: Border(
           bottom: BorderSide(
-            color: colorScheme.outlineVariant.withValues(alpha: 0.35),
+            color: pathColor.withValues(alpha: 0.32),
           ),
         ),
       ),
@@ -930,12 +941,19 @@ class _ChatScreenState extends State<ChatScreen> {
                 chip(
                   label: '🎓 مدرسي وعروض',
                   selected: _researchPath == ResearchPath.school,
-                  onSelected: () => setState(() => _researchPath = ResearchPath.school),
+                  onSelected: () => setState(() {
+                    _researchPath = ResearchPath.school;
+                    if (_researchDepth == ResearchDepth.high) {
+                      _researchDepth = ResearchDepth.medium;
+                    }
+                  }),
                 ),
                 chip(
                   label: '🏛️ أكاديمي ومعمّق',
                   selected: _researchPath == ResearchPath.academic,
-                  onSelected: () => setState(() => _researchPath = ResearchPath.academic),
+                  onSelected: () => setState(
+                    () => _researchPath = ResearchPath.academic,
+                  ),
                 ),
               ],
             ),
@@ -949,6 +967,8 @@ class _ChatScreenState extends State<ChatScreen> {
             child: Row(
               children: [
                 for (final depth in ResearchDepth.values)
+                  if (_researchPath == ResearchPath.academic ||
+                      depth != ResearchDepth.high)
                   chip(
                     label: switch (depth) {
                       ResearchDepth.low => 'Low',
@@ -972,6 +992,16 @@ class _ChatScreenState extends State<ChatScreen> {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     final messages = _activeChat!['messages'] as List;
     final colorScheme = Theme.of(context).colorScheme;
+
+    final researchActive = selectedModel == 'research-mode';
+    final researchTint = _researchPath == ResearchPath.school
+        ? const Color(0xFF0F766E)
+        : const Color(0xFF4F46E5);
+    final researchGlow = researchActive
+        ? researchTint.withValues(
+            alpha: Theme.of(context).brightness == Brightness.dark ? 0.075 : 0.045,
+          )
+        : Colors.transparent;
 
     return Scaffold(
       appBar: AppBar(
@@ -1074,8 +1104,27 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             )
           : null,
-      body: Column(
-        children: [
+      body: AnimatedContainer(
+        duration: const Duration(milliseconds: 420),
+        curve: Curves.easeInOut,
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              researchGlow,
+              researchTint.withValues(
+                alpha: researchActive
+                    ? (Theme.of(context).brightness == Brightness.dark ? 0.026 : 0.016)
+                    : 0,
+              ),
+              Theme.of(context).scaffoldBackgroundColor,
+            ],
+            stops: const [0, 0.46, 1],
+          ),
+        ),
+        child: Column(
+          children: [
           Expanded(
             child: AnimatedSwitcher(
               duration: const Duration(milliseconds: 280),
@@ -1191,13 +1240,15 @@ class _ChatScreenState extends State<ChatScreen> {
                 selectedModel == 'curriculum-mode' ||
                 selectedModel == 'research-mode',
             isGeneralMode: selectedModel == 'general-mode',
+            isResearchMode: researchActive,
             subjectId: _selectedSubject.id,
             skills: _allSkills,
             onSuggestionSelected: (word) => _sendMessage(customText: word),
             onSend: (attachments) => _sendMessage(attachments: attachments),
             onStop: _stopGeneration,
           ),
-        ],
+          ],
+        ),
       ),
     );
   }
