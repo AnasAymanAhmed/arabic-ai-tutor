@@ -401,7 +401,7 @@ class ResearchService {
       return ResearchResult(
         text: _appendReferences(_sanitizeReferences(finalText, sources), sources),
         sources: sources,
-        verified: sources.isNotEmpty,
+        verified: _hasWebSources(sources),
         provider: 'research-team',
       );
     }
@@ -423,7 +423,7 @@ class ResearchService {
     return ResearchResult(
       text: _appendReferences(_sanitizeReferences(finalText, sources), sources),
       sources: sources,
-      verified: sources.isNotEmpty,
+      verified: _hasWebSources(sources),
       provider: 'parallel-writers',
     );
   }
@@ -838,6 +838,11 @@ class ResearchService {
     ]);
     return drawer.appendReferences(text);
   }
+
+  bool _hasWebSources(List<ResearchSource> sources) =>
+      sources.any(
+        (source) => source.type == 'web' || source.type == 'academic',
+      );
 
   String _fileSourceInstructions(List<ResearchSource> sources) =>
       'ملفات المستخدم المرجعية: '
