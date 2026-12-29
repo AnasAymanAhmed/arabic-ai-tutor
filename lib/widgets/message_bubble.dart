@@ -372,40 +372,14 @@ class MessageBubble extends StatelessWidget {
                   ),
                 );
               }(),
-            if (isResearchResponse && msg['researchStatus'] is String)
-              Container(
-                margin: const EdgeInsets.only(top: 10),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                decoration: BoxDecoration(
-                  color: colorScheme.primary.withValues(alpha: 0.07),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: colorScheme.primary.withValues(alpha: 0.18),
-                  ),
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(top: 2),
-                      child: SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: colorScheme.primary,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 9),
-                    Expanded(child: _buildResearchLiveLog(msg, colorScheme)),
-                  ],
-                ),
-              ),
-            if (isResearchResponse && msg['researchPlanPending'] == true)
+            if (isResearchResponse &&
+                (msg['researchStatus'] is String ||
+                    (msg['researchChapters'] is List &&
+                        (msg['researchChapters'] as List).isNotEmpty)))
+              _buildResearchLiveCanvas(msg, colorScheme),
+            if (isResearchResponse &&
+                msg['researchPlanPending'] == true &&
+                msg['researchStatus'] == null)
               _buildResearchApprovalGate(context, msg, colorScheme),
             if (isResearchResponse && msg['researchPackage'] is Map)
               _buildResearchPackage(context, msg, colorScheme),
@@ -1175,40 +1149,28 @@ class MessageBubble extends StatelessWidget {
     );
   }
 
-  Widget _buildResearchLiveLog(Map msg, ColorScheme colorScheme) {
+  Widget _buildResearchLiveCanvas(Map msg, ColorScheme colorScheme) {
+    final isRunning = msg['researchStatus'] is String;
     final status = msg['researchStatus'] as String? ?? '';
     final rawLog = msg['researchLog'];
     final log = rawLog is List
         ? rawLog.whereType<String>().toList(growable: false)
         : const <String>[];
-    final recent = log.length <= 3 ? log : log.sublist(log.length - 3);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          status,
-          style: TextStyle(
-            fontFamily: 'Cairo',
-            color: colorScheme.onSurface,
-            fontSize: 13,
-          ),
-        ),
-        for (final entry in recent)
-          if (entry != status)
-            Padding(
-              padding: const EdgeInsets.only(top: 3),
-              child: Text(
-                '• $entry',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontFamily: 'Cairo',
-                  color: colorScheme.onSurfaceVariant,
-                  fontSize: 11,
-                ),
-              ),
-            ),
-      ],
+    final rawChapters = msg['researchChapters'];
+    final chapters = rawChapters is List
+        ? rawChapters.whereType<Map>().toList(growable: false)
+        : const <Map>[];
+    final startedAtMs = msg['researchStartedAt'] as int?;
+    return _ResearchLiveProgressCanvas(
+      isRunning: isRunning,
+      status: status,
+      log: log,
+      chapters: chapters,
+      startedAtMs: startedAtMs,
+      colorScheme: colorScheme,
+      onRetryRemaining: msg['researchPhase'] == 'partial'
+          ? () => onResearchAction?.call('execute-plan')
+          : null,
     );
   }
 
@@ -2265,3 +2227,350 @@ class _ResearchLinkBuilder extends MarkdownElementBuilder {
     );
   }
 }
+
+class _ResearchLiveProgressCanvas extends StatefulWidget {
+  final bool isRunning;
+  final String status;
+  final List<String> log;
+  final List<Map> chapters;
+  final int? startedAtMs;
+  final ColorScheme colorScheme;
+  final VoidCallback? onRetryRemaining;
+
+  const _ResearchLiveProgressCanvas({
+    required this.isRunning,
+    required this.status,
+    required this.log,
+    required this.chapters,
+    required this.startedAtMs,
+    required this.colorScheme,
+    this.onRetryRemaining,
+  });
+
+  @override
+  State<_ResearchLiveProgressCanvas> createState() =>
+      _ResearchLiveProgressCanvasState();
+}
+
+class _ResearchLiveProgressCanvasState
+    extends State<_ResearchLiveProgressCanvas> {
+  late bool _expanded;
+
+  @override
+  void initState() {
+    super.initState();
+    _expanded = widget.isRunning;
+  }
+
+  @override
+  void didUpdateWidget(covariant _ResearchLiveProgressCanvas oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isRunning && !widget.isRunning) {
+      _expanded = false;
+    } else if (!oldWidget.isRunning && widget.isRunning) {
+      _expanded = true;
+    }
+  }
+
+  String _formatElapsed() {
+    final start = widget.startedAtMs;
+    if (start == null) return '';
+    final elapsed = DateTime.now()
+        .difference(DateTime.fromMillisecondsSinceEpoch(start));
+    final mins = elapsed.inMinutes;
+    final secs = elapsed.inSeconds % 60;
+    return mins > 0 ? '$minsد $secsث' : '$secsث';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = widget.colorScheme;
+    final total = widget.chapters.length;
+    final doneCount = widget.chapters
+        .where((c) => c['status'] == 'done')
+        .length;
+    final failedCount = widget.chapters
+        .where((c) => c['status'] == 'failed')
+        .length;
+    final progress = total > 0 ? doneCount / total : null;
+
+    if (!widget.isRunning && !_expanded) {
+      return Container(
+        margin: const EdgeInsets.only(top: 10),
+        decoration: BoxDecoration(
+          color: failedCount > 0
+              ? cs.errorContainer.withValues(alpha: 0.35)
+              : cs.primaryContainer.withValues(alpha: 0.35),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: failedCount > 0
+                ? cs.error.withValues(alpha: 0.3)
+                : cs.primary.withValues(alpha: 0.25),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            InkWell(
+              borderRadius: BorderRadius.circular(20),
+              onTap: () => setState(() => _expanded = true),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 8,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      failedCount > 0
+                          ? Icons.warning_amber_rounded
+                          : Icons.check_circle_rounded,
+                      size: 16,
+                      color: failedCount > 0 ? cs.error : Colors.green,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        failedCount > 0
+                            ? 'تمت كتابة $doneCount من $total فصول ($failedCount غير مكتمل)'
+                            : 'تمت كتابة $doneCount فصول بنجاح',
+                        style: TextStyle(
+                          fontFamily: 'Cairo',
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: cs.onSurface,
+                        ),
+                      ),
+                    ),
+                    Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      size: 18,
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (failedCount > 0 && widget.onRetryRemaining != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                child: FilledButton.tonalIcon(
+                  onPressed: widget.onRetryRemaining,
+                  icon: const Icon(Icons.refresh_rounded, size: 16),
+                  label: const Text('إعادة محاولة الفصول المتبقية'),
+                ),
+              ),
+          ],
+        ),
+      );
+    }
+
+    final recent = widget.log.length <= 3
+        ? widget.log
+        : widget.log.sublist(widget.log.length - 3);
+    final elapsedText = widget.isRunning ? _formatElapsed() : '';
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 250),
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: cs.primary.withValues(alpha: 0.25)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              if (widget.isRunning)
+                SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: cs.primary,
+                  ),
+                )
+              else
+                Icon(
+                  Icons.auto_awesome_rounded,
+                  size: 18,
+                  color: cs.primary,
+                ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Text(
+                  widget.isRunning
+                      ? 'جاري صياغة التقرير البحثي...'
+                      : 'ملخص تنفيذ الفصول',
+                  style: TextStyle(
+                    fontFamily: 'Cairo',
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: cs.onSurface,
+                  ),
+                ),
+              ),
+              if (total > 0)
+                Text(
+                  'الفصل $doneCount من $total',
+                  style: TextStyle(
+                    fontFamily: 'Cairo',
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: cs.primary,
+                  ),
+                ),
+              if (elapsedText.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                Text(
+                  elapsedText,
+                  style: TextStyle(
+                    fontFamily: 'Cairo',
+                    fontSize: 11,
+                    color: cs.onSurfaceVariant,
+                  ),
+                ),
+              ],
+              if (!widget.isRunning)
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 18),
+                  onPressed: () => setState(() => _expanded = false),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: LinearProgressIndicator(
+              value: progress,
+              minHeight: 5,
+              backgroundColor: cs.primary.withValues(alpha: 0.12),
+              color: cs.primary,
+            ),
+          ),
+          if (widget.chapters.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            for (final chapter in widget.chapters)
+              _buildChapterRow(chapter, cs),
+          ],
+          if (widget.isRunning && recent.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: cs.primary.withValues(alpha: 0.06),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final entry in recent)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 1.5),
+                      child: Text(
+                        '• $entry',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: 'Cairo',
+                          fontSize: 11,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildChapterRow(Map chapter, ColorScheme cs) {
+    final status = chapter['status'] as String? ?? 'queued';
+    final title = chapter['title'] as String? ?? '';
+    final words = chapter['words'] as int? ?? 0;
+    final provider = chapter['provider'] as String? ?? '';
+    final Widget icon = switch (status) {
+      'done' => const Icon(
+        Icons.check_circle_rounded,
+        size: 16,
+        color: Colors.green,
+      ),
+      'writing' => SizedBox(
+        width: 14,
+        height: 14,
+        child: CircularProgressIndicator(strokeWidth: 2, color: cs.primary),
+      ),
+      'failed' => Icon(Icons.error_outline_rounded, size: 16, color: cs.error),
+      _ => Icon(
+        Icons.hourglass_empty_rounded,
+        size: 15,
+        color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+      ),
+    };
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        children: [
+          SizedBox(width: 18, child: Center(child: icon)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontFamily: 'Cairo',
+                fontSize: 12,
+                fontWeight: status == 'writing'
+                    ? FontWeight.w700
+                    : FontWeight.w400,
+                color: status == 'queued' ? cs.onSurfaceVariant : cs.onSurface,
+              ),
+            ),
+          ),
+          if (status == 'done' && words > 0)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: Colors.green.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                '$words كلمة',
+                style: const TextStyle(
+                  fontFamily: 'Cairo',
+                  fontSize: 10,
+                  color: Colors.green,
+                ),
+              ),
+            )
+          else if (status == 'writing' && provider.isNotEmpty)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: cs.primary.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                provider,
+                style: TextStyle(
+                  fontFamily: 'Cairo',
+                  fontSize: 10,
+                  color: cs.primary,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+

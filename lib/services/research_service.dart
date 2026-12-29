@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
@@ -758,7 +759,9 @@ class ResearchService {
     String? evidence,
     List<ResearchEvidenceCard> evidenceCards = const [],
     ResearchPackage? package,
+    Map<int, String> existingDrafts = const {},
     void Function(String stage)? onProgress,
+    void Function(List<Map<String, dynamic>> chapters)? onChaptersUpdate,
   }) async {
     _ensureKeys(keys);
     _beginRun();
@@ -826,34 +829,113 @@ class ResearchService {
       perChapterMin + 120,
       2200,
     );
+
+    final chapterStates = <Map<String, dynamic>>[
+      for (var i = 0; i < chapterCount; i++)
+        {
+          'index': i,
+          'title': working.plan.chapters[i].title,
+          'status': existingDrafts.containsKey(i) ? 'done' : 'queued',
+          'words': existingDrafts.containsKey(i)
+              ? existingDrafts[i]!
+                    .trim()
+                    .split(RegExp(r'\s+'))
+                    .where((w) => w.isNotEmpty)
+                    .length
+              : 0,
+          'provider': '',
+        },
+    ];
+    void emitChapters() {
+      onChaptersUpdate?.call([
+        for (final c in chapterStates) Map<String, dynamic>.from(c),
+      ]);
+    }
+
+    emitChapters();
     progress(
-      '✍️ كتابة ${working.plan.chapters.length} فصلاً بالتوازي على '
+      '✍️ كتابة $chapterCount فصلاً بالتوازي على '
       '${keys.availableProviders.length} مزوّد...',
     );
-    final drafts = await Future.wait([
-      for (var index = 0; index < working.plan.chapters.length; index++)
-        _writeChapter(
-          topic: prompt,
-          chapter: working.plan.chapters[index],
-          cards: working.cardsFor(working.plan.chapters[index]),
-          keys: _chapterKeys(keys, index),
-          index: index,
-          total: working.plan.chapters.length,
-          path: path,
-          depth: depth,
-          match: working.curriculum,
-          minWords: perChapterMin,
-          maxWords: perChapterMax,
-          planTitles: working.plan.chapters
-              .map((chapter) => chapter.title)
-              .toList(growable: false),
-        ),
+
+    final drafts = List<String?>.filled(chapterCount, null);
+    final failedIndices = <int>[];
+    Object? lastChapterError;
+
+    await Future.wait([
+      for (var index = 0; index < chapterCount; index++)
+        () async {
+          if (existingDrafts.containsKey(index)) {
+            drafts[index] = existingDrafts[index];
+            return;
+          }
+          final chapter = working.plan.chapters[index];
+          final preferred = _preferredFor(keys, index);
+          chapterStates[index]['status'] = 'writing';
+          chapterStates[index]['provider'] = preferred?.name ?? '';
+          emitChapters();
+          progress('صياغة المحور ${index + 1}: ${chapter.title}...');
+          try {
+            final text = await _writeChapter(
+              topic: prompt,
+              chapter: chapter,
+              cards: working.cardsFor(chapter),
+              keys: _chapterKeys(keys, index),
+              index: index,
+              total: chapterCount,
+              path: path,
+              depth: depth,
+              match: working.curriculum,
+              minWords: perChapterMin,
+              maxWords: perChapterMax,
+              planTitles: working.plan.chapters
+                  .map((c) => c.title)
+                  .toList(growable: false),
+              onStage: progress,
+              onProviderUsed: (key) {
+                chapterStates[index]['provider'] = _providerName(key);
+                emitChapters();
+              },
+            );
+            drafts[index] = text;
+            final words = text
+                .trim()
+                .split(RegExp(r'\s+'))
+                .where((w) => w.isNotEmpty)
+                .length;
+            chapterStates[index]['status'] = 'done';
+            chapterStates[index]['words'] = words;
+            emitChapters();
+          } on Object catch (error) {
+            lastChapterError = error;
+            failedIndices.add(index);
+            chapterStates[index]['status'] = 'failed';
+            chapterStates[index]['error'] = sanitizeErrorMessage(error);
+            emitChapters();
+            progress(
+              'تعذر إكمال المحور ${index + 1} (${chapter.title}) — سيتم الحفاظ على الفصول المكتملة.',
+            );
+          }
+        }(),
     ]);
+
+    final completedDrafts = <String>[
+      for (var i = 0; i < chapterCount; i++)
+        if (drafts[i] != null && drafts[i]!.trim().isNotEmpty) drafts[i]!,
+    ];
+    if (completedDrafts.isEmpty) {
+      throw StateError(
+        lastChapterError != null
+            ? 'تعذر الاتصال بمزودي وضع البحوث: ${sanitizeErrorMessage(lastChapterError!)}'
+            : 'تعذر توليد أي فصل من فصول البحث.',
+      );
+    }
+
     progress('🧐 المراجعة العلمية وربط الفصول وحذف التكرار...');
     final outcome = _reviewer.assemble(
       topic: prompt,
       plan: working.plan,
-      drafts: drafts,
+      drafts: completedDrafts,
       cards: cards,
     );
     outcome.notes.forEach(progress);
@@ -959,6 +1041,8 @@ class ResearchService {
     required int minWords,
     required int maxWords,
     required List<String> planTitles,
+    void Function(String stage)? onStage,
+    void Function(String key)? onProviderUsed,
   }) async {
     final hasCards = cards.isNotEmpty;
     final evidenceBlock = hasCards
@@ -991,6 +1075,8 @@ class ResearchService {
       keys,
       system: _writerSystem(path, depth),
       user: user,
+      onStage: onStage,
+      onProviderUsed: onProviderUsed,
       preferredProvider: _preferredFor(keys, index),
       preferredOpenRouterModel: depth == ResearchDepth.high
           ? _openRouterModels[index % _openRouterModels.length]
@@ -1193,16 +1279,25 @@ class ResearchService {
   /// Tries every healthy provider/key/model for one completion. A failing
   /// provider or key is marked temporarily unhealthy for the current run so
   /// parallel chapter writers fail over instead of crashing together.
+  static String sanitizeErrorMessage(Object error) =>
+      error.toString().replaceAll(RegExp(r'key=[^&\s]+'), 'key=***');
+
+  static bool _isNetworkError(Object error) =>
+      error is SocketException ||
+      error is TimeoutException ||
+      error is http.ClientException;
+
   Future<String> _completeWithFallback(
     ResearchKeys keys, {
     required String system,
     required String user,
     void Function(String key)? onProviderUsed,
+    void Function(String stage)? onStage,
     String? preferredOpenRouterModel,
     ResearchProvider? preferredProvider,
     bool jsonResponse = false,
     bool trackHealth = true,
-    int maxAttempts = 2,
+    int maxAttempts = 3,
   }) async {
     Object? lastError;
     var attempted = false;
@@ -1212,7 +1307,8 @@ class ResearchService {
         (provider) => provider != preferredProvider,
       ),
     ];
-    for (final provider in order) {
+    for (var pIndex = 0; pIndex < order.length; pIndex++) {
+      final provider = order[pIndex];
       if (trackHealth && _health.isProviderUnhealthy(provider)) continue;
       final providerKeys = switch (provider) {
         ResearchProvider.google => keys.google,
@@ -1228,6 +1324,9 @@ class ResearchService {
         }
         continue;
       }
+      if (attempted) {
+        onStage?.call('تبديل تلقائي للمزود الاحتياطي (${provider.name})...');
+      }
       if (provider == ResearchProvider.google) {
         attempted = true;
         final result = await _googleGenerateWithFallback(
@@ -1238,6 +1337,7 @@ class ResearchService {
           trackHealth: trackHealth,
           maxAttempts: maxAttempts,
           onError: (error) => lastError = error,
+          onStage: onStage,
           onSuccess: (key) => onProviderUsed?.call(key),
         );
         if (result != null) return result.text;
@@ -1273,7 +1373,12 @@ class ResearchService {
             } on Object catch (error) {
               lastError = error;
               if (!_isRetryable(error) || attempt == maxAttempts - 1) break;
-              await Future<void>.delayed(_retryDelay(attempt));
+              if (_isNetworkError(error)) {
+                onStage?.call(
+                  'تذبذب في الشبكة — جاري إعادة المحاولة تلقائياً...',
+                );
+              }
+              await Future<void>.delayed(_retryDelay(attempt, error));
             }
           }
         }
@@ -1282,7 +1387,9 @@ class ResearchService {
       if (trackHealth) _health.markProviderUnhealthy(provider);
     }
     if (attempted && lastError != null) {
-      throw StateError('تعذر الاتصال بمزودي وضع البحوث: $lastError');
+      throw StateError(
+        'تعذر الاتصال بمزودي وضع البحوث: ${sanitizeErrorMessage(lastError!)}',
+      );
     }
     throw StateError(
       'لا توجد مفاتيح صالحة لوضع البحوث. أضف مفاتيح Google أو Groq أو '
@@ -1297,8 +1404,9 @@ class ResearchService {
     required bool useSearch,
     bool jsonResponse = false,
     bool trackHealth = true,
-    int maxAttempts = 2,
+    int maxAttempts = 3,
     void Function(Object error)? onError,
+    void Function(String stage)? onStage,
     void Function(String key)? onSuccess,
   }) async {
     for (final key in keys) {
@@ -1319,7 +1427,10 @@ class ResearchService {
             if (trackHealth) _health.markKeyUnhealthy(key);
             break;
           }
-          await Future<void>.delayed(_retryDelay(attempt));
+          if (_isNetworkError(error)) {
+            onStage?.call('تذبذب في الشبكة — جاري إعادة المحاولة تلقائياً...');
+          }
+          await Future<void>.delayed(_retryDelay(attempt, error));
         }
       }
     }
@@ -1327,6 +1438,7 @@ class ResearchService {
   }
 
   static bool _isRetryable(Object error) {
+    if (error is SocketException) return true;
     if (error is TimeoutException) return true;
     if (error is http.ClientException) return true;
     if (error is ResearchProviderException) {
@@ -1340,8 +1452,12 @@ class ResearchService {
     return true;
   }
 
-  static Duration _retryDelay(int attempt) =>
-      Duration(milliseconds: 200 + attempt * 300);
+  static Duration _retryDelay(int attempt, [Object? error]) {
+    if (error != null && _isNetworkError(error)) {
+      return Duration(milliseconds: 1500 * (attempt + 1));
+    }
+    return Duration(milliseconds: 200 + attempt * 300);
+  }
 
   Future<String> _openAiCompletion(
     String key, {
