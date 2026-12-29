@@ -6,6 +6,8 @@ import 'package:http/http.dart' as http;
 import '../models/chat_attachment.dart';
 import '../models/research_evidence_drawer.dart';
 import '../storage/app_storage.dart';
+import 'curriculum_context_service.dart';
+import 'research_evidence_engine.dart';
 import 'research_search_providers.dart';
 
 enum ResearchProvider { google, groq, openRouter }
@@ -68,12 +70,28 @@ class ResearchKeys {
     if (key.startsWith('AQ.') || key.startsWith('AIza')) {
       return ResearchProvider.google;
     }
-    if (key.startsWith('gsk_')) return ResearchProvider.groq;
-    if (key.startsWith('sk-or-')) return ResearchProvider.openRouter;
+    if (key.startsWith('gsk_') ||
+        key.startsWith('gsk.') ||
+        key.startsWith('gsk-')) {
+      return ResearchProvider.groq;
+    }
+    if (key.startsWith('sk-or-') || key.startsWith('sk-or.')) {
+      return ResearchProvider.openRouter;
+    }
     return null;
   }
 
   List<String> get textProviderKeys => [...groq, ...openRouter];
+
+  List<String> get all => [...google, ...groq, ...openRouter];
+
+  bool get isEmpty => all.isEmpty;
+
+  List<ResearchProvider> get availableProviders => [
+    if (google.isNotEmpty) ResearchProvider.google,
+    if (groq.isNotEmpty) ResearchProvider.groq,
+    if (openRouter.isNotEmpty) ResearchProvider.openRouter,
+  ];
 }
 
 class ResearchSource {
@@ -85,6 +103,9 @@ class ResearchSource {
   final int? page;
   final List<String> authors;
   final int? year;
+  final String kind;
+  final String? venue;
+  final String? provider;
 
   const ResearchSource({
     required this.title,
@@ -95,30 +116,39 @@ class ResearchSource {
     this.page,
     this.authors = const [],
     this.year,
+    this.kind = 'snippet',
+    this.venue,
+    this.provider,
   });
 
   Map<String, dynamic> toJson() => {
-        'title': title,
-        if (uri != null) 'uri': uri,
-        if (snippet != null) 'snippet': snippet,
-        'type': type,
-        if (fileName != null) 'fileName': fileName,
-        if (page != null) 'page': page,
-        if (authors.isNotEmpty) 'authors': authors,
-        if (year != null) 'year': year,
-      };
+    'title': title,
+    if (uri != null) 'uri': uri,
+    if (snippet != null) 'snippet': snippet,
+    'type': type,
+    if (fileName != null) 'fileName': fileName,
+    if (page != null) 'page': page,
+    if (authors.isNotEmpty) 'authors': authors,
+    if (year != null) 'year': year,
+    'kind': kind,
+    if (venue != null) 'venue': venue,
+    if (provider != null) 'provider': provider,
+  };
 
   factory ResearchSource.fromJson(Map value) => ResearchSource(
-        title: value['title'] as String? ?? 'مصدر',
-        uri: value['uri'] as String?,
-        snippet: value['snippet'] as String?,
-        type: value['type'] as String? ?? 'web',
-        fileName: value['fileName'] as String?,
-        page: value['page'] as int?,
-        authors: (value['authors'] as List?)?.whereType<String>().toList() ??
-            const [],
-        year: value['year'] as int?,
-      );
+    title: value['title'] as String? ?? 'مصدر',
+    uri: value['uri'] as String?,
+    snippet: value['snippet'] as String?,
+    type: value['type'] as String? ?? 'web',
+    fileName: value['fileName'] as String?,
+    page: value['page'] as int?,
+    authors: (value['authors'] as List?)?.whereType<String>().toList() ??
+        const [],
+    year: value['year'] as int?,
+    kind: value['kind'] as String? ?? 'snippet',
+    venue: value['venue'] as String?,
+    provider: value['provider'] as String?,
+  );
 }
 
 class ResearchResult {
@@ -127,6 +157,8 @@ class ResearchResult {
   final bool verified;
   final String? provider;
   final String? evidence;
+  final ResearchPackage? package;
+  final List<String> log;
 
   const ResearchResult({
     required this.text,
@@ -134,19 +166,25 @@ class ResearchResult {
     this.verified = false,
     this.provider,
     this.evidence,
+    this.package,
+    this.log = const [],
   });
 
   Map<String, dynamic> toMetadata() => {
-        'researchVerified': verified,
-        'researchSources': sources.map((source) => source.toJson()).toList(),
-        if (provider != null) 'researchProvider': provider,
-        if (evidence != null) 'researchEvidence': evidence,
-      };
+    'researchVerified': verified,
+    'researchSources': sources.map((source) => source.toJson()).toList(),
+    if (provider != null) 'researchProvider': provider,
+    if (evidence != null) 'researchEvidence': evidence,
+    if (package != null) 'researchPackage': package!.toJson(),
+    if (log.isNotEmpty) 'researchLog': log,
+  };
 }
 
 class ResearchService {
   ResearchService({http.Client? client}) : _client = client ?? http.Client() {
     _searchProviders = ResearchSearchProviders(client: _client);
+    _collector = EvidenceCollector(providers: _searchProviders);
+    _adaptiveResearcher = AdaptiveResearcher(collector: _collector);
   }
 
   static const _googleModel = 'gemini-3.5-flash-lite';
@@ -163,6 +201,12 @@ class ResearchService {
 
   final http.Client _client;
   late final ResearchSearchProviders _searchProviders;
+  late final EvidenceCollector _collector;
+  late final AdaptiveResearcher _adaptiveResearcher;
+  final ResearchPlanner _planner = const ResearchPlanner();
+  final CriticalReviewer _reviewer = const CriticalReviewer();
+  final SourceEvaluator _evaluator = const SourceEvaluator();
+  final CurriculumContextService _curriculum = const CurriculumContextService();
 
   void close() {
     _client.close();
@@ -177,72 +221,483 @@ class ResearchService {
     List<ChatAttachment> attachments = const [],
     void Function(String stage)? onProgress,
   }) async {
-    final pathLabel = path == ResearchPath.school
-        ? 'بحث مدرسي أو عرض تقديمي'
-        : 'بحث أكاديمي معمّق';
-    final depthLabel = depth.name;
-    final sources = _fileSources(attachments);
-    onProgress?.call('جاري البحث في المصادر الرسمية والأكاديمية...');
-    final searchResults = await _searchProviders.search(
-      query: prompt,
+    _ensureKeys(keys);
+    if (path == ResearchPath.school) {
+      if (depth == ResearchDepth.low) {
+        return _schoolQuickResearch(
+          prompt: prompt,
+          keys: keys,
+          onProgress: onProgress,
+        );
+      }
+      return prepare(
+        prompt: prompt,
+        path: path,
+        depth: depth,
+        keys: keys,
+        attachments: attachments,
+        onProgress: onProgress,
+      );
+    }
+    if (depth == ResearchDepth.low) {
+      return _academicQuickResearch(
+        prompt: prompt,
+        keys: keys,
+        attachments: attachments,
+        onProgress: onProgress,
+      );
+    }
+    return prepare(
+      prompt: prompt,
+      path: path,
+      depth: depth,
+      keys: keys,
+      attachments: attachments,
+      onProgress: onProgress,
+    );
+  }
+
+  /// School LOW: Google Search Grounding only, no approval gate. Seven
+  /// engaging axes are written in parallel and merged into one ~20-page
+  /// school research document.
+  Future<ResearchResult> _schoolQuickResearch({
+    required String prompt,
+    required ResearchKeys keys,
+    void Function(String stage)? onProgress,
+  }) async {
+    final log = <String>[];
+    void progress(String stage) {
+      log.add(stage);
+      onProgress?.call(stage);
+    }
+
+    progress('🎓 تحليل موضوع البحث المدرسي...');
+    final match = await _curriculum.find(prompt);
+    if (match != null) {
+      progress('📚 ربط الموضوع بالمنهج: ${match.label}');
+    } else {
+      progress('📚 الموضوع خارج المنهج؛ الاعتماد على مصادر خارجية موثقة.');
+    }
+    final questions = _planner
+        .buildQuestions(
+          topic: prompt,
+          pathName: ResearchPath.school.name,
+          curriculum: match,
+        )
+        .take(3)
+        .toList(growable: false);
+    final collection = keys.google.isEmpty
+        ? const EvidenceCollection(
+            errors: ['لا يوجد مفتاح Google لجمع مصادر Grounding.'],
+          )
+        : await _collector.collect(
+            topic: prompt,
+            questions: questions,
+            googleKeys: keys.google,
+            googleQueries: [
+              prompt,
+              '$prompt أحدث المعلومات والأمثلة والحقائق',
+            ],
+            targetCards: 14,
+            deep: true,
+            includeTavily: false,
+            includeOpenAlex: false,
+            includeGoogle: true,
+            onProgress: progress,
+          );
+    if (keys.google.isEmpty) {
+      progress('⚠️ لا يوجد مفتاح Google؛ ستُكتب المحاور دون مصادر موثقة.');
+    }
+    final plan = _planner.heuristicPlan(
+      topic: prompt,
+      pathName: ResearchPath.school.name,
+      depthName: ResearchDepth.low.name,
+      curriculum: match,
+      chapterCount: 7,
+      questions: questions,
+    );
+    var package = ResearchPackage(
+      plan: plan,
+      cards: collection.cards,
+      gaps: const [],
+      conflicts: const [],
+      curriculum: match,
+      queries: collection.queries,
+      errors: collection.errors,
+    );
+    package = package.copyWith(
+      plan: plan.copyWith(chapters: package.assignCards()),
+    );
+    final perChapterMin = 720;
+    final perChapterMax = 980;
+    progress('✍️ كتابة ${plan.chapters.length} محاور شيقة بالتوازي...');
+    final drafts = await Future.wait([
+      for (var index = 0; index < package.plan.chapters.length; index++)
+        _writeChapter(
+          topic: prompt,
+          chapter: package.plan.chapters[index],
+          cards: package.cardsFor(package.plan.chapters[index]),
+          keys: _chapterKeys(keys, index),
+          index: index,
+          total: package.plan.chapters.length,
+          path: ResearchPath.school,
+          depth: ResearchDepth.low,
+          match: match,
+          minWords: perChapterMin,
+          maxWords: perChapterMax,
+          planTitles: package.plan.chapters
+              .map((chapter) => chapter.title)
+              .toList(growable: false),
+        ),
+    ]);
+    final outcome = _reviewer.assemble(
+      topic: prompt,
+      plan: package.plan,
+      drafts: drafts,
+      cards: package.cards,
+    );
+    outcome.notes.forEach(progress);
+    final sources = _sourcesFromCards(package.cards);
+    var text = _sanitizeReferences(outcome.text, sources);
+    text = ResearchEvidenceDrawer(package.cards).appendReferences(text);
+    return ResearchResult(
+      text: text,
+      sources: sources,
+      verified: _hasWebSources(sources),
+      provider: 'school-low',
+      package: package,
+      log: log,
+    );
+  }
+
+  /// Academic LOW: fast parallel Tavily + OpenAlex scan (6-8 cards) followed
+  /// by a single documented academic paper (1,200-1,800 words).
+  Future<ResearchResult> _academicQuickResearch({
+    required String prompt,
+    required ResearchKeys keys,
+    List<ChatAttachment> attachments = const [],
+    void Function(String stage)? onProgress,
+  }) async {
+    final log = <String>[];
+    void progress(String stage) {
+      log.add(stage);
+      onProgress?.call(stage);
+    }
+
+    progress('🏛️ استكشاف أكاديمي سريع: تفكيك السؤال...');
+    final match = await _curriculum.find(prompt);
+    if (match != null) {
+      progress('📚 ربط الموضوع بالمنهج: ${match.label}');
+    }
+    final questions = _planner.buildQuestions(
+      topic: prompt,
+      pathName: ResearchPath.academic.name,
+      curriculum: match,
+    );
+    progress('🔎 مسح متوازٍ: Tavily + OpenAlex');
+    final collection = await _collector.collect(
+      topic: prompt,
+      questions: questions,
       tavilyKeys: keys.tavily,
       googleKeys: keys.google,
+      targetCards: 8,
+      deep: true,
+      includeTavily: keys.tavily.isNotEmpty,
+      includeOpenAlex: true,
+      includeGoogle: false,
+      attachments: attachments,
+      onProgress: progress,
     );
-    if (searchResults.sources.isEmpty && searchResults.errors.isNotEmpty) {
-      throw StateError(
-        'تعذر الوصول إلى مزودي البحث: ${searchResults.errors.join('؛ ')}',
-      );
+    final curriculumBlock = match?.promptBlock ?? '';
+    String? usedKey;
+    final preferred = keys.availableProviders.isEmpty
+        ? null
+        : keys.availableProviders.first;
+    if (collection.cards.isEmpty) {
+      progress('🌐 لا توجد بطاقات كافية؛ تجربة Google Search Grounding...');
+      if (keys.google.isNotEmpty) {
+        final grounded = await _googleGenerateWithFallback(
+          keys.google,
+          [
+            _academicPaperSystem(ResearchDepth.low),
+            if (curriculumBlock.isNotEmpty) curriculumBlock,
+            'اكتب ورقة أكاديمية موثقة من 1,200 إلى 1,800 كلمة حول: $prompt',
+            'استخدم استشهادات [1] و[2] من نتائج البحث فقط، ولا تضف أسئلة مناقشة.',
+          ].join('\n\n'),
+          useSearch: true,
+          onError: (_) {},
+          onSuccess: (key) => usedKey = key,
+        );
+        if (grounded != null) {
+          final sources = [...grounded.sources];
+          var text = _sanitizeReferences(grounded.text, sources);
+          text = _appendDeterministicBibliography(text, sources);
+          final cards = _cardsFromSources(sources);
+          final package = ResearchPackage(
+            plan: ResearchPlan(
+              title: prompt,
+              pathName: ResearchPath.academic.name,
+              depthName: ResearchDepth.low.name,
+              questions: questions,
+              chapters: const [
+                ResearchChapter(title: 'ورقة أكاديمية مركزة'),
+              ],
+            ),
+            cards: cards,
+            curriculum: match,
+            queries: [prompt],
+          );
+          return ResearchResult(
+            text: text,
+            sources: sources,
+            verified: grounded.verified,
+            provider: 'google',
+            package: package,
+            log: log,
+          );
+        }
+      }
     }
-    final liveSources = _sourcesFromEvidence(searchResults.sources);
-    final request = [
-      if (depth != ResearchDepth.low)
-        'أنشئ خطة فقط من 3 إلى 5 محاور ولا تكتب البحث النهائي.',
-      'المسار: $pathLabel. مستوى العمق: $depthLabel.',
-      _formattingRules(path),
-      if (sources.isNotEmpty) _fileSourceInstructions(sources),
-      if (searchResults.evidence.isNotEmpty)
-        'أدلة البحث الحي:\n${searchResults.evidence}',
-      if (liveSources.isNotEmpty)
-        'المصادر الحقيقية:\n${_sourceContext(liveSources)}',
-      'طلب المستخدم:\n$prompt',
-    ].join('\n\n');
 
-    if (attachments.any((attachment) => attachment.isImage)) {
-      onProgress?.call('جاري تحليل الصور والملفات عبر Google...');
-      if (keys.google.isEmpty) {
-        throw StateError(
-          'تحليل الصور وملفات PDF المصورة يتطلب مفتاح Google. أضف مفتاحًا في إعدادات وضع البحوث أو مفاتيح Google الأساسية.',
-        );
-      }
-      Object? googleError;
-      final result = await _googleGenerateWithFallback(
-        keys.google,
-        request,
-        attachments: attachments.where((a) => a.isImage).toList(),
-        useSearch: true,
-        onError: (error) => googleError = error,
+    if (collection.cards.isNotEmpty) {
+      progress('✍️ صياغة الورقة الأكاديمية...');
+      final drawer = ResearchEvidenceDrawer(collection.cards);
+      final paper = await _completeWithFallback(
+        keys,
+        system: _academicPaperSystem(ResearchDepth.low),
+        user: [
+          if (curriculumBlock.isNotEmpty) curriculumBlock,
+          'موضوع الورقة: $prompt',
+          'الأدلة المتاحة فقط:\n${drawer.evidence}',
+          'اكتب ورقة أكاديمية من 1,200 إلى 1,800 كلمة.',
+          'استشهد داخل المتن بالأرقام [1]، [2]… من الأدلة أعلاه فقط.',
+          'لا تنشئ روابط أو مراجع، ولا تكتب أسئلة مناقشة.',
+          'اختم بخلاصة تحليلية قصيرة دون قائمة مراجع؛ ستُضاف تلقائيًا.',
+        ].join('\n\n'),
+        preferredProvider: preferred,
+        onProviderUsed: (key) => usedKey = key,
       );
-      if (result == null) {
-        throw StateError(
-          'تعذر تحليل الصور باستخدام مفاتيح Google المتاحة: $googleError',
-        );
-      }
-      final combined = _withFileSources(result, [...liveSources, ...sources]);
+      final sources = _sourcesFromCards(collection.cards);
+      var text = _sanitizeReferences(paper, sources);
+      text = drawer.appendReferences(text);
+      final assessment = _evaluator.assess(
+        cards: collection.cards,
+        questions: questions,
+        targetCards: 8,
+        academic: true,
+      );
+      final package = ResearchPackage(
+        plan: ResearchPlan(
+          title: prompt,
+          pathName: ResearchPath.academic.name,
+          depthName: ResearchDepth.low.name,
+          questions: questions,
+          chapters: const [ResearchChapter(title: 'ورقة أكاديمية مركزة')],
+        ),
+        cards: collection.cards,
+        gaps: assessment.gaps,
+        conflicts: assessment.conflicts,
+        curriculum: match,
+        queries: collection.queries,
+        errors: collection.errors,
+      );
       return ResearchResult(
-        text: combined.text,
-        sources: combined.sources,
-        verified: combined.verified,
-        provider: combined.provider,
-        evidence: searchResults.evidence,
+        text: text,
+        sources: sources,
+        verified: _hasWebSources(sources),
+        provider: _providerName(usedKey),
+        package: package,
+        log: log,
       );
     }
 
-    onProgress?.call('جاري جمع المصادر وصياغة الرد...');
-    return _answerOnce(
-      request,
+    progress('✍️ لا توجد أدلة متاحة؛ الصياغة من مزودي النصوص...');
+    final paper = await _completeWithFallback(
       keys,
-      fileSources: [...liveSources, ...sources],
-      evidence: searchResults.evidence,
+      system: _academicPaperSystem(ResearchDepth.low),
+      user: [
+        if (curriculumBlock.isNotEmpty) curriculumBlock,
+        'اكتب ورقة أكاديمية من 1,200 إلى 1,800 كلمة حول: $prompt',
+        'لا توجد مصادر متحققة؛ لا تنشئ مراجع أو روابط أو استشهادات وهمية.',
+        'لا تكتب أسئلة مناقشة.',
+      ].join('\n\n'),
+      preferredProvider: preferred,
+      onProviderUsed: (key) => usedKey = key,
+    );
+    final text = _sanitizeReferences(paper, const []);
+    return ResearchResult(
+      text: text,
+      verified: false,
+      provider: _providerName(usedKey),
+      log: log,
+    );
+  }
+
+  void _ensureKeys(ResearchKeys keys) {
+    if (keys.isEmpty) {
+      throw StateError(
+        'لا توجد مفاتيح صالحة لوضع البحوث. أضف مفاتيح Google أو Groq أو '
+        'OpenRouter في الإعدادات.',
+      );
+    }
+  }
+
+
+  /// MID/HIGH flow: collect and evaluate evidence first, then return the
+  /// approval package (plan + evidence + gaps) without writing the document.
+  Future<ResearchResult> prepare({
+    required String prompt,
+    required ResearchPath path,
+    required ResearchDepth depth,
+    required ResearchKeys keys,
+    List<ChatAttachment> attachments = const [],
+    void Function(String stage)? onProgress,
+  }) async {
+    _ensureKeys(keys);
+    final log = <String>[];
+    void progress(String stage) {
+      log.add(stage);
+      onProgress?.call(stage);
+    }
+
+    progress('🧭 تحليل الموضوع وتفكيك الأسئلة البحثية...');
+    final match = await _curriculum.find(prompt);
+    if (match != null) {
+      progress('📚 الموضوع مرتبط بالمنهج: ${match.label}');
+    } else {
+      progress('📚 الموضوع خارج المنهج؛ الاعتماد على مصادر خارجية موثقة.');
+    }
+    final questions = _planner.buildQuestions(
+      topic: prompt,
+      pathName: path.name,
+      curriculum: match,
+    );
+    final targetCards = path == ResearchPath.school
+        ? 12
+        : depth == ResearchDepth.high
+        ? 25
+        : 14;
+    final chapterCount = path == ResearchPath.school
+        ? 9
+        : depth == ResearchDepth.high
+        ? 7
+        : 6;
+    progress(
+      '🔎 جمع الأدلة: Tavily advanced + OpenAlex + Google Grounding'
+      '${attachments.any((item) => item.isPdfText) ? ' + ملفات PDF' : ''}',
+    );
+    var collection = await _collector.collect(
+      topic: prompt,
+      questions: questions,
+      tavilyKeys: keys.tavily,
+      googleKeys: keys.google,
+      targetCards: targetCards,
+      deep: true,
+      includeTavily: keys.tavily.isNotEmpty,
+      includeOpenAlex: path == ResearchPath.academic,
+      includeGoogle: keys.google.isNotEmpty,
+      attachments: attachments,
+      onProgress: progress,
+    );
+    var provisionalPlan = _planner.heuristicPlan(
+      topic: prompt,
+      pathName: path.name,
+      depthName: depth.name,
+      curriculum: match,
+      chapterCount: chapterCount,
+      questions: questions,
+    );
+    var provisional = ResearchPackage(
+      plan: provisionalPlan,
+      cards: collection.cards,
+      curriculum: match,
+      queries: collection.queries,
+      errors: collection.errors,
+    );
+    var assessment = _evaluator.assess(
+      cards: collection.cards,
+      questions: questions,
+      targetCards: targetCards,
+      academic: path == ResearchPath.academic,
+    );
+    final needsMoreEvidence =
+        collection.cards.length < (targetCards * 0.7).round() ||
+        assessment.gaps.any(
+          (gap) => gap.contains('زمنية') || gap.contains('محكّمة'),
+        );
+    final canExpand =
+        keys.tavily.isNotEmpty ||
+        keys.google.isNotEmpty ||
+        path == ResearchPath.academic;
+    if (needsMoreEvidence && canExpand) {
+      progress('🧭 الباحث التكيفي: سد الفجوات قبل عرض الخطة...');
+      final expansion = await _adaptiveResearcher.expand(
+        topic: prompt,
+        package: provisional,
+        tavilyKeys: keys.tavily,
+        googleKeys: keys.google,
+        extraCards: depth == ResearchDepth.high ? 10 : 6,
+        attachments: attachments,
+        includeTavily: keys.tavily.isNotEmpty,
+        includeOpenAlex: path == ResearchPath.academic,
+        includeGoogle: keys.google.isNotEmpty,
+        onProgress: progress,
+      );
+      if (expansion.cards.length > collection.cards.length) {
+        collection = expansion;
+      }
+      assessment = _evaluator.assess(
+        cards: collection.cards,
+        questions: questions,
+        targetCards: targetCards,
+        academic: path == ResearchPath.academic,
+      );
+      provisional = provisional.copyWith(
+        cards: collection.cards,
+        queries: collection.queries,
+        errors: collection.errors,
+      );
+    }
+    progress('🕳️ فحص الفجوات والتعارضات: ${assessment.gaps.length} فجوة');
+    final plan = await _planner.build(
+      topic: prompt,
+      pathName: path.name,
+      depthName: depth.name,
+      curriculum: match,
+      cards: collection.cards,
+      chapterCount: chapterCount,
+      complete: (system, user, offset) => _completeWithFallback(
+        _chapterKeys(keys, offset),
+        system: system,
+        user: user,
+        preferredProvider: _preferredFor(keys, offset),
+        preferredOpenRouterModel:
+            _openRouterModels[offset % _openRouterModels.length],
+      ),
+      onProgress: progress,
+    );
+    var package = ResearchPackage(
+      plan: plan,
+      cards: collection.cards,
+      gaps: assessment.gaps,
+      conflicts: assessment.conflicts,
+      curriculum: match,
+      round: 1,
+      queries: collection.queries,
+      errors: collection.errors,
+    );
+    package = package.copyWith(
+      plan: package.plan.copyWith(chapters: package.assignCards()),
+    );
+    progress('✅ حزمة الخطة والأدلة جاهزة للاعتماد.');
+    final sources = _sourcesFromCards(package.cards);
+    return ResearchResult(
+      text: plan.toMarkdown(includeFocus: path == ResearchPath.academic),
+      sources: sources,
+      verified: _hasWebSources(sources),
+      provider: 'evidence-gate',
+      package: package,
+      log: log,
     );
   }
 
@@ -253,84 +708,18 @@ class ResearchService {
     required ResearchKeys keys,
     List<ChatAttachment> attachments = const [],
     void Function(String stage)? onProgress,
-  }) async {
-    final fileSources = _fileSources(attachments);
-    onProgress?.call('جاري البحث في المصادر الرسمية والأكاديمية...');
-    final evidenceResult = await _searchProviders.search(
-      query: prompt,
-      tavilyKeys: keys.tavily,
-      googleKeys: keys.google,
-    );
-    if (evidenceResult.sources.isEmpty && evidenceResult.errors.isNotEmpty) {
-      throw StateError(
-        'تعذر الوصول إلى مزودي البحث: ${evidenceResult.errors.join('؛ ')}',
-      );
-    }
-    final liveSources = _sourcesFromEvidence(evidenceResult.sources);
-    final request = [
-      'المسار: ${path.name}. مستوى العمق: ${depth.name}.',
-      _formattingRules(path),
-      'موضوع البحث:\n$prompt',
-      if (fileSources.isNotEmpty) _fileSourceInstructions(fileSources),
-      if (evidenceResult.evidence.isNotEmpty)
-        'أدلة البحث الحي:\n${evidenceResult.evidence}',
-      if (liveSources.isNotEmpty)
-        'المصادر الحقيقية:\n${_sourceContext(liveSources)}',
-    ].join('\n\n');
-    if (attachments.any((attachment) => attachment.isImage)) {
-      onProgress?.call('جاري تحليل الصور وإعداد الخطة...');
-      if (keys.google.isEmpty) {
-        throw StateError('إعداد خطة من الصور يتطلب مفتاح Google.');
-      }
-      Object? googleError;
-      final result = await _googleGenerateWithFallback(
-        keys.google,
-        'أنشئ خطة من 3 إلى 5 محاور فقط للطلب التالي. لا تكتب البحث النهائي.\n$request',
-        attachments: attachments.where((item) => item.isImage).toList(),
-        useSearch: true,
-        onError: (error) => googleError = error,
-      );
-      if (result == null) {
-        throw StateError(
-          'تعذر إعداد الخطة من الصور باستخدام مفاتيح Google المتاحة: $googleError',
-        );
-      }
-      final combinedSources = [
-        ...result.sources,
-        ...liveSources,
-        ...fileSources,
-      ];
-      return ResearchResult(
-        text: _sanitizeReferences(result.text, combinedSources),
-        sources: combinedSources,
-        verified: combinedSources.any(
-          (source) => source.type == 'web' || source.type == 'academic',
-        ),
-        provider: result.provider,
-        evidence: evidenceResult.evidence,
-      );
-    }
+  }) => prepare(
+    prompt: prompt,
+    path: path,
+    depth: depth,
+    keys: keys,
+    attachments: attachments,
+    onProgress: onProgress,
+  );
 
-    onProgress?.call('جاري إعداد الخطة للمراجعة...');
-    final evidence = evidenceResult.evidence;
-    final plan = await _completeWithFallback(
-      keys,
-      system: 'أنت مخطط بحثي. اكتب خطة قابلة للتنفيذ من 3 إلى 5 محاور فقط. لا تكتب البحث النهائي ولا تخترع مصادر.',
-      user: [
-        request,
-        if (evidence.isEmpty)
-          'لم تتوفر أدلة بحث حي؛ اكتب خطة عامة فقط ولا تخترع أي مصدر.',
-      ].join('\n\n'),
-    );
-    return ResearchResult(
-      text: _sanitizeReferences(plan, [...liveSources, ...fileSources]),
-      sources: [...liveSources, ...fileSources],
-      verified: liveSources.any((source) => source.type == 'web' || source.type == 'academic'),
-      provider: liveSources.isEmpty ? 'text-fallback' : 'research-search',
-      evidence: evidence,
-    );
-  }
-
+  /// Writes the approved plan chapter by chapter, in parallel, on every
+  /// available provider. Every chapter receives its own evidence cards, and
+  /// the bibliography is generated deterministically from the drawer.
   Future<ResearchResult> executePlan({
     required String prompt,
     required String plan,
@@ -339,120 +728,534 @@ class ResearchService {
     required ResearchKeys keys,
     required List<ResearchSource> sources,
     String? evidence,
+    List<ResearchEvidenceCard> evidenceCards = const [],
+    ResearchPackage? package,
     void Function(String stage)? onProgress,
   }) async {
+    _ensureKeys(keys);
     if (depth == ResearchDepth.high &&
         (keys.google + keys.groq + keys.openRouter).toSet().length < 2) {
       throw StateError(
-        'مستوى High يحتاج مفتاحين مستقلين على الأقل لفصل الكتابة عن التدقيق العلمي. أضف مفتاحًا ثانيًا أو اختر Medium.',
+        'مستوى High يحتاج مفتاحين مستقلين على الأقل لتوزيع الفصول '
+        'والتدقيق العلمي. أضف مفتاحًا ثانيًا أو اختر Medium.',
       );
     }
-    final sections = _planSections(plan);
-    final sourceContext = _sourceContext(sources);
-    final writerKeys = <String>{};
-    onProgress?.call('جاري صياغة المحاور بالتوازي...');
+    final log = <String>[];
+    void progress(String stage) {
+      log.add(stage);
+      onProgress?.call(stage);
+    }
+
+    var basePackage = package;
+    if (basePackage == null) {
+      final cards = evidenceCards.isNotEmpty
+          ? ResearchEvidenceDrawer(evidenceCards).cards
+          : _cardsFromSources(sources);
+      final basePlan = ResearchPlan.fromMarkdown(
+        plan,
+        topic: prompt,
+        pathName: path.name,
+        depthName: depth.name,
+        fallbackChapters: _planner
+            .heuristicPlan(
+              topic: prompt,
+              pathName: path.name,
+              depthName: depth.name,
+              curriculum: null,
+              chapterCount: depth == ResearchDepth.high ? 7 : 6,
+              questions: const [],
+            )
+            .chapters,
+      );
+      basePackage = ResearchPackage(
+        plan: basePlan,
+        cards: cards,
+        gaps: const [],
+        conflicts: const [],
+      );
+    }
+    final parsedPlan = ResearchPlan.fromMarkdown(
+      plan,
+      topic: basePackage.plan.title,
+      pathName: path.name,
+      depthName: depth.name,
+      questions: basePackage.plan.questions,
+      fallbackChapters: basePackage.plan.chapters,
+    );
+    final effectivePlan = parsedPlan.chapters.length >= 2
+        ? parsedPlan
+        : basePackage.plan;
+    var working = basePackage.copyWith(plan: effectivePlan);
+    working = working.copyWith(
+      plan: effectivePlan.copyWith(chapters: working.assignCards()),
+    );
+    final cards = working.cards;
+    final budget = _wordBudget(path, depth);
+    final chapterCount = working.plan.chapters.length;
+    final perChapterMin = (budget.min / chapterCount).floor().clamp(300, 1600);
+    final perChapterMax = (budget.max / chapterCount).ceil().clamp(
+      perChapterMin + 120,
+      2200,
+    );
+    progress(
+      '✍️ كتابة ${working.plan.chapters.length} فصلاً بالتوازي على '
+      '${keys.availableProviders.length} مزوّد...',
+    );
     final drafts = await Future.wait([
-      for (var index = 0; index < sections.length; index++)
-        _completeWithFallback(
-          keys,
-          system: _writerInstructions(path, depth, sources.isNotEmpty),
-          user: [
-            'موضوع البحث: $prompt',
-            'المحور المطلوب: ${sections[index]}',
-            if (sourceContext.isNotEmpty) 'المصادر المتاحة فقط:\n$sourceContext',
-            if (evidence != null && evidence.isNotEmpty)
-              'ملخص الأدلة الموثقة:\n$evidence',
-            'اكتب هذا المحور متماسكًا. لا تنشئ روابط أو بيانات مرجعية غير موجودة في المصادر المعطاة.',
-          ].join('\n\n'),
-          onProviderUsed: (key) {
-            writerKeys.add(key);
-          },
-          preferredOpenRouterModel: depth == ResearchDepth.high
-              ? _openRouterModels[index % _openRouterModels.length]
-              : null,
+      for (var index = 0; index < working.plan.chapters.length; index++)
+        _writeChapter(
+          topic: prompt,
+          chapter: working.plan.chapters[index],
+          cards: working.cardsFor(working.plan.chapters[index]),
+          keys: _chapterKeys(keys, index),
+          index: index,
+          total: working.plan.chapters.length,
+          path: path,
+          depth: depth,
+          match: working.curriculum,
+          minWords: perChapterMin,
+          maxWords: perChapterMax,
+          planTitles: working.plan.chapters
+              .map((chapter) => chapter.title)
+              .toList(growable: false),
         ),
     ]);
-
-    if (depth == ResearchDepth.high) {
-      onProgress?.call('جاري التدقيق العلمي والمنطقي...');
-      final critique = await _completeWithFallback(
-        _independentKeys(keys, writerKeys),
-        system: 'أنت مدقق علمي. افحص المسودة بحثًا عن تناقضات منطقية أو أرقام/مراجع غير مسندة. لا تضف حقائق أو مصادر جديدة.',
-        user: [
-          if (sourceContext.isNotEmpty) 'المصادر المسموح بها:\n$sourceContext',
-          if (evidence != null && evidence.isNotEmpty)
-            'ملخص الأدلة:\n$evidence',
-          'المسودة:\n${drafts.join('\n\n')}',
-        ].join('\n\n'),
-        preferredOpenRouterModel: _openRouterModels.first,
-      );
-      onProgress?.call('جاري تنسيق البحث النهائي...');
-      final finalText = await _completeWithFallback(
-        keys,
-        system: _writerInstructions(path, depth, sources.isNotEmpty),
-        user: [
-          'ادمج المحاور في بحث واحد منسق عن: $prompt',
-          'الخطة المعتمدة:\n$plan',
-          'المسودات:\n${drafts.join('\n\n')}',
-          if (evidence != null && evidence.isNotEmpty)
-            'ملخص الأدلة الموثقة:\n$evidence',
-          'ملاحظات المدقق:\n$critique',
-          if (sourceContext.isNotEmpty) 'المصادر المسموح بها:\n$sourceContext',
-          'لا تضف أسئلة مناقشة. لا تنشئ مراجع أو روابط جديدة.',
-        ].join('\n\n'),
-        preferredOpenRouterModel: _openRouterModels.last,
-      );
-      return ResearchResult(
-        text: _appendReferences(_sanitizeReferences(finalText, sources), sources),
-        sources: sources,
-        verified: _hasWebSources(sources),
-        provider: 'research-team',
-      );
-    }
-
-    onProgress?.call('جاري تنسيق البحث النهائي...');
-    final finalText = await _completeWithFallback(
-      keys,
-      system: _writerInstructions(path, depth, sources.isNotEmpty),
-      user: [
-        'ادمج المحاور التالية في بحث واحد متماسك عن: $prompt',
-        'الخطة المعتمدة:\n$plan',
-        drafts.join('\n\n'),
-        if (evidence != null && evidence.isNotEmpty)
-          'ملخص الأدلة الموثقة:\n$evidence',
-        if (sourceContext.isNotEmpty) 'المصادر المسموح بها:\n$sourceContext',
-        'لا تضف أسئلة مناقشة ولا تنشئ مراجع غير موجودة.',
-      ].join('\n\n'),
+    progress('🧐 المراجعة العلمية وربط الفصول وحذف التكرار...');
+    final outcome = _reviewer.assemble(
+      topic: prompt,
+      plan: working.plan,
+      drafts: drafts,
+      cards: cards,
     );
+    outcome.notes.forEach(progress);
+    progress('📚 توليد قائمة المصادر والمراجع الموثقة برمجيًا...');
+    final resolvedSources = _sourcesFromCards(cards);
+    var text = _sanitizeReferences(outcome.text, resolvedSources);
+    text = ResearchEvidenceDrawer(cards).appendReferences(text);
     return ResearchResult(
-      text: _appendReferences(_sanitizeReferences(finalText, sources), sources),
-      sources: sources,
-      verified: _hasWebSources(sources),
+      text: text,
+      sources: resolvedSources,
+      verified: _hasWebSources(resolvedSources),
       provider: 'parallel-writers',
+      package: working,
+      log: log,
     );
   }
 
-  Future<ResearchResult> _answerOnce(
-    String prompt,
-    ResearchKeys keys, {
-    required List<ResearchSource> fileSources,
-    required String evidence,
+  /// "استكمال البحث لسد النواقص": reruns the adaptive researcher with new
+  /// queries derived from the gaps, adds the new cards to the drawer and
+  /// refreshes the plan/evidence package.
+  Future<ResearchResult> extendEvidence({
+    required String prompt,
+    required ResearchPath path,
+    required ResearchDepth depth,
+    required ResearchKeys keys,
+    required ResearchPackage package,
+    List<ChatAttachment> attachments = const [],
+    void Function(String stage)? onProgress,
   }) async {
-    final draft = await _completeWithFallback(
-      keys,
-      system: 'أنت مساعد بحثي. اكتب إجابة منظمة اعتمادًا على الأدلة المرفقة عند توفرها. لا تختلق مراجع أو روابط أو أرقام مصادر.',
-      user: prompt,
+    _ensureKeys(keys);
+    final log = <String>[];
+    void progress(String stage) {
+      log.add(stage);
+      onProgress?.call(stage);
+    }
+
+    progress('🧭 استكمال البحث لسد النواقص...');
+    final expansion = await _adaptiveResearcher.expand(
+      topic: prompt,
+      package: package,
+      tavilyKeys: keys.tavily,
+      googleKeys: keys.google,
+      extraCards: depth == ResearchDepth.high
+          ? 10
+          : depth == ResearchDepth.medium
+          ? 6
+          : 4,
+      attachments: attachments,
+      includeTavily: keys.tavily.isNotEmpty,
+      includeOpenAlex: path == ResearchPath.academic,
+      includeGoogle: keys.google.isNotEmpty,
+      onProgress: progress,
     );
-    final combinedSources = fileSources;
+    if (expansion.cards.length <= package.cards.length) {
+      final reason = expansion.errors.isEmpty
+          ? 'لم تُضف بطاقات جديدة.'
+          : 'تعذر جلب أدلة جديدة: ${expansion.errors.take(2).join('؛ ')}';
+      throw StateError(reason);
+    }
+    final targetCards = expansion.cards.length;
+    final assessment = _evaluator.assess(
+      cards: expansion.cards,
+      questions: package.plan.questions,
+      targetCards: targetCards,
+      academic: path == ResearchPath.academic,
+    );
+    var updated = package.copyWith(
+      cards: expansion.cards,
+      gaps: assessment.gaps,
+      conflicts: assessment.conflicts,
+      round: package.round + 1,
+      queries: [...package.queries, ...expansion.queries],
+      errors: expansion.errors,
+    );
+    updated = updated.copyWith(
+      plan: updated.plan.copyWith(chapters: updated.assignCards()),
+    );
+    progress('✅ أضيفت ${expansion.cards.length - package.cards.length} بطاقة جديدة.');
+    final sources = _sourcesFromCards(updated.cards);
     return ResearchResult(
-      text: _appendReferences(_sanitizeReferences(draft, combinedSources), combinedSources),
-      sources: combinedSources,
-      verified: combinedSources.any(
-        (source) => source.type == 'web' || source.type == 'academic',
-      ),
-      provider: evidence.isEmpty ? 'text-fallback' : 'search-evidence',
-      evidence: evidence.isEmpty ? null : evidence,
+      text: updated.plan.toMarkdown(includeFocus: path == ResearchPath.academic),
+      sources: sources,
+      verified: _hasWebSources(sources),
+      provider: 'adaptive-researcher',
+      package: updated,
+      log: log,
     );
+  }
+
+  Future<String> _writeChapter({
+    required String topic,
+    required ResearchChapter chapter,
+    required List<ResearchEvidenceCard> cards,
+    required ResearchKeys keys,
+    required int index,
+    required int total,
+    required ResearchPath path,
+    required ResearchDepth depth,
+    required CurriculumMatch? match,
+    required int minWords,
+    required int maxWords,
+    required List<String> planTitles,
+  }) async {
+    final hasCards = cards.isNotEmpty;
+    final evidenceBlock = hasCards
+        ? 'بطاقات الأدلة المخصصة لهذا الفصل (استشهد بأرقامها فقط):\n'
+              '${ResearchEvidenceDrawer(cards).evidence}'
+        : 'لا توجد بطاقات أدلة لهذا الفصل؛ اكتب دون اختراع مصادر أو أرقام.';
+    final otherTitles = planTitles
+        .where((title) => title != chapter.title)
+        .map((title) => '- $title')
+        .join('\n');
+    final user = [
+      'الموضوع العام للبحث: $topic',
+      'هذا هو الفصل ${index + 1} من $total.',
+      'عنوان الفصل: ${chapter.title}',
+      if (chapter.focus.trim().isNotEmpty) 'تركيز الفصل: ${chapter.focus.trim()}',
+      if (otherTitles.isNotEmpty)
+        'عناوين بقية الفصول (للتكامل فقط، لا تكرر محتواها):\n$otherTitles',
+      if (match != null)
+        match.promptBlock
+      else
+        'الموضوع خارج منهج الصف الأول الثانوي؛ اعتمد على المصادر الخارجية دون حشو.',
+      evidenceBlock,
+      'اكتب بين $minWords و$maxWords كلمة لهذا الفصل.',
+      'ابدأ بعنوان الفصل بصيغة Markdown: ## ${chapter.title}',
+      _formattingRules(path, depth),
+      'لا تكتب قائمة مصادر أو مراجع في نهاية الفصل؛ ستُضاف تلقائيًا من درج الأدلة.',
+      'لا تكتب أسئلة مناقشة ولا تحذيرات وهمية ولا عبارات مثل [بدون مؤلف].',
+    ].join('\n\n');
+    return _completeWithFallback(
+      keys,
+      system: _writerSystem(path, depth),
+      user: user,
+      preferredProvider: _preferredFor(keys, index),
+      preferredOpenRouterModel: depth == ResearchDepth.high
+          ? _openRouterModels[index % _openRouterModels.length]
+          : null,
+    );
+  }
+
+  static ResearchKeys _chapterKeys(ResearchKeys keys, int index) {
+    List<String> rotate(List<String> values) => values.isEmpty
+        ? values
+        : [
+            for (var offset = 0; offset < values.length; offset++)
+              values[(offset + index) % values.length],
+          ];
+    return ResearchKeys(
+      google: rotate(keys.google),
+      groq: rotate(keys.groq),
+      openRouter: rotate(keys.openRouter),
+      tavily: keys.tavily,
+    );
+  }
+
+  static ResearchProvider? _preferredFor(ResearchKeys keys, int index) {
+    final available = keys.availableProviders;
+    if (available.isEmpty) return null;
+    return available[index % available.length];
+  }
+
+  static String _providerName(String? key) => switch (key == null
+      ? null
+      : ResearchKeys.providerForKey(key)) {
+    ResearchProvider.google => 'google',
+    ResearchProvider.groq => 'groq',
+    ResearchProvider.openRouter => 'openrouter',
+    _ => 'research',
+  };
+
+  ({int min, int max}) _wordBudget(ResearchPath path, ResearchDepth depth) {
+    if (path == ResearchPath.school) {
+      return depth == ResearchDepth.low
+          ? (min: 5000, max: 6500)
+          : (min: 6500, max: 8200);
+    }
+    return switch (depth) {
+      ResearchDepth.low => (min: 1200, max: 1800),
+      ResearchDepth.medium => (min: 3500, max: 5000),
+      ResearchDepth.high => (min: 6000, max: 9500),
+    };
+  }
+
+  List<ResearchSource> _sourcesFromCards(List<ResearchEvidenceCard> cards) => [
+    for (final card in cards)
+      ResearchSource(
+        title: card.title,
+        uri: card.uri,
+        snippet: card.excerpt,
+        type: card.type,
+        fileName: card.type == 'file' ? card.title : null,
+        authors: card.authors,
+        year: card.year,
+        kind: card.kind,
+        venue: card.venue,
+        provider: card.provider,
+      ),
+  ];
+
+  List<ResearchEvidenceCard> _cardsFromSources(List<ResearchSource> sources) => [
+    for (var index = 0; index < sources.length; index++)
+      ResearchEvidenceCard(
+        number: index + 1,
+        title: sources[index].title,
+        uri: sources[index].uri,
+        excerpt: sources[index].snippet,
+        type: sources[index].type,
+        kind: sources[index].kind,
+        authors: sources[index].authors,
+        year: sources[index].year,
+        venue: sources[index].venue,
+        provider: sources[index].provider,
+      ),
+  ];
+
+  String _appendDeterministicBibliography(
+    String text,
+    List<ResearchSource> sources,
+  ) => ResearchEvidenceDrawer(_cardsFromSources(sources)).appendReferences(text);
+
+  bool _hasWebSources(List<ResearchSource> sources) => sources.any(
+    (source) =>
+        source.type == 'web' ||
+        source.type == 'academic' ||
+        source.type == 'official',
+  );
+
+  String _writerSystem(ResearchPath path, ResearchDepth depth) {
+    if (path == ResearchPath.school) {
+      return 'أنت كاتب أبحاث مدرسية موهوب للصف الأول الثانوي. '
+          'تكتب بأسلوب سردي مشوق وواضح، وتستخدم عناوين فرعية وأمثلة من '
+          'الحياة اليومية وفقرة «هل تعلم؟». '
+          'لا تخترع مصادر أو أرقامًا أو استشهادات، ولا تكتب أسئلة مناقشة. '
+          '${depth == ResearchDepth.low ? 'اجعل كل فصل ممتعًا وسهل القراءة.' : 'أضف جداول مقارنة مبسطة عند الحاجة.'}';
+    }
+    return 'أنت باحث أكاديمي دقيق ومحلل نقدي. '
+        'تبني حججًا مسندة إلى الأدلة المعطاة، وتميّز بين ما تقوله المصادر '
+        'وما هو استنتاج تحليلي. '
+        'لا تخترع مراجع أو أرقامًا أو اقتباسات، ولا تكتب أسئلة مناقشة. '
+        '${depth == ResearchDepth.high ? 'عمّق التحليل النقدي واستخدم جداول مقارنة زمنية عند الحاجة.' : 'حافظ على تحليل منهجي واضح.'}';
+  }
+
+  String _academicPaperSystem(ResearchDepth depth) =>
+      'أنت باحث أكاديمي يكتب ورقة بحثية موثقة بالعربية الفصحى. '
+      'استخدم فقط الأدلة المعطاة، واستشهد داخل المتن بالأرقام [1]، [2]. '
+      'لا تنشئ مراجع أو روابط، ولا تكتب أسئلة مناقشة. '
+      '${depth == ResearchDepth.low ? 'اكتب بإيجاز مركز وتجنب الحشو.' : ''}';
+
+  String _formattingRules(ResearchPath path, ResearchDepth depth) {
+    final rules = <String>[
+      'اكتب بعربية واضحة، وبهيكل Markdown من عناوين رئيسية وفرعية.',
+      'لا تكرر الفقرة نفسها في أكثر من فصل.',
+      'استخدم الاقتباس > لإبراز الخلاصات المهمة.',
+    ];
+    if (path == ResearchPath.school) {
+      rules.add(
+        'اجعل السرد ممتعًا: مقدمة جذابة، أمثلة حياتية، وفقرة «هل تعلم؟» '
+        'عندما يسمح المحتوى.',
+      );
+      rules.add(
+        depth == ResearchDepth.low
+            ? 'لا تستخدم جداول معقدة؛ الأولوية للسرد والفقرات القصيرة.'
+            : 'يمكنك استخدام جدول مقارنة مبسط واحد في الفصل عند الحاجة.',
+      );
+    } else {
+      rules.add(
+        'حلّل نقديًا: قارن المصادر، واذكر التعارضات أو الفجوات بوضوح.',
+      );
+      rules.add(
+        'كل رقم أو ادعاء يجب أن يحمل استشهادًا [n] من بطاقات الأدلة المعطاة.',
+      );
+      rules.add(
+        'لا تكتب قائمة مراجع ولا أسئلة مناقشة داخل الفصل؛ التزم بالتحليل.',
+      );
+    }
+    return rules.join('\n');
+  }
+
+
+  Future<String> _completeWithFallback(
+    ResearchKeys keys, {
+    required String system,
+    required String user,
+    void Function(String key)? onProviderUsed,
+    String? preferredOpenRouterModel,
+    ResearchProvider? preferredProvider,
+  }) async {
+    Object? lastError;
+    final order = <ResearchProvider>[
+      if (preferredProvider != null) preferredProvider,
+      ...ResearchProvider.values.where(
+        (provider) => provider != preferredProvider,
+      ),
+    ];
+    for (final provider in order) {
+      if (provider == ResearchProvider.google) {
+        if (keys.google.isEmpty) continue;
+        final result = await _googleGenerateWithFallback(
+          keys.google,
+          '$system\n\n$user',
+          useSearch: false,
+          onError: (error) => lastError = error,
+          onSuccess: (key) => onProviderUsed?.call(key),
+        );
+        if (result != null) return result.text;
+      } else if (provider == ResearchProvider.groq) {
+        if (keys.groq.isEmpty) continue;
+        for (final key in keys.groq) {
+          for (final model in _groqModels) {
+            try {
+              final result = await _openAiCompletion(
+                key,
+                endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+                model: model,
+                system: system,
+                user: user,
+              );
+              onProviderUsed?.call(key);
+              return result;
+            } on ResearchProviderException catch (error) {
+              lastError = error;
+            } on TimeoutException catch (error) {
+              lastError = error;
+            } on http.ClientException catch (error) {
+              lastError = error;
+            }
+          }
+        }
+      } else {
+        if (keys.openRouter.isEmpty) continue;
+        final models = <String>[
+          if (preferredOpenRouterModel != null) preferredOpenRouterModel,
+          ..._openRouterModels.where(
+            (model) => model != preferredOpenRouterModel,
+          ),
+        ];
+        for (final key in keys.openRouter) {
+          for (final model in models) {
+            try {
+              final result = await _openAiCompletion(
+                key,
+                endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+                model: model,
+                system: system,
+                user: user,
+              );
+              onProviderUsed?.call(key);
+              return result;
+            } on ResearchProviderException catch (error) {
+              lastError = error;
+            } on TimeoutException catch (error) {
+              lastError = error;
+            } on http.ClientException catch (error) {
+              lastError = error;
+            }
+          }
+        }
+      }
+    }
+    if (lastError != null) {
+      throw StateError('تعذر الاتصال بمزودي وضع البحوث: $lastError');
+    }
+    throw StateError(
+      'لا توجد مفاتيح صالحة لوضع البحوث. أضف مفاتيح Google أو Groq أو '
+      'OpenRouter في الإعدادات.',
+    );
+  }
+
+  Future<ResearchResult?> _googleGenerateWithFallback(
+    Iterable<String> keys,
+    String prompt, {
+    List<ChatAttachment> attachments = const [],
+    required bool useSearch,
+    void Function(Object error)? onError,
+    void Function(String key)? onSuccess,
+  }) async {
+    for (final key in keys) {
+      try {
+        final result = await _googleGenerate(
+          key,
+          prompt,
+          attachments: attachments,
+          useSearch: useSearch,
+        );
+        onSuccess?.call(key);
+        return result;
+      } on ResearchProviderException catch (error) {
+        onError?.call(error);
+      } on TimeoutException catch (error) {
+        onError?.call(error);
+      } on http.ClientException catch (error) {
+        onError?.call(error);
+      }
+    }
+    return null;
+  }
+
+  Future<String> _openAiCompletion(
+    String key, {
+    required String endpoint,
+    required String model,
+    required String system,
+    required String user,
+  }) async {
+    final response = await _client
+        .post(
+          Uri.parse(endpoint),
+          headers: {
+            'Authorization': 'Bearer $key',
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode({
+            'model': model,
+            'messages': [
+              {'role': 'system', 'content': system},
+              {'role': 'user', 'content': user},
+            ],
+            'temperature': 0.35,
+          }),
+        )
+        .timeout(const Duration(seconds: 90));
+    final decoded = _decodeResponse(response);
+    final choices = decoded['choices'];
+    if (choices is List && choices.isNotEmpty) {
+      final choice = choices.first;
+      final message = choice is Map ? choice['message'] : null;
+      final content = message is Map ? message['content'] : null;
+      if (content is String && content.trim().isNotEmpty) return content.trim();
+    }
+    throw ResearchProviderException('لم يُرجع المزود محتوى للموديل $model.');
   }
 
   Future<ResearchResult> _googleGenerate(
@@ -507,169 +1310,18 @@ class ResearchService {
       throw const ResearchProviderException('لم يُرجع Gemini محتوى.');
     }
     final candidates = decoded['candidates'];
-    final grounding = candidates is List &&
-            candidates.isNotEmpty &&
-            candidates.first is Map
+    final grounding =
+        candidates is List && candidates.isNotEmpty && candidates.first is Map
         ? (candidates.first as Map)['groundingMetadata']
         : null;
     final sources = _googleSources(grounding);
     final citedText = _applyGroundingCitations(text, grounding);
-    final verified = useSearch && sources.isNotEmpty;
     return ResearchResult(
       text: citedText,
       sources: sources,
-      verified: verified,
+      verified: useSearch && sources.isNotEmpty,
       provider: 'google',
     );
-  }
-
-  Future<ResearchResult?> _googleGenerateWithFallback(
-    Iterable<String> keys,
-    String prompt, {
-    List<ChatAttachment> attachments = const [],
-    required bool useSearch,
-    void Function(Object error)? onError,
-    void Function(String key)? onSuccess,
-  }) async {
-    for (final key in keys) {
-      try {
-        final result = await _googleGenerate(
-          key,
-          prompt,
-          attachments: attachments,
-          useSearch: useSearch,
-        );
-        onSuccess?.call(key);
-        return result;
-      } on ResearchProviderException catch (error) {
-        onError?.call(error);
-      } on TimeoutException catch (error) {
-        onError?.call(error);
-      } on http.ClientException catch (error) {
-        onError?.call(error);
-      }
-    }
-    return null;
-  }
-
-  Future<String> _completeWithFallback(
-    ResearchKeys keys, {
-    required String system,
-    required String user,
-    void Function(String key)? onProviderUsed,
-    String? preferredOpenRouterModel,
-  }) async {
-    Object? lastError;
-    final googleResult = await _googleGenerateWithFallback(
-      keys.google,
-      '$system\n\n$user',
-      useSearch: false,
-      onError: (error) => lastError = error,
-      onSuccess: onProviderUsed,
-    );
-    if (googleResult != null) return googleResult.text;
-
-    Future<String?> tryGroq() async {
-      for (final key in keys.groq) {
-        for (final model in _groqModels) {
-          try {
-            final result = await _openAiCompletion(
-              key,
-              endpoint: 'https://api.groq.com/openai/v1/chat/completions',
-              model: model,
-              system: system,
-              user: user,
-            );
-            onProviderUsed?.call(key);
-            return result;
-          } on ResearchProviderException catch (error) {
-            lastError = error;
-          } on TimeoutException catch (error) {
-            lastError = error;
-          } on http.ClientException catch (error) {
-            lastError = error;
-          }
-        }
-      }
-      return null;
-    }
-
-    Future<String?> tryOpenRouter() async {
-      final models = <String>[
-        if (preferredOpenRouterModel != null) preferredOpenRouterModel,
-        ..._openRouterModels.where(
-          (model) => model != preferredOpenRouterModel,
-        ),
-      ];
-      for (final key in keys.openRouter) {
-        for (final model in models) {
-          try {
-            final result = await _openAiCompletion(
-              key,
-              endpoint: 'https://openrouter.ai/api/v1/chat/completions',
-              model: model,
-              system: system,
-              user: user,
-            );
-            onProviderUsed?.call(key);
-            return result;
-          } on ResearchProviderException catch (error) {
-            lastError = error;
-          } on TimeoutException catch (error) {
-            lastError = error;
-          } on http.ClientException catch (error) {
-            lastError = error;
-          }
-        }
-      }
-      return null;
-    }
-
-    final groqResult = await tryGroq();
-    if (groqResult != null) return groqResult;
-    final openRouterResult = await tryOpenRouter();
-    if (openRouterResult != null) return openRouterResult;
-    if (lastError != null) {
-      throw StateError('تعذر الاتصال بمزودي وضع البحوث: $lastError');
-    }
-    throw StateError(
-      'لا توجد مفاتيح صالحة لوضع البحوث. أضف مفاتيح Google أو Groq أو OpenRouter في الإعدادات.',
-    );
-  }
-
-  Future<String> _openAiCompletion(
-    String key, {
-    required String endpoint,
-    required String model,
-    required String system,
-    required String user,
-  }) async {
-    final response = await _client
-        .post(
-          Uri.parse(endpoint),
-          headers: {
-            'Authorization': 'Bearer $key',
-            'Content-Type': 'application/json',
-          },
-          body: jsonEncode({
-            'model': model,
-            'messages': [
-              {'role': 'system', 'content': system},
-              {'role': 'user', 'content': user},
-            ],
-            'temperature': 0.35,
-          }),
-        )
-        .timeout(const Duration(seconds: 90));
-    final decoded = _decodeResponse(response);
-    final choices = decoded['choices'];
-    if (choices is List && choices.isNotEmpty) {
-      final choice = choices.first;
-      final message = choice is Map ? choice['message'] : null;
-      final content = message is Map ? message['content'] : null;
-      if (content is String && content.trim().isNotEmpty) return content.trim();
-    }
-    throw ResearchProviderException('لم يُرجع المزود محتوى للموديل $model.');
   }
 
   Map<String, dynamic> _decodeResponse(http.Response response) {
@@ -728,10 +1380,15 @@ class ResearchService {
           !{'http', 'https'}.contains(parsedUri.scheme)) {
         continue;
       }
-      sources.add(ResearchSource(
-        title: title?.isNotEmpty == true ? title! : uri,
-        uri: uri,
-      ));
+      sources.add(
+        ResearchSource(
+          title: title?.isNotEmpty == true ? title! : uri,
+          uri: uri,
+          type: 'official',
+          kind: 'snippet',
+          provider: 'google',
+        ),
+      );
     }
     return sources;
   }
@@ -762,121 +1419,6 @@ class ResearchService {
     return result;
   }
 
-  List<ResearchSource> _fileSources(List<ChatAttachment> attachments) => [
-        for (final attachment in attachments)
-          if (attachment.isPdfText || attachment.pdfName != null)
-            ResearchSource(
-              title: attachment.pdfName ?? attachment.fileName ?? 'ملف PDF مرفق',
-              type: 'file',
-              fileName: attachment.pdfName ?? attachment.fileName,
-            ),
-      ];
-
-  ResearchResult _withFileSources(
-    ResearchResult result,
-    List<ResearchSource> fileSources,
-  ) {
-    final sources = [...result.sources, ...fileSources];
-    return ResearchResult(
-      text: _appendReferences(_sanitizeReferences(result.text, sources), sources),
-      sources: sources,
-      verified: result.verified,
-      provider: result.provider,
-    );
-  }
-
-  List<String> _planSections(String plan) {
-    final lines = plan
-        .split('\n')
-        .map((line) => line.trim())
-        .where((line) => line.isNotEmpty)
-        .where((line) => RegExp(r'^(?:#{1,3}\s+|[-*•]\s+|\d+[.)]\s*)').hasMatch(line))
-        .map((line) => line.replaceFirst(RegExp(r'^(?:#{1,3}\s+|[-*•]\s+|\d+[.)]\s*)'), ''))
-        .where((line) => line.isNotEmpty)
-        .take(5)
-        .toList();
-    if (lines.length >= 2) return lines;
-    return [
-      'المقدمة والخلفية',
-      'المحاور الأساسية والأدلة',
-      'الخلاصة والمراجع المتاحة',
-    ];
-  }
-
-  List<ResearchSource> _sourcesFromEvidence(
-    List<ResearchEvidenceCard> cards,
-  ) =>
-      [
-        for (final card in cards)
-          ResearchSource(
-            title: card.title,
-            uri: card.uri,
-            snippet: card.excerpt,
-            type: card.type,
-            authors: card.authors,
-            year: card.year,
-          ),
-      ];
-
-  String _sourceContext(List<ResearchSource> sources) => [
-        for (var index = 0; index < sources.length; index++)
-          '[${index + 1}] ${sources[index].title}'
-              '${sources[index].authors.isEmpty ? '' : ' — ${sources[index].authors.join(', ')}'}'
-              '${sources[index].year == null ? '' : ' (${sources[index].year})'}'
-              '${sources[index].uri == null ? '' : ' — ${sources[index].uri}'}'
-              '${sources[index].snippet == null ? '' : '\n${sources[index].snippet}'}',
-      ].join('\n');
-
-  String _appendReferences(String text, List<ResearchSource> sources) {
-    final drawer = ResearchEvidenceDrawer([
-      for (final source in sources)
-        ResearchEvidenceCard(
-          number: 0,
-          title: source.title,
-          uri: source.uri,
-          excerpt: source.snippet,
-          type: source.type,
-          authors: source.authors,
-          year: source.year,
-        ),
-    ]);
-    return drawer.appendReferences(text);
-  }
-
-  bool _hasWebSources(List<ResearchSource> sources) =>
-      sources.any(
-        (source) => source.type == 'web' || source.type == 'academic',
-      );
-
-  String _fileSourceInstructions(List<ResearchSource> sources) =>
-      'ملفات المستخدم المرجعية: '
-      '${sources.map((source) => source.fileName ?? source.title).join('، ')}. '
-      'ميّزها عن مصادر الويب، ولا تخترع أرقام صفحات.';
-
-  String _formattingRules(ResearchPath path) => [
-        'اكتب بالعربية الواضحة بعناوين Markdown هرمية وجداول عند فائدتها.',
-        'استخدم الاقتباس لإبراز الخلاصات والملاحظات.',
-        if (path == ResearchPath.school)
-          'إذا كان المطلوب عرضًا تقديميًا، أنشئ شرائح مرقمة بعناوين ونقاط شاشة وملاحظات متحدث.'
-        else
-          'في الموضوع الأكاديمي استخدم بيانات المؤلف والتاريخ المتاحة في المصادر فقط. لا تضع حقولًا بديلة للمؤلف ولا تخترع بيانات أو روابط مرجعية.',
-      ].join('\n');
-
-  String _writerInstructions(
-    ResearchPath path,
-    ResearchDepth depth,
-    bool hasSources,
-  ) =>
-      [
-        _researchSystemInstruction,
-        'المسار: ${path.name}. مستوى العمق: ${depth.name}.',
-        if (hasSources)
-          'استخدم المصادر المعطاة فقط للاستشهادات، وميّز أي استنتاج غير مباشر. لا تضف روابط أو مراجع.'
-        else
-          'لا توجد مصادر متحققة. اكتب إجابة مفيدة ولا تنشئ مراجع أو روابط.',
-        _formattingRules(path),
-      ].join('\n');
-
   String _sanitizeReferences(String text, List<ResearchSource> sources) {
     final codeBlocks = <String>[];
     var result = text.replaceAllMapped(RegExp(r'```[\s\S]*?```'), (match) {
@@ -885,13 +1427,40 @@ class ResearchService {
     });
     result = result
         .replaceAll('[بدون مؤلف]', '')
+        .replaceAll(RegExp(r'\[\s*بدون\s*مؤلف\s*\]'), '')
+        .replaceAll(RegExp(r'^\s*(?:⚠️|❗)[^\n]*$', multiLine: true), '')
+        .replaceAll(
+          RegExp(r'^\s*(?:تحذير|تنبيه)\s*[:：][^\n]*$', multiLine: true),
+          '',
+        )
         .replaceAll(
           RegExp(r'⚠️\s*\*\*مسودة غير موثقة:\*\*[^\n]*'),
           '',
         )
         .replaceAll(
           RegExp(
-            r'\n#{1,3}\s*أسئلة(?:\s+(?:للمناقشة|مناقشة|المناقشة))[^\n]*\n[\s\S]*?(?=\n#{1,3}\s|$)',
+            r'\n#{1,4}\s*أسئلة\s*(?:للمناقشة|مناقشة|المناقشة)[^\n]*\n[\s\S]*?(?=\n#{1,4}\s|$)',
+          ),
+          '',
+        )
+        .replaceAll(
+          RegExp(
+            r'\n#{1,4}\s*Discussion\s+Questions?[^\n]*\n[\s\S]*?(?=\n#{1,4}\s|$)',
+            caseSensitive: false,
+          ),
+          '',
+        )
+        .replaceAll(
+          RegExp(
+            r'\n(?:#{1,4}\s*)?(?:أسئلة|سؤال)[^\n]*(?:للمناقشة|المناقشة|للنقاش|النقاش)[^\n]*\n[\s\S]*$',
+            caseSensitive: false,
+          ),
+          '',
+        )
+        .replaceAll(
+          RegExp(
+            r'\n#{1,4}\s*(?:قائمة\s+)?(?:المراجع|المصادر|المراجع\s+والمصادر)[^\n]*\n[\s\S]*$',
+            caseSensitive: false,
           ),
           '',
         );
@@ -911,15 +1480,14 @@ class ResearchService {
       RegExp(r'https?://[^\s<>)\]]+'),
       (match) => allowedUris.contains(match.group(0)) ? match.group(0)! : '',
     );
-    result = result.replaceAllMapped(
-      RegExp(r'\[(\d+)\]'),
-      (match) {
-        final index = int.tryParse(match.group(1)!);
-        return index != null && index > 0 && index <= sources.length
-            ? match.group(0)!
-            : '';
-      },
-    );
+    result = result.replaceAllMapped(RegExp(r'\[(\d+)\]'), (match) {
+      final index = int.tryParse(match.group(1)!);
+      return index != null && index > 0 && index <= sources.length
+          ? match.group(0)!
+          : '';
+    });
+    result = result.replaceAll(RegExp(r'[ \t]+\n'), '\n');
+    result = result.replaceAll(RegExp(r'\n{3,}'), '\n\n').trim();
     for (var index = 0; index < codeBlocks.length; index++) {
       result = result.replaceFirst(
         '___RESEARCH_CODE_${index}___',
@@ -929,17 +1497,10 @@ class ResearchService {
     return result;
   }
 
-  ResearchKeys _independentKeys(ResearchKeys keys, Set<String> avoidKeys) =>
-      ResearchKeys(
-        google: keys.google.where((key) => !avoidKeys.contains(key)).toList(),
-        groq: keys.groq.where((key) => !avoidKeys.contains(key)).toList(),
-        openRouter: keys.openRouter
-            .where((key) => !avoidKeys.contains(key))
-            .toList(),
-      );
-
   static const String _researchSystemInstruction =
-      'أنت مساعد بحثي دقيق. لا تدّعِ تصفح مصدر لم يتم تزويدك به، ولا تختلق روابط أو مراجع أو اقتباسات.';
+      'أنت مساعد بحثي دقيق. لا تدّعِ تصفح مصدر لم يتم تزويدك به، ولا تختلق '
+      'روابط أو مراجع أو اقتباسات.';
+
 }
 
 class ResearchProviderException implements Exception {

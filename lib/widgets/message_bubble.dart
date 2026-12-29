@@ -230,7 +230,6 @@ class MessageBubble extends StatelessWidget {
     bool isResearchResponse,
   ) {
     final muted = colorScheme.onSurfaceVariant.withValues(alpha: 0.78);
-    final accent = isDark ? const Color(0xFF38BDF8) : const Color(0xFF0284C7);
     final isError = msg['isError'] == true ||
         msg['error'] == true ||
         msg['status'] == 'error' ||
@@ -387,49 +386,28 @@ class MessageBubble extends StatelessWidget {
                   ),
                 ),
                 child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: colorScheme.primary,
-                      ),
-                    ),
-                    const SizedBox(width: 9),
-                    Expanded(
-                      child: Text(
-                        msg['researchStatus'] as String,
-                        style: TextStyle(
-                          fontFamily: 'Cairo',
-                          color: colorScheme.onSurface,
-                          fontSize: 13,
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: colorScheme.primary,
                         ),
                       ),
                     ),
+                    const SizedBox(width: 9),
+                    Expanded(child: _buildResearchLiveLog(msg, colorScheme)),
                   ],
                 ),
               ),
             if (isResearchResponse && msg['researchPlanPending'] == true)
-              Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    FilledButton.icon(
-                      onPressed: () => onResearchAction?.call('execute-plan'),
-                      icon: const Icon(Icons.check_circle_outline_rounded),
-                      label: const Text('ابدأ تنفيذ البحث'),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: () => onResearchAction?.call('edit-plan'),
-                      icon: const Icon(Icons.edit_outlined),
-                      label: const Text('تعديل الخطة'),
-                    ),
-                  ],
-                ),
-              ),
+              _buildResearchApprovalGate(context, msg, colorScheme),
+            if (isResearchResponse && msg['researchPackage'] is Map)
+              _buildResearchPackage(context, msg, colorScheme),
             if (isResearchResponse && msg['researchSources'] is List)
               if (msg['researchStatus'] == null &&
                   (msg['researchSources'] as List)
@@ -495,6 +473,19 @@ class MessageBubble extends StatelessWidget {
                       icon: const Icon(Icons.description_outlined, size: 18),
                       label: const Text('Word'),
                     ),
+                    if (RegExp(
+                      r'(?:^|\n)#{1,3}\s*(?:slide|الشريحة)\s*\d',
+                      caseSensitive: false,
+                    ).hasMatch(text))
+                      OutlinedButton.icon(
+                        onPressed: () =>
+                            onResearchAction?.call('export-slides'),
+                        icon: const Icon(
+                          Icons.slideshow_outlined,
+                          size: 18,
+                        ),
+                        label: const Text('شرائح'),
+                      ),
                   ],
                 ),
               ),
@@ -826,22 +817,6 @@ class MessageBubble extends StatelessWidget {
           color: colorScheme.onSurface,
         ),
       ),
-      'blockquote': _CalloutQuoteElementBuilder(
-        colorScheme: colorScheme,
-        isDark: isDark,
-        textStyle: styleSheet.blockquote,
-      ),
-      'table': _ScrollableTableElementBuilder(
-        colorScheme: colorScheme,
-        textStyle: styleSheet.tableBody,
-        headerStyle: styleSheet.tableHead,
-      ),
-      if (isResearchResponse)
-        'pre': _ResearchCodeElementBuilder(
-          colorScheme: colorScheme,
-          isDark: isDark,
-          onCopy: (code) => _copyWithFeedback(context, code),
-        ),
     };
 
     final paragraphs = _splitParagraphsPreservingBlocks(normalizedLatex)
@@ -865,20 +840,255 @@ class MessageBubble extends StatelessWidget {
                       extensionSet,
                       builders,
                     )
-                  : Directionality(
-                      textDirection: _directionFor(paragraphs[i].trim()),
-                      child: MarkdownBody(
-                        data: paragraphs[i].trim(),
-                        selectable: true,
-                        styleSheet: styleSheet,
-                        extensionSet: extensionSet,
-                        builders: builders,
-                      ),
-                    ),
+                  : _buildResearchBlock(
+                          context,
+                          paragraphs[i].trim(),
+                          colorScheme,
+                          isDark,
+                          includeCode: isResearchResponse,
+                        ) ??
+                        Directionality(
+                          textDirection: _directionFor(paragraphs[i].trim()),
+                          child: MarkdownBody(
+                            data: paragraphs[i].trim(),
+                            selectable: true,
+                            styleSheet: styleSheet,
+                            extensionSet: extensionSet,
+                            builders: builders,
+                          ),
+                        ),
             ),
       ],
     );
   }
+
+
+  Widget? _buildResearchBlock(
+    BuildContext context,
+    String text,
+    ColorScheme colorScheme,
+    bool isDark, {
+    bool includeCode = true,
+  }) {
+    final trimmed = text.trim();
+    final fence = RegExp(
+      r'^```([^\n`]*)\n?([\s\S]*?)\n?```$',
+    ).firstMatch(trimmed);
+    if (includeCode && fence != null) {
+      return _buildResearchCodeCard(
+        context,
+        (fence.group(1) ?? '').trim(),
+        (fence.group(2) ?? '').trimRight(),
+        colorScheme,
+        isDark,
+      );
+    }
+    final nonEmpty = trimmed
+        .split('\n')
+        .where((line) => line.trim().isNotEmpty)
+        .toList(growable: false);
+    if (nonEmpty.isNotEmpty &&
+        nonEmpty.every((line) => line.trimLeft().startsWith('>'))) {
+      final content = nonEmpty
+          .map((line) => line.trimLeft().replaceFirst(RegExp(r'^>\s?'), ''))
+          .join('\n')
+          .trim();
+      if (content.isNotEmpty) {
+        return _buildResearchQuoteCard(content, colorScheme, isDark);
+      }
+    }
+    if (nonEmpty.length >= 2 &&
+        nonEmpty.every((line) => line.trimLeft().startsWith('|'))) {
+      final table = _buildResearchTable(nonEmpty, colorScheme);
+      if (table != null) return table;
+    }
+    return null;
+  }
+
+  Widget _buildResearchCodeCard(
+    BuildContext context,
+    String language,
+    String code,
+    ColorScheme colorScheme,
+    bool isDark,
+  ) {
+    final background =
+        isDark ? const Color(0xFF111827) : const Color(0xFF172033);
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.symmetric(vertical: 8),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: colorScheme.outlineVariant.withValues(alpha: 0.6),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Padding(
+              padding: const EdgeInsetsDirectional.fromSTEB(12, 6, 8, 6),
+              child: Row(
+                children: [
+                  Text(
+                    language.isEmpty ? 'code' : language,
+                    style: const TextStyle(
+                      color: Color(0xFFCBD5E1),
+                      fontFamily: 'monospace',
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const Spacer(),
+                  TextButton.icon(
+                    onPressed: () => _copyWithFeedback(context, code),
+                    icon: const Icon(Icons.copy_rounded, size: 16),
+                    label: const Text('نسخ الكود'),
+                    style: TextButton.styleFrom(
+                      foregroundColor: const Color(0xFF93C5FD),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const Divider(height: 1, color: Color(0xFF334155)),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.all(12),
+            child: SelectableText(
+              code,
+              textDirection: TextDirection.ltr,
+              style: const TextStyle(
+                color: Color(0xFFE2E8F0),
+                fontFamily: 'monospace',
+                fontSize: 13,
+                height: 1.6,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildResearchQuoteCard(
+    String content,
+    ColorScheme colorScheme,
+    bool isDark,
+  ) {
+    final background =
+        isDark ? const Color(0xFF17263A) : const Color(0xFFEFF6FC);
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.symmetric(vertical: 4),
+      padding: const EdgeInsetsDirectional.fromSTEB(12, 10, 14, 10),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(12),
+        border: BorderDirectional(
+          start: BorderSide(color: colorScheme.primary, width: 4),
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            Icons.format_quote_rounded,
+            size: 19,
+            color: colorScheme.primary,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              content,
+              style: TextStyle(
+                fontFamily: 'Cairo',
+                fontSize: 15.5,
+                height: 1.6,
+                color: colorScheme.onSurface,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget? _buildResearchTable(
+    List<String> lines,
+    ColorScheme colorScheme,
+  ) {
+    final rows = <List<String>>[];
+    for (final line in lines) {
+      final trimmed = line.trim();
+      if (RegExp(r'^\|?[\s:|-]+\|?$').hasMatch(trimmed) &&
+          trimmed.contains('-')) {
+        continue;
+      }
+      final cells = trimmed
+          .replaceFirst(RegExp(r'^\|'), '')
+          .replaceFirst(RegExp(r'\|$'), '')
+          .split('|')
+          .map(_cleanResearchCell)
+          .toList(growable: false);
+      if (cells.isNotEmpty) rows.add(cells);
+    }
+    if (rows.isEmpty) return null;
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Table(
+        defaultColumnWidth: const IntrinsicColumnWidth(),
+        border: TableBorder.all(
+          color: colorScheme.outlineVariant.withValues(alpha: 0.65),
+        ),
+        children: [
+          for (var rowIndex = 0; rowIndex < rows.length; rowIndex++)
+            TableRow(
+              decoration: rowIndex == 0
+                  ? BoxDecoration(
+                      color: colorScheme.primaryContainer.withValues(
+                        alpha: 0.55,
+                      ),
+                    )
+                  : null,
+              children: [
+                for (final cell in rows[rowIndex])
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    child: Text(
+                      cell,
+                      style: TextStyle(
+                        fontFamily: 'Cairo',
+                        fontSize: 14,
+                        height: 1.6,
+                        fontWeight: rowIndex == 0
+                            ? FontWeight.w700
+                            : FontWeight.w400,
+                        color: colorScheme.onSurface,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
+  static String _cleanResearchCell(String value) => value
+      .replaceAll(RegExp(r'\*\*|__|`'), '')
+      .replaceAllMapped(
+        RegExp(r'\[([^\]]+)\]\([^)]*\)'),
+        (match) => match.group(1) ?? '',
+      )
+      .trim();
 
   bool _canModifyResponse() {
     if (msg['isError'] == true) return false;
@@ -966,6 +1176,531 @@ class MessageBubble extends StatelessWidget {
     );
   }
 
+  Widget _buildResearchLiveLog(Map msg, ColorScheme colorScheme) {
+    final status = msg['researchStatus'] as String? ?? '';
+    final rawLog = msg['researchLog'];
+    final log = rawLog is List
+        ? rawLog.whereType<String>().toList(growable: false)
+        : const <String>[];
+    final recent = log.length <= 3 ? log : log.sublist(log.length - 3);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          status,
+          style: TextStyle(
+            fontFamily: 'Cairo',
+            color: colorScheme.onSurface,
+            fontSize: 13,
+          ),
+        ),
+        for (final entry in recent)
+          if (entry != status)
+            Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: Text(
+                '• $entry',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: 'Cairo',
+                  color: colorScheme.onSurfaceVariant,
+                  fontSize: 11,
+                ),
+              ),
+            ),
+      ],
+    );
+  }
+
+  Widget _buildResearchApprovalGate(
+    BuildContext context,
+    Map msg,
+    ColorScheme colorScheme,
+  ) {
+    final busy = msg['researchStatus'] is String;
+    final package = msg['researchPackage'] is Map
+        ? msg['researchPackage'] as Map
+        : null;
+    final academic = msg['researchPath'] == 'academic';
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(11),
+            decoration: BoxDecoration(
+              color: colorScheme.tertiaryContainer.withValues(alpha: 0.35),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: colorScheme.tertiary.withValues(alpha: 0.35),
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.verified_user_outlined,
+                  size: 20,
+                  color: colorScheme.tertiary,
+                ),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'بوابة اعتماد الخطة والأدلة',
+                        style: TextStyle(
+                          fontFamily: 'Cairo',
+                          fontWeight: FontWeight.w700,
+                          color: colorScheme.onSurface,
+                          fontSize: 13,
+                        ),
+                      ),
+                      Text(
+                        'راجع الخطة والمصادر المستخلصة، ثم اعتمد البدء أو اطلب استكمال النواقص.',
+                        style: TextStyle(
+                          fontFamily: 'Cairo',
+                          color: colorScheme.onSurfaceVariant,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton.icon(
+                onPressed: busy
+                    ? null
+                    : () => onResearchAction?.call('execute-plan'),
+                icon: const Icon(Icons.check_circle_outline_rounded),
+                label: Text(
+                  academic
+                      ? 'اعتماد الخطة والمصادر (بدء الكتابة)'
+                      : 'ابدأ تنفيذ البحث',
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: busy
+                    ? null
+                    : () => onResearchAction?.call('edit-plan'),
+                icon: const Icon(Icons.edit_outlined),
+                label: const Text('تعديل الخطة'),
+              ),
+              if (package != null)
+                OutlinedButton.icon(
+                  onPressed: busy
+                      ? null
+                      : () => onResearchAction?.call('extend-evidence'),
+                  icon: const Icon(Icons.travel_explore_rounded),
+                  label: const Text('استكمال البحث لسد النواقص'),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildResearchPackage(
+    BuildContext context,
+    Map msg,
+    ColorScheme colorScheme,
+  ) {
+    final package = msg['researchPackage'] as Map;
+    final cards = package['cards'] is List
+        ? (package['cards'] as List).whereType<Map>().toList(growable: false)
+        : const <Map>[];
+    final gaps = package['gaps'] is List
+        ? (package['gaps'] as List).whereType<String>().toList(growable: false)
+        : const <String>[];
+    final conflicts = package['conflicts'] is List
+        ? (package['conflicts'] as List)
+              .whereType<String>()
+              .toList(growable: false)
+        : const <String>[];
+    final plan = package['plan'] is Map ? package['plan'] as Map : const {};
+    final fullText = cards
+        .where((card) => (card['fullText']?.toString() ?? '').isNotEmpty)
+        .length;
+    final abstracts = cards
+        .where((card) => (card['abstractText']?.toString() ?? '').isNotEmpty)
+        .length;
+    final round = package['round'];
+    final curriculum = package['curriculum'] is Map
+        ? package['curriculum'] as Map
+        : null;
+    final rawLog = msg['researchLog'];
+    final log = rawLog is List
+        ? rawLog.whereType<String>().toList(growable: false)
+        : const <String>[];
+    return Card(
+      margin: const EdgeInsets.only(top: 12),
+      color: colorScheme.surfaceContainerLow,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.science_outlined,
+                  size: 19,
+                  color: colorScheme.primary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'حزمة الخطة والأدلة',
+                    style: TextStyle(
+                      fontFamily: 'Cairo',
+                      fontWeight: FontWeight.w700,
+                      color: colorScheme.onSurface,
+                    ),
+                  ),
+                ),
+                if (round is int)
+                  Chip(
+                    label: Text(
+                      'الجولة $round',
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+              ],
+            ),
+            if (plan['title'] is String &&
+                (plan['title'] as String).trim().isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  plan['title'] as String,
+                  style: TextStyle(
+                    fontFamily: 'Cairo',
+                    color: colorScheme.onSurfaceVariant,
+                    fontSize: 12,
+                  ),
+                ),
+              ),
+            if (curriculum != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  '📚 مرتبط بالمنهج: ${curriculum['subject'] ?? ''} — '
+                  '${curriculum['title'] ?? ''}',
+                  style: TextStyle(
+                    fontFamily: 'Cairo',
+                    color: colorScheme.primary,
+                    fontSize: 12,
+                  ),
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  _researchBadge(
+                    colorScheme,
+                    '${cards.length} بطاقة دليل',
+                    Icons.library_books_outlined,
+                  ),
+                  _researchBadge(
+                    colorScheme,
+                    '$fullText نص كامل',
+                    Icons.description_outlined,
+                  ),
+                  _researchBadge(
+                    colorScheme,
+                    '$abstracts ملخص دراسة',
+                    Icons.article_outlined,
+                  ),
+                ],
+              ),
+            ),
+            if (gaps.isNotEmpty)
+              _researchNoticeList(
+                colorScheme,
+                'فجوات ونواقص',
+                gaps,
+                Icons.report_problem_outlined,
+                colorScheme.error,
+              ),
+            if (conflicts.isNotEmpty)
+              _researchNoticeList(
+                colorScheme,
+                'تعارضات محتملة',
+                conflicts,
+                Icons.balance_rounded,
+                Colors.orange,
+              ),
+            if (cards.isNotEmpty)
+              Theme(
+                data: Theme.of(context).copyWith(
+                  dividerColor: Colors.transparent,
+                ),
+                child: ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  childrenPadding: EdgeInsets.zero,
+                  leading: Icon(
+                    Icons.storage_rounded,
+                    size: 19,
+                    color: colorScheme.primary,
+                  ),
+                  title: Text(
+                    'درج الأدلة البحثي (${cards.length})',
+                    style: const TextStyle(
+                      fontFamily: 'Cairo',
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  children: [
+                    for (var index = 0; index < cards.length; index++)
+                      _buildEvidenceCardTile(
+                        cards[index],
+                        index + 1,
+                        colorScheme,
+                      ),
+                  ],
+                ),
+              ),
+            if (log.isNotEmpty)
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: EdgeInsets.zero,
+                leading: Icon(
+                  Icons.timeline_rounded,
+                  size: 19,
+                  color: colorScheme.onSurfaceVariant,
+                ),
+                title: const Text(
+                  'سجل التتبع الحي',
+                  style: TextStyle(fontFamily: 'Cairo', fontSize: 13),
+                ),
+                children: [
+                  for (final entry in log)
+                    Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Text(
+                          '• $entry',
+                          style: TextStyle(
+                            fontFamily: 'Cairo',
+                            color: colorScheme.onSurfaceVariant,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _researchBadge(
+    ColorScheme colorScheme,
+    String label,
+    IconData icon,
+  ) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+    decoration: BoxDecoration(
+      color: colorScheme.primary.withValues(alpha: 0.07),
+      borderRadius: BorderRadius.circular(20),
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 13, color: colorScheme.primary),
+        const SizedBox(width: 4),
+        Text(
+          label,
+          style: TextStyle(
+            fontFamily: 'Cairo',
+            fontSize: 11,
+            color: colorScheme.onSurface,
+          ),
+        ),
+      ],
+    ),
+  );
+
+  Widget _researchNoticeList(
+    ColorScheme colorScheme,
+    String title,
+    List<String> items,
+    IconData icon,
+    Color color,
+  ) => Padding(
+    padding: const EdgeInsets.only(top: 10),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(icon, size: 16, color: color),
+            const SizedBox(width: 5),
+            Text(
+              title,
+              style: TextStyle(
+                fontFamily: 'Cairo',
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: color,
+              ),
+            ),
+          ],
+        ),
+        for (final item in items.take(6))
+          Padding(
+            padding: const EdgeInsets.only(top: 3, right: 2),
+            child: Text(
+              '• $item',
+              style: TextStyle(
+                fontFamily: 'Cairo',
+                fontSize: 11,
+                color: colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+      ],
+    ),
+  );
+
+  Widget _buildEvidenceCardTile(
+    Map card,
+    int number,
+    ColorScheme colorScheme,
+  ) {
+    final kind = card['kind']?.toString() ?? 'snippet';
+    final kindLabel = switch (kind) {
+      'fulltext' => 'نص كامل',
+      'abstract' => 'ملخص دراسة',
+      'pdf' => 'ملف مرفوع',
+      _ => 'مقتطف',
+    };
+    final authors = card['authors'] is List
+        ? (card['authors'] as List).whereType<String>().join('، ')
+        : '';
+    final year = card['year'];
+    final uri = card['uri']?.toString();
+    final credibility = card['credibility']?.toString();
+    final excerpt = (card['excerpt'] ?? card['abstractText'] ?? card['fullText'])
+        ?.toString();
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(9),
+      decoration: BoxDecoration(
+        color: colorScheme.surface,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: colorScheme.outlineVariant.withValues(alpha: 0.6),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '[$number] ',
+                style: TextStyle(fontFamily: 'Cairo', color: colorScheme.primary),
+              ),
+              Expanded(
+                child: Text(
+                  card['title']?.toString() ?? 'مصدر',
+                  style: TextStyle(
+                    fontFamily: 'Cairo',
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: colorScheme.onSurface,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Wrap(
+              spacing: 5,
+              runSpacing: 4,
+              children: [
+                _researchBadge(colorScheme, kindLabel, Icons.notes_rounded),
+                if (year != null)
+                  _researchBadge(
+                    colorScheme,
+                    year.toString(),
+                    Icons.event_outlined,
+                  ),
+                if (credibility != null)
+                  _researchBadge(
+                    colorScheme,
+                    'موثوقية $credibility',
+                    Icons.verified_outlined,
+                  ),
+              ],
+            ),
+          ),
+          if (authors.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: Text(
+                authors,
+                style: TextStyle(
+                  fontFamily: 'Cairo',
+                  fontSize: 11,
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          if (excerpt != null && excerpt.trim().isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                excerpt.length > 220 ? '${excerpt.substring(0, 220)}…' : excerpt,
+                maxLines: 4,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: 'Cairo',
+                  fontSize: 11,
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          if (uri != null && uri.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: SelectableText(
+                uri,
+                textDirection: TextDirection.ltr,
+                style: TextStyle(
+                  color: colorScheme.primary,
+                  fontSize: 11,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildResearchSources(
     BuildContext context,
     List sources,
@@ -1025,6 +1760,35 @@ class MessageBubble extends StatelessWidget {
                               style: TextStyle(
                                 color: colorScheme.onSurfaceVariant,
                                 fontSize: 12,
+                              ),
+                            ),
+                          if (validSources[index]['kind'] is String ||
+                              validSources[index]['credibility'] is String)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Wrap(
+                                spacing: 5,
+                                runSpacing: 4,
+                                children: [
+                                  if (validSources[index]['kind'] is String)
+                                    _researchBadge(
+                                      colorScheme,
+                                      switch (validSources[index]['kind']) {
+                                        'fulltext' => 'نص كامل',
+                                        'abstract' => 'ملخص دراسة',
+                                        'pdf' => 'ملف مرفوع',
+                                        _ => 'مقتطف',
+                                      },
+                                      Icons.notes_rounded,
+                                    ),
+                                  if (validSources[index]['credibility']
+                                      is String)
+                                    _researchBadge(
+                                      colorScheme,
+                                      'موثوقية ${validSources[index]['credibility']}',
+                                      Icons.verified_outlined,
+                                    ),
+                                ],
                               ),
                             ),
                           if (validSources[index]['snippet'] is String &&
@@ -1577,210 +2341,3 @@ class _LatexElementBuilder extends MarkdownElementBuilder {
     );
   }
 }
-
-class _ResearchCodeElementBuilder extends MarkdownElementBuilder {
-  final ColorScheme colorScheme;
-  final bool isDark;
-  final ValueChanged<String> onCopy;
-
-  _ResearchCodeElementBuilder({
-    required this.colorScheme,
-    required this.isDark,
-    required this.onCopy,
-  });
-
-  @override
-  Widget? visitElementAfter(md.Element element, TextStyle? preferredStyle) {
-    final code = element.textContent.replaceFirst(RegExp(r'\n$'), '');
-    if (code.isEmpty) return const SizedBox.shrink();
-    var language = 'code';
-    for (final child in element.children ?? const <md.Node>[]) {
-      if (child is md.Element && child.attributes['class'] is String) {
-        language = (child.attributes['class'] as String)
-            .replaceFirst('language-', '')
-            .trim();
-        break;
-      }
-    }
-    final background =
-        isDark ? const Color(0xFF111827) : const Color(0xFF172033);
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.symmetric(vertical: 8),
-      decoration: BoxDecoration(
-        color: background,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: colorScheme.outlineVariant.withValues(alpha: 0.6)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Directionality(
-            textDirection: TextDirection.ltr,
-            child: Padding(
-              padding: const EdgeInsetsDirectional.fromSTEB(12, 6, 8, 6),
-              child: Row(
-                children: [
-                  Text(
-                    language.isEmpty ? 'code' : language,
-                    style: const TextStyle(
-                      color: Color(0xFFCBD5E1),
-                      fontFamily: 'monospace',
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const Spacer(),
-                  TextButton.icon(
-                    onPressed: () => onCopy(code),
-                    icon: const Icon(Icons.copy_rounded, size: 16),
-                    label: const Text('نسخ الكود'),
-                    style: TextButton.styleFrom(
-                      foregroundColor: const Color(0xFF93C5FD),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const Divider(height: 1, color: Color(0xFF334155)),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.all(12),
-            child: SelectableText(
-              code,
-              textDirection: TextDirection.ltr,
-              style: const TextStyle(
-                color: Color(0xFFE2E8F0),
-                fontFamily: 'monospace',
-                fontSize: 13,
-                height: 1.6,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _CalloutQuoteElementBuilder extends MarkdownElementBuilder {
-  final ColorScheme colorScheme;
-  final bool isDark;
-  final TextStyle? textStyle;
-
-  _CalloutQuoteElementBuilder({
-    required this.colorScheme,
-    required this.isDark,
-    required this.textStyle,
-  });
-
-  @override
-  Widget? visitElementAfter(md.Element element, TextStyle? preferredStyle) {
-    final quoteColor =
-        isDark ? const Color(0xFF17263A) : const Color(0xFFEFF6FC);
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.symmetric(vertical: 4),
-      padding: const EdgeInsetsDirectional.fromSTEB(12, 10, 14, 10),
-      decoration: BoxDecoration(
-        color: quoteColor,
-        borderRadius: BorderRadius.circular(12),
-        border: BorderDirectional(
-          start: BorderSide(color: colorScheme.primary, width: 4),
-        ),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(
-            Icons.format_quote_rounded,
-            size: 19,
-            color: colorScheme.primary,
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: SelectableText(
-              element.textContent.trim(),
-              style: (preferredStyle ?? textStyle)?.copyWith(height: 1.6),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ScrollableTableElementBuilder extends MarkdownElementBuilder {
-  final ColorScheme colorScheme;
-  final TextStyle? textStyle;
-  final TextStyle? headerStyle;
-
-  _ScrollableTableElementBuilder({
-    required this.colorScheme,
-    required this.textStyle,
-    required this.headerStyle,
-  });
-
-  @override
-  Widget? visitElementAfter(md.Element element, TextStyle? preferredStyle) {
-    md.Element? sectionFor(String tag) {
-      for (final child in element.children?.whereType<md.Element>() ??
-          const <md.Element>[]) {
-        if (child.tag == tag) return child;
-      }
-      return null;
-    }
-
-    final head = sectionFor('thead');
-    final body = sectionFor('tbody');
-    final rows = <TableRow>[];
-    for (final section in [head, body]) {
-      for (final row in section?.children?.whereType<md.Element>() ??
-          const <md.Element>[]) {
-        if (row.tag != 'tr') continue;
-        final isHeader = identical(section, head);
-        final cells = row.children
-                ?.whereType<md.Element>()
-                .where((cell) => cell.tag == 'th' || cell.tag == 'td') ??
-            const <md.Element>[];
-        rows.add(
-          TableRow(
-            decoration: isHeader
-                ? BoxDecoration(
-                    color: colorScheme.primaryContainer.withValues(alpha: 0.55),
-                  )
-                : null,
-            children: [
-              for (final cell in cells)
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 8,
-                  ),
-                  child: SelectableText(
-                    cell.textContent.trim(),
-                    style: isHeader
-                        ? (headerStyle ?? textStyle)
-                        : (textStyle ?? preferredStyle),
-                  ),
-                ),
-            ],
-          ),
-        );
-      }
-    }
-    if (rows.isEmpty) return const SizedBox.shrink();
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Table(
-        defaultColumnWidth: const IntrinsicColumnWidth(),
-        border: TableBorder.all(
-          color: colorScheme.outlineVariant.withValues(alpha: 0.65),
-        ),
-        children: rows,
-      ),
-    );
-  }
-}
-

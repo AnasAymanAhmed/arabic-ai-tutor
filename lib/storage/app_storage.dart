@@ -41,7 +41,7 @@ class AppStorage {
     );
     return openDatabase(
       databasePath,
-      version: 4,
+      version: 5,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE app_metadata (
@@ -153,6 +153,22 @@ class AppStorage {
         if (oldVersion < 4) {
           await _createResearchTables(db);
         }
+        if (oldVersion < 5) {
+          final columns = await db.rawQuery('PRAGMA table_info(research_runs)');
+          final names = columns
+              .map((column) => column['name']?.toString() ?? '')
+              .toSet();
+          if (!names.contains('package_json')) {
+            await db.execute(
+              "ALTER TABLE research_runs ADD COLUMN package_json TEXT NOT NULL DEFAULT ''",
+            );
+          }
+          if (!names.contains('updated_at')) {
+            await db.execute(
+              "ALTER TABLE research_runs ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''",
+            );
+          }
+        }
       },
     );
   }
@@ -166,7 +182,9 @@ class AppStorage {
         path TEXT NOT NULL,
         depth TEXT NOT NULL,
         status TEXT NOT NULL,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        package_json TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL DEFAULT ''
       )
     ''');
     await db.execute('''
@@ -201,8 +219,11 @@ class AppStorage {
     required String status,
     required List<Map<String, dynamic>> sources,
     required String evidence,
+    String packageJson = '',
+    List<Map<String, dynamic>> evidenceCards = const [],
   }) async {
     final db = await _database;
+    final now = DateTime.now().toUtc().toIso8601String();
     await db.transaction((transaction) async {
       await transaction.insert(
         'research_runs',
@@ -213,7 +234,9 @@ class AppStorage {
           'path': path,
           'depth': depth,
           'status': status,
-          'created_at': DateTime.now().toUtc().toIso8601String(),
+          'created_at': now,
+          'package_json': packageJson,
+          'updated_at': now,
         },
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
@@ -237,11 +260,75 @@ class AppStorage {
       if (evidence.isNotEmpty) {
         await transaction.insert('research_evidence', {
           'run_id': id,
-          'evidence_index': 1,
-          'evidence': evidence,
+          'evidence_index': 0,
+          'evidence': jsonEncode({'type': 'evidence_text', 'text': evidence}),
+        });
+      }
+      for (var index = 0; index < evidenceCards.length; index++) {
+        await transaction.insert('research_evidence', {
+          'run_id': id,
+          'evidence_index': index + 1,
+          'evidence': jsonEncode(evidenceCards[index]),
         });
       }
     });
+  }
+
+  /// Loads a persisted research run so an interrupted research can be
+  /// resumed with its plan, evidence drawer and gaps intact.
+  static Future<Map<String, dynamic>?> loadResearchRun(String id) async {
+    final db = await _database;
+    final runs = await db.query(
+      'research_runs',
+      where: 'id = ?',
+      whereArgs: [id],
+      limit: 1,
+    );
+    if (runs.isEmpty) return null;
+    final run = runs.first;
+    final evidenceRows = await db.query(
+      'research_evidence',
+      where: 'run_id = ?',
+      whereArgs: [id],
+      orderBy: 'evidence_index ASC',
+    );
+    var evidenceText = '';
+    final cards = <Map<String, dynamic>>[];
+    for (final row in evidenceRows) {
+      final encoded = row['evidence']?.toString() ?? '';
+      if (encoded.isEmpty) continue;
+      try {
+        final decoded = jsonDecode(encoded);
+        if (decoded is! Map) continue;
+        if (decoded['type'] == 'evidence_text') {
+          evidenceText = decoded['text']?.toString() ?? '';
+        } else if (decoded['title'] is String) {
+          cards.add(Map<String, dynamic>.from(decoded));
+        }
+      } on FormatException {
+        continue;
+      }
+    }
+    Map<String, dynamic>? package;
+    final packageJson = run['package_json']?.toString() ?? '';
+    if (packageJson.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(packageJson);
+        if (decoded is Map<String, dynamic>) package = decoded;
+      } on FormatException {
+        package = null;
+      }
+    }
+    return {
+      'id': run['id'],
+      'prompt': run['prompt'],
+      'path': run['path'],
+      'depth': run['depth'],
+      'status': run['status'],
+      'package': package,
+      'cards': cards,
+      'evidence': evidenceText,
+    };
   }
 
   static Future<void> _ensureLegacyMigration() async {

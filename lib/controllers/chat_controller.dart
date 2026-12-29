@@ -13,6 +13,7 @@ import '../models/curriculum_subject.dart';
 import '../models/skill.dart';
 import '../services/ai_service.dart';
 import '../services/offline_ai_service.dart';
+import '../services/research_evidence_engine.dart';
 import '../services/research_service.dart';
 import '../services/research_export_service.dart';
 import '../storage/app_storage.dart';
@@ -652,8 +653,9 @@ class ChatController extends ChangeNotifier {
     final keys = ResearchKeys.fromSettings(settings);
     try {
       await _saveResearchRun(chat, aiMessage, 'running');
-      final result = researchDepth == ResearchDepth.low
-          ? await _researchService.answer(
+      final needsApproval = researchDepth != ResearchDepth.low;
+      final result = needsApproval
+          ? await _researchService.prepare(
               prompt: prompt,
               path: researchPath,
               depth: researchDepth,
@@ -662,7 +664,7 @@ class ChatController extends ChangeNotifier {
               onProgress: (stage) =>
                   _setResearchStage(aiMessage, stage, generation),
             )
-          : await _researchService.createPlan(
+          : await _researchService.answer(
               prompt: prompt,
               path: researchPath,
               depth: researchDepth,
@@ -672,17 +674,28 @@ class ChatController extends ChangeNotifier {
                   _setResearchStage(aiMessage, stage, generation),
             );
       if (!_isCurrentResearch(chat, aiMessage, generation)) return;
-      aiMessage['text'] = result.text;
-      aiMessage['researchStatus'] = null;
       aiMessage.addAll(result.toMetadata());
-      if (researchDepth != ResearchDepth.low) {
-        aiMessage['researchPlanPending'] = true;
-        aiMessage['researchPlan'] = result.text;
+      aiMessage['researchStatus'] = null;
+      if (needsApproval) {
+        final planText = result.package?.plan.toMarkdown(
+              includeFocus: researchPath == ResearchPath.academic,
+            ) ??
+            result.text;
+        aiMessage
+          ..['text'] = planText
+          ..['researchPlan'] = planText
+          ..['researchPlanPending'] = true
+          ..['researchPhase'] = 'awaiting_approval';
+      } else {
+        aiMessage
+          ..['text'] = result.text
+          ..['researchPlanPending'] = false
+          ..['researchPhase'] = 'completed';
       }
       await _saveResearchRun(
         chat,
         aiMessage,
-        researchDepth == ResearchDepth.low ? 'completed' : 'planned',
+        needsApproval ? 'awaiting_approval' : 'completed',
       );
       isLoading = false;
       notifyListeners();
@@ -727,6 +740,17 @@ class ChatController extends ChangeNotifier {
               .map((source) => Map<String, dynamic>.from(source))
               .toList(growable: false)
         : const <Map<String, dynamic>>[];
+    final rawPackage = message['researchPackage'];
+    final package = rawPackage is Map
+        ? Map<String, dynamic>.from(rawPackage)
+        : const <String, dynamic>{};
+    final rawCards = package['cards'];
+    final cards = rawCards is List
+        ? rawCards
+              .whereType<Map>()
+              .map((card) => Map<String, dynamic>.from(card))
+              .toList(growable: false)
+        : const <Map<String, dynamic>>[];
     await AppStorage.saveResearchRun(
       id: message['researchRunId'] as String,
       sessionId: chat['id'].toString(),
@@ -736,6 +760,8 @@ class ChatController extends ChangeNotifier {
       status: status,
       sources: sources,
       evidence: message['researchEvidence'] as String? ?? '',
+      packageJson: package.isEmpty ? '' : jsonEncode(package),
+      evidenceCards: cards,
     );
   }
 
@@ -751,12 +777,46 @@ class ChatController extends ChangeNotifier {
         !activeMessages.contains(message)) {
       return;
     }
+    final rawLog = message['researchLog'];
+    final log = rawLog is List ? List<String>.from(rawLog) : <String>[];
+    if (log.isEmpty || log.last != stage) log.add(stage);
+    if (log.length > 40) log.removeRange(0, log.length - 40);
+    message['researchLog'] = log;
     message['researchStatus'] = stage;
     notifyListeners();
   }
 
+  Future<ResearchPackage?> _packageForMessage(
+    Map<String, dynamic> message,
+  ) async {
+    final raw = message['researchPackage'];
+    if (raw is Map) {
+      try {
+        return ResearchPackage.fromJson(Map<String, dynamic>.from(raw));
+      } on Object catch (error) {
+        debugPrint('تعذر قراءة حزمة الأدلة من الرسالة: $error');
+      }
+    }
+    final runId = message['researchRunId'];
+    if (runId is String && runId.isNotEmpty) {
+      try {
+        final stored = await AppStorage.loadResearchRun(runId);
+        final package = stored?['package'];
+        if (package is Map) {
+          return ResearchPackage.fromJson(
+            Map<String, dynamic>.from(package),
+          );
+        }
+      } on Object catch (error) {
+        debugPrint('تعذر استعادة مشروع البحث من قاعدة البيانات: $error');
+      }
+    }
+    return null;
+  }
+
   void cancelResearch(Map<String, dynamic> chat) {
     _researchGeneration++;
+    isLoading = false;
     final messages = chat['messages'] as List? ?? const [];
     final last = messages.isNotEmpty ? messages.last : null;
     if (last is Map && last['modelId'] == 'research-mode') {
@@ -765,6 +825,7 @@ class ChatController extends ChangeNotifier {
       if (response.isEmpty) last['text'] = 'تم إيقاف البحث.';
       unawaited(AppStorage.saveSession(chat));
     }
+    if (!_disposed) notifyListeners();
   }
 
   void invalidateResearch() {
@@ -803,20 +864,24 @@ class ChatController extends ChangeNotifier {
     final path = message['researchPath'] == ResearchPath.academic.name
         ? ResearchPath.academic
         : ResearchPath.school;
-    final depth = message['researchDepth'] == ResearchDepth.high.name
-        ? ResearchDepth.high
-        : ResearchDepth.medium;
+    final depth = switch (message['researchDepth']) {
+      'high' => ResearchDepth.high,
+      'medium' => ResearchDepth.medium,
+      _ => ResearchDepth.medium,
+    };
     final rawSources = message['researchSources'];
     final sources = rawSources is List
         ? rawSources.whereType<Map>().map(ResearchSource.fromJson).toList()
         : <ResearchSource>[];
+    final package = await _packageForMessage(message);
     final generation = ++_researchGeneration;
     isLoading = true;
     message
       ..['researchPrompt'] = prompt
       ..['researchPlan'] = plan
       ..['researchPlanPending'] = false
-      ..['researchStatus'] = 'جاري بدء التنفيذ...';
+      ..['researchPhase'] = 'writing';
+    _setResearchStage(message, '🚀 بدء تنفيذ الخطة المعتمدة...', generation);
     notifyListeners();
     try {
       message['researchRunId'] ??=
@@ -830,13 +895,17 @@ class ChatController extends ChangeNotifier {
         keys: ResearchKeys.fromSettings(settings),
         sources: sources,
         evidence: message['researchEvidence'] as String?,
+        evidenceCards: package?.cards ?? const [],
+        package: package,
         onProgress: (stage) => _setResearchStage(message, stage, generation),
       );
       if (!_isCurrentResearch(chat, message, generation)) return;
+      message.addAll(result.toMetadata());
       message
         ..['text'] = result.text
         ..['researchStatus'] = null
-        ..addAll(result.toMetadata());
+        ..['researchPlanPending'] = false
+        ..['researchPhase'] = 'completed';
       await _saveResearchRun(chat, message, 'completed');
       isLoading = false;
       notifyListeners();
@@ -844,9 +913,9 @@ class ChatController extends ChangeNotifier {
     } catch (error) {
       if (!_isCurrentResearch(chat, message, generation)) return;
       message
-        ..['isError'] = true
-        ..['text'] = 'تعذر تنفيذ خطة البحث: $error'
-        ..['researchStatus'] = null;
+        ..['researchStatus'] = null
+        ..['researchPlanPending'] = true
+        ..['researchPhase'] = 'awaiting_approval';
       try {
         await _saveResearchRun(chat, message, 'failed');
       } catch (storageError) {
@@ -856,6 +925,87 @@ class ChatController extends ChangeNotifier {
       notifyListeners();
       await AppStorage.saveSession(chat);
       showMessage('تعذر تنفيذ خطة البحث: $error');
+    }
+  }
+
+  /// Reruns the adaptive researcher to fill evidence gaps and refreshes the
+  /// approval package while keeping the user on the approval gate.
+  Future<void> extendResearchEvidence(
+    Map<String, dynamic> message, {
+    required ValueChanged<String> showMessage,
+  }) async {
+    if (isLoading || activeChat == null) return;
+    final chat = activeChat!;
+    final messages = chat['messages'] as List;
+    final messageIndex = messages.indexOf(message);
+    final userMessage = messageIndex > 0 && messages[messageIndex - 1] is Map
+        ? messages[messageIndex - 1] as Map
+        : const <String, dynamic>{};
+    final prompt = (message['researchPrompt'] as String? ??
+            userMessage['modelText'] as String? ??
+            userMessage['text'] as String? ??
+            '')
+        .trim();
+    if (prompt.isEmpty) {
+      showMessage('تعذر استكمال البحث لأن موضوع البحث غير متوفر.');
+      return;
+    }
+    final path = message['researchPath'] == ResearchPath.academic.name
+        ? ResearchPath.academic
+        : ResearchPath.school;
+    final depth = switch (message['researchDepth']) {
+      'high' => ResearchDepth.high,
+      'medium' => ResearchDepth.medium,
+      _ => ResearchDepth.low,
+    };
+    final package = await _packageForMessage(message);
+    if (package == null) {
+      showMessage('لا توجد حزمة أدلة محفوظة لهذا البحث.');
+      return;
+    }
+    final generation = ++_researchGeneration;
+    isLoading = true;
+    message['researchPlanPending'] = true;
+    _setResearchStage(message, '🧭 استكمال البحث لسد النواقص...', generation);
+    notifyListeners();
+    try {
+      message['researchRunId'] ??=
+          '${chat['id']}-${DateTime.now().microsecondsSinceEpoch}';
+      final result = await _researchService.extendEvidence(
+        prompt: prompt,
+        path: path,
+        depth: depth,
+        keys: ResearchKeys.fromSettings(settings),
+        package: package,
+        onProgress: (stage) => _setResearchStage(message, stage, generation),
+      );
+      if (!_isCurrentResearch(chat, message, generation)) return;
+      message.addAll(result.toMetadata());
+      final planText = result.package?.plan.toMarkdown(
+            includeFocus: path == ResearchPath.academic,
+          ) ??
+          message['researchPlan'] as String? ??
+          result.text;
+      message
+        ..['text'] = planText
+        ..['researchPlan'] = planText
+        ..['researchStatus'] = null
+        ..['researchPlanPending'] = true
+        ..['researchPhase'] = 'awaiting_approval';
+      await _saveResearchRun(chat, message, 'awaiting_approval');
+      isLoading = false;
+      notifyListeners();
+      await AppStorage.saveSession(chat);
+    } catch (error) {
+      if (!_isCurrentResearch(chat, message, generation)) return;
+      message
+        ..['researchStatus'] = null
+        ..['researchPlanPending'] = true
+        ..['researchPhase'] = 'awaiting_approval';
+      isLoading = false;
+      notifyListeners();
+      await AppStorage.saveSession(chat);
+      showMessage('تعذر استكمال البحث: $error');
     }
   }
 
@@ -996,10 +1146,11 @@ class ChatController extends ChangeNotifier {
     required String title,
     required ValueChanged<String> showMessage,
   }) async {
+    final exportTitle = _researchTitle(message, title);
     if (action == 'export-word') {
       try {
         final file = await ResearchExportService.exportWord(
-          title: title,
+          title: exportTitle,
           markdown: _researchExportMarkdown(
             message['text'] as String? ?? '',
             message['researchSources'],
@@ -1038,7 +1189,7 @@ class ChatController extends ChangeNotifier {
             message['researchPath'] == ResearchPath.school.name &&
             ResearchExportService.containsSlides(markdown);
         final file = await ResearchExportService.exportPdf(
-          title: title,
+          title: exportTitle,
           markdown: markdown,
           landscapeSlides: isPresentation,
         );
@@ -1056,8 +1207,32 @@ class ChatController extends ChangeNotifier {
     }
   }
 
+  String _researchTitle(Map<String, dynamic> message, String fallback) {
+    final rawPackage = message['researchPackage'];
+    if (rawPackage is Map && rawPackage['plan'] is Map) {
+      final title = (rawPackage['plan'] as Map)['title'];
+      if (title is String && title.trim().isNotEmpty) return title.trim();
+    }
+    final plan = message['researchPlan'] as String?;
+    if (plan != null) {
+      for (final line in plan.split('\n')) {
+        final clean = line
+            .replaceFirst(RegExp(r'^#{1,4}\s*'), '')
+            .replaceFirst(RegExp(r'^خطة البحث\s*[:：]\s*'), '')
+            .trim();
+        if (clean.isNotEmpty) return clean;
+      }
+    }
+    return fallback;
+  }
+
   String _researchExportMarkdown(String text, Object? rawSources) {
     final cleanText = text.trim();
+    if (RegExp(
+      r'#{1,4}\s*(?:📚\s*)?(?:قائمة\s+)?(?:المصادر|المراجع)',
+    ).hasMatch(cleanText)) {
+      return cleanText;
+    }
     if (rawSources is! List) return cleanText;
     final lines = <String>[];
     for (final source in rawSources.whereType<Map>()) {

@@ -45,9 +45,18 @@ class AssistantText {
         RegExp(r'\[([^\]]+)\]\((https?://[^)]+)\)'),
         (match) => '${match.group(1)} (${match.group(2)})',
       )
-      .replaceAll(RegExp(r'(\*\*|__)(.*?)\1'), r'$2')
-      .replaceAll(RegExp(r'(?<!\*)\*(?!\*)(.*?)\*(?!\*)'), r'$1')
-      .replaceAll(RegExp(r'(?<!`)`([^`\n]+)`(?!`)'), r'$1');
+      .replaceAllMapped(
+        RegExp(r'(\*\*|__)(.*?)\1'),
+        (match) => match.group(2) ?? '',
+      )
+      .replaceAllMapped(
+        RegExp(r'(?<!\*)\*(?!\*)(.*?)\*(?!\*)'),
+        (match) => match.group(1) ?? '',
+      )
+      .replaceAllMapped(
+        RegExp(r'(?<!`)`([^`\n]+)`(?!`)'),
+        (match) => match.group(1) ?? '',
+      );
 
   static String formatOfflineResponse(String text) {
     final normalized = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
