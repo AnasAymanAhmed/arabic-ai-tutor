@@ -49,6 +49,15 @@ class _WelcomeViewState extends State<WelcomeView> {
 
   void _initializeContent() {
     _courseLoadGeneration++;
+    if (widget.modelType == 'research-mode') {
+      _greeting = 'مساحة بحثك تبدأ من هنا';
+      _subtitle = 'اكتب موضوعًا لاستكشاف مصادره وبناء بحثك خطوة بخطوة';
+      _questions = const [];
+      _isLoadingCourseQuestions = false;
+      _hasNoCourse = false;
+      _courseLoadError = null;
+      return;
+    }
     final hour = DateTime.now().hour;
     final timeGreeting = hour < 12
         ? 'صباح الخير، جاهز نبدأ؟ ✨'
@@ -121,10 +130,15 @@ class _WelcomeViewState extends State<WelcomeView> {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isResearch = widget.modelType == 'research-mode';
     final gradient = LinearGradient(
       colors: isDark
-          ? const [Color(0xFF67E8F9), Color(0xFF60A5FA), Color(0xFFA78BFA)]
-          : const [Color(0xFF0284C7), Color(0xFF2563EB), Color(0xFF7C3AED)],
+          ? isResearch
+                ? const [Color(0xFF5EEAD4), Color(0xFF60A5FA), Color(0xFF818CF8)]
+                : const [Color(0xFF67E8F9), Color(0xFF60A5FA), Color(0xFFA78BFA)]
+          : isResearch
+              ? const [Color(0xFF0F766E), Color(0xFF2563EB), Color(0xFF4F46E5)]
+              : const [Color(0xFF0284C7), Color(0xFF2563EB), Color(0xFF7C3AED)],
     );
     final questions = _questions;
     final icons = const [
@@ -172,8 +186,10 @@ class _WelcomeViewState extends State<WelcomeView> {
                   ),
                   child: ShaderMask(
                     shaderCallback: (bounds) => gradient.createShader(bounds),
-                    child: const Icon(
-                      Icons.auto_awesome_rounded,
+                    child: Icon(
+                      isResearch
+                          ? Icons.science_outlined
+                          : Icons.auto_awesome_rounded,
                       size: 36,
                       color: Colors.white,
                     ),

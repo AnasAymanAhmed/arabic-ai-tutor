@@ -373,22 +373,36 @@ class MessageBubble extends StatelessWidget {
                 );
               }(),
             if (isResearchResponse && msg['researchStatus'] is String)
-              Padding(
-                padding: const EdgeInsets.only(top: 10),
+              Container(
+                margin: const EdgeInsets.only(top: 10),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: colorScheme.primary.withValues(alpha: 0.07),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: colorScheme.primary.withValues(alpha: 0.18),
+                  ),
+                ),
                 child: Row(
                   children: [
-                    const SizedBox(
+                    SizedBox(
                       width: 16,
                       height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: colorScheme.primary,
+                      ),
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 9),
                     Expanded(
                       child: Text(
                         msg['researchStatus'] as String,
                         style: TextStyle(
                           fontFamily: 'Cairo',
-                          color: muted,
+                          color: colorScheme.onSurface,
                           fontSize: 13,
                         ),
                       ),
@@ -416,6 +430,31 @@ class MessageBubble extends StatelessWidget {
                   ],
                 ),
               ),
+            if (isResearchResponse && msg['researchSources'] is List)
+              if (msg['researchStatus'] == null &&
+                  (msg['researchSources'] as List)
+                      .whereType<Map>()
+                      .where((source) => source['uri'] is String)
+                      .isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: Chip(
+                      avatar: Icon(
+                        Icons.verified_outlined,
+                        size: 17,
+                        color: colorScheme.primary,
+                      ),
+                      label: Text(
+                        '${(msg['researchSources'] as List).whereType<Map>().where((source) => source['uri'] is String).length} مصادر موثقة',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                  ),
+                ),
             if (isResearchResponse && msg['researchSources'] is List)
               _buildResearchSources(
                 context,
@@ -972,6 +1011,41 @@ class MessageBubble extends StatelessWidget {
                               color: colorScheme.onSurface,
                             ),
                           ),
+                          if (validSources[index]['authors'] is List ||
+                              validSources[index]['year'] is int)
+                            Text(
+                              [
+                                if (validSources[index]['authors'] is List)
+                                  (validSources[index]['authors'] as List)
+                                      .whereType<String>()
+                                      .join('، '),
+                                if (validSources[index]['year'] is int)
+                                  validSources[index]['year'].toString(),
+                              ].where((part) => part.isNotEmpty).join(' • '),
+                              style: TextStyle(
+                                color: colorScheme.onSurfaceVariant,
+                                fontSize: 12,
+                              ),
+                            ),
+                          if (validSources[index]['snippet'] is String &&
+                              (validSources[index]['snippet'] as String)
+                                  .isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 3),
+                              child: Text(
+                                (validSources[index]['snippet'] as String)
+                                            .length >
+                                        320
+                                    ? '${(validSources[index]['snippet'] as String).substring(0, 320)}…'
+                                    : validSources[index]['snippet'] as String,
+                                maxLines: 4,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: colorScheme.onSurfaceVariant,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
                           if (validSources[index]['uri'] is String)
                             SelectableText(
                               validSources[index]['uri'] as String,
