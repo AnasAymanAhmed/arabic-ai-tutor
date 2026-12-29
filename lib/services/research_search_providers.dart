@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../models/research_evidence_drawer.dart';
+import '../models/research_topic_profile.dart';
+import '../utils/research_text.dart';
 
 class ResearchSearchResults {
   final List<ResearchEvidenceCard> sources;
@@ -128,6 +130,8 @@ class ResearchSearchProviders {
     List<String> tavilyKeys = const [],
     List<String> googleKeys = const [],
     List<String> googleQueries = const [],
+    List<String> searchQueries = const [],
+    ResearchTopicProfile? topicProfile,
     int targetCards = 12,
     bool deep = true,
     bool includeTavily = true,
@@ -135,7 +139,10 @@ class ResearchSearchProviders {
     bool includeGoogle = true,
     void Function(String stage)? onProgress,
   }) async {
-    final queries = _uniqueQueries(topic, questions);
+    final queries = _uniqueQueries(
+      topic,
+      searchQueries.isNotEmpty ? searchQueries : questions,
+    );
     final sources = <ResearchEvidenceCard>[];
     final errors = <String>[];
     final tasks = <Future<List<ResearchEvidenceCard>>>[];
@@ -158,6 +165,7 @@ class ResearchSearchProviders {
                 : '$query ${profile.querySuffix}',
             maxResults: perRequest,
             profile: profile,
+            topicProfile: topicProfile,
             deep: deep,
             errors: errors,
           ),
@@ -174,6 +182,7 @@ class ResearchSearchProviders {
             query,
             (perPage: (targetCards / openAlexQueries.length).ceil().clamp(4, 8)),
             errors,
+            topicProfile,
           ),
         );
       }
@@ -192,6 +201,7 @@ class ResearchSearchProviders {
             groundingQueries[index],
             [...googleKeys.skip(index % googleKeys.length), ...googleKeys.take(index % googleKeys.length)],
             errors,
+            topicProfile,
           ),
         );
       }
@@ -223,6 +233,7 @@ class ResearchSearchProviders {
     required _TavilyProfile profile,
     required bool deep,
     required List<String> errors,
+    ResearchTopicProfile? topicProfile,
   }) async {
     try {
       final body = <String, dynamic>{
@@ -248,7 +259,12 @@ class ResearchSearchProviders {
       return [
         for (final item in results.whereType<Map>())
           if (_validUri(item['url']?.toString()) != null)
-            _tavilyCard(item, query),
+            if (_relevant(
+              topicProfile,
+              item['title']?.toString(),
+              '${item['content'] ?? ''} ${item['raw_content'] ?? ''}',
+            ))
+              _tavilyCard(item, query),
       ];
     } on Object catch (error) {
       errors.add('Tavily: $error');
@@ -260,6 +276,7 @@ class ResearchSearchProviders {
     String query,
     ({int perPage}) options,
     List<String> errors,
+    ResearchTopicProfile? topicProfile,
   ) async {
     try {
       final uri = Uri.https('api.openalex.org', '/works', {
@@ -280,7 +297,13 @@ class ResearchSearchProviders {
       if (results is! List) return const [];
       return [
         for (final item in results.whereType<Map>())
-          if (_validUri(_openAlexUri(item)) != null) _openAlexCard(item, query),
+          if (_validUri(_openAlexUri(item)) != null)
+            if (_relevant(
+              topicProfile,
+              item['title']?.toString(),
+              _abstract(item['abstract_inverted_index']),
+            ))
+              _openAlexCard(item, query),
       ];
     } on Object catch (error) {
       errors.add('OpenAlex: $error');
@@ -292,6 +315,7 @@ class ResearchSearchProviders {
     String query,
     List<String> keys,
     List<String> errors,
+    ResearchTopicProfile? topicProfile,
   ) async {
     for (final key in keys) {
       try {
@@ -340,6 +364,7 @@ class ResearchSearchProviders {
           final uri = _validUri(web['uri']?.toString());
           if (uri == null) continue;
           final title = web['title']?.toString().trim();
+          if (!_relevant(topicProfile, title, uri)) continue;
           sources.add(
             ResearchEvidenceCard(
               number: 1,
@@ -493,11 +518,16 @@ class ResearchSearchProviders {
     return '${(lastSpace > limit * 0.7 ? cut.substring(0, lastSpace) : cut).trimRight()}…';
   }
 
-  String _clean(String text) => text
-      .replaceAll(RegExp(r'<[^>]+>'), ' ')
-      .replaceAll(RegExp(r'[ \t]+'), ' ')
-      .replaceAll(RegExp(r'\n{3,}'), '\n\n')
-      .trim();
+  String _clean(String text) => ResearchText.sanitize(text);
+
+  bool _relevant(
+    ResearchTopicProfile? topicProfile,
+    String? title,
+    String? body,
+  ) {
+    if (topicProfile == null) return true;
+    return topicProfile.matches('${title ?? ''} ${body ?? ''}');
+  }
 
   String _hostType(String url) {
     final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';

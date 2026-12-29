@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'research_text.dart';
+
 class AssistantText {
   static String removeGeminiBranding(String text) =>
       text.replaceAll(RegExp(r'\bGemini\b', caseSensitive: false), '');
@@ -13,9 +15,10 @@ class AssistantText {
     final sourceLines = <String>[];
     for (var index = 0; index < sources.length; index++) {
       final source = sources[index];
+      final uri = source['uri'];
       sourceLines.add(
         '[${index + 1}] ${source['title'] ?? source['fileName'] ?? 'مصدر'}'
-        '${source['uri'] is String ? ' — ${source['uri']}' : ''}',
+        '${uri is String ? ' — ${ResearchText.decodeUrl(uri)}' : ''}',
       );
     }
     return '$cleanText\n\nالمصادر:\n${sourceLines.join('\n')}';
@@ -87,11 +90,15 @@ class AssistantText {
         : TextDirection.ltr;
   }
 
+  /// Arabic numbered list items (`1. العنوان`) must stay RTL, otherwise the
+  /// marker jumps to the far left of the line.
   static TextDirection directionFor(String text) {
-    final trimmed = text.replaceFirst(
-      RegExp(r'^[\s\p{P}\p{S}]+', unicode: true),
-      '',
-    );
+    final trimmed = text
+        .replaceFirst(
+          RegExp(r'^\s*(?:\d{1,3}[.)\-]|[-*•+])\s+'),
+          '',
+        )
+        .replaceFirst(RegExp(r'^[\s\p{P}\p{S}]+', unicode: true), '');
     if (RegExp(r'^[\u0600-\u06FF]').hasMatch(trimmed)) return TextDirection.rtl;
     if (RegExp(r'^[A-Za-z0-9]').hasMatch(trimmed)) return TextDirection.ltr;
     final arabicCount = RegExp(r'[\u0600-\u06FF]').allMatches(text).length;

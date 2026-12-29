@@ -9,6 +9,7 @@ import 'package:markdown/markdown.dart' as md;
 import 'package:share_plus/share_plus.dart';
 import '../models/curriculum.dart';
 import '../utils/assistant_text.dart';
+import '../utils/research_text.dart';
 
 class MessageBubble extends StatelessWidget {
   final Map<String, dynamic> msg;
@@ -433,12 +434,6 @@ class MessageBubble extends StatelessWidget {
                     ),
                   ),
                 ),
-            if (isResearchResponse && msg['researchSources'] is List)
-              _buildResearchSources(
-                context,
-                msg['researchSources'] as List,
-                colorScheme,
-              ),
             if (isResearchResponse && msg['researchExport'] is Map)
               _buildResearchFileCard(
                 context,
@@ -817,6 +812,8 @@ class MessageBubble extends StatelessWidget {
           color: colorScheme.onSurface,
         ),
       ),
+      if (isResearchResponse)
+        'a': _ResearchLinkBuilder(colorScheme: colorScheme),
     };
 
     final paragraphs = _splitParagraphsPreservingBlocks(normalizedLatex)
@@ -848,7 +845,9 @@ class MessageBubble extends StatelessWidget {
                           includeCode: isResearchResponse,
                         ) ??
                         Directionality(
-                          textDirection: _directionFor(paragraphs[i].trim()),
+                          textDirection: isResearchResponse
+                              ? _researchDirectionFor(paragraphs[i].trim())
+                              : _directionFor(paragraphs[i].trim()),
                           child: MarkdownBody(
                             data: paragraphs[i].trim(),
                             selectable: true,
@@ -1687,155 +1686,30 @@ class MessageBubble extends StatelessWidget {
           if (uri != null && uri.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 4),
-              child: SelectableText(
-                uri,
-                textDirection: TextDirection.ltr,
-                style: TextStyle(
-                  color: colorScheme.primary,
-                  fontSize: 11,
-                ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.link_rounded,
+                    size: 13,
+                    color: colorScheme.primary,
+                  ),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Text(
+                      ResearchText.shortUrl(uri),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textDirection: TextDirection.ltr,
+                      style: TextStyle(
+                        color: colorScheme.primary,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildResearchSources(
-    BuildContext context,
-    List sources,
-    ColorScheme colorScheme,
-  ) {
-    final validSources = sources.whereType<Map>().toList(growable: false);
-    if (validSources.isEmpty) return const SizedBox.shrink();
-    return Card(
-      margin: const EdgeInsets.only(top: 12),
-      color: colorScheme.surfaceContainerLow,
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'المصادر',
-              style: TextStyle(
-                fontFamily: 'Cairo',
-                fontWeight: FontWeight.w700,
-                color: colorScheme.onSurface,
-              ),
-            ),
-            for (var index = 0; index < validSources.length; index++)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '[${index + 1}] ',
-                      style: TextStyle(color: colorScheme.primary),
-                    ),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            validSources[index]['title']?.toString() ?? 'مصدر',
-                            style: TextStyle(
-                              fontFamily: 'Cairo',
-                              fontWeight: FontWeight.w600,
-                              color: colorScheme.onSurface,
-                            ),
-                          ),
-                          if (validSources[index]['authors'] is List ||
-                              validSources[index]['year'] is int)
-                            Text(
-                              [
-                                if (validSources[index]['authors'] is List)
-                                  (validSources[index]['authors'] as List)
-                                      .whereType<String>()
-                                      .join('، '),
-                                if (validSources[index]['year'] is int)
-                                  validSources[index]['year'].toString(),
-                              ].where((part) => part.isNotEmpty).join(' • '),
-                              style: TextStyle(
-                                color: colorScheme.onSurfaceVariant,
-                                fontSize: 12,
-                              ),
-                            ),
-                          if (validSources[index]['kind'] is String ||
-                              validSources[index]['credibility'] is String)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 4),
-                              child: Wrap(
-                                spacing: 5,
-                                runSpacing: 4,
-                                children: [
-                                  if (validSources[index]['kind'] is String)
-                                    _researchBadge(
-                                      colorScheme,
-                                      switch (validSources[index]['kind']) {
-                                        'fulltext' => 'نص كامل',
-                                        'abstract' => 'ملخص دراسة',
-                                        'pdf' => 'ملف مرفوع',
-                                        _ => 'مقتطف',
-                                      },
-                                      Icons.notes_rounded,
-                                    ),
-                                  if (validSources[index]['credibility']
-                                      is String)
-                                    _researchBadge(
-                                      colorScheme,
-                                      'موثوقية ${validSources[index]['credibility']}',
-                                      Icons.verified_outlined,
-                                    ),
-                                ],
-                              ),
-                            ),
-                          if (validSources[index]['snippet'] is String &&
-                              (validSources[index]['snippet'] as String)
-                                  .isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 3),
-                              child: Text(
-                                (validSources[index]['snippet'] as String)
-                                            .length >
-                                        320
-                                    ? '${(validSources[index]['snippet'] as String).substring(0, 320)}…'
-                                    : validSources[index]['snippet'] as String,
-                                maxLines: 4,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: colorScheme.onSurfaceVariant,
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ),
-                          if (validSources[index]['uri'] is String)
-                            SelectableText(
-                              validSources[index]['uri'] as String,
-                              textDirection: TextDirection.ltr,
-                              style: TextStyle(
-                                color: colorScheme.primary,
-                                fontSize: 12,
-                              ),
-                            )
-                          else if (validSources[index]['fileName'] is String)
-                            Text(
-                              'ملف المستخدم: ${validSources[index]['fileName']}'
-                              '${validSources[index]['page'] is int ? ' • صفحة ${validSources[index]['page']}' : ''}',
-                              style: TextStyle(
-                                color: colorScheme.onSurfaceVariant,
-                                fontSize: 12,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-          ],
-        ),
       ),
     );
   }
@@ -1893,9 +1767,10 @@ class MessageBubble extends StatelessWidget {
     final sourceLines = <String>[];
     for (var index = 0; index < sources.length; index++) {
       final source = sources[index];
+      final uri = source['uri'];
       sourceLines.add(
         '[${index + 1}] ${source['title'] ?? source['fileName'] ?? 'مصدر'}'
-        '${source['uri'] is String ? ' — ${source['uri']}' : ''}',
+        '${uri is String ? ' — ${ResearchText.decodeUrl(uri)}' : ''}',
       );
     }
     return '$cleanText\n\nالمصادر:\n${sourceLines.join('\n')}';
@@ -2029,6 +1904,16 @@ class MessageBubble extends StatelessWidget {
 
   TextDirection _directionFor(String text) {
     return AssistantText.directionFor(text);
+  }
+
+  /// Research documents are Arabic-first: keep slight Latin noise (URLs,
+  /// acronyms) from flipping a whole block to LTR.
+  TextDirection _researchDirectionFor(String text) {
+    final direction = AssistantText.directionFor(text);
+    if (direction == TextDirection.rtl) return TextDirection.rtl;
+    final arabic = RegExp(r'[\u0600-\u06FF]').allMatches(text).length;
+    final latin = RegExp('[A-Za-z]').allMatches(text).length;
+    return arabic > latin ? TextDirection.rtl : TextDirection.ltr;
   }
 
   void _copyWithFeedback(BuildContext context, String text) {
@@ -2338,6 +2223,45 @@ class _LatexElementBuilder extends MarkdownElementBuilder {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 2),
       child: mathWidget,
+    );
+  }
+}
+
+
+/// Renders research links as compact, single-line domain chips so long
+/// percent-encoded URLs never wrap across the message body.
+class _ResearchLinkBuilder extends MarkdownElementBuilder {
+  _ResearchLinkBuilder({required this.colorScheme});
+
+  final ColorScheme colorScheme;
+
+  @override
+  Widget? visitElementAfter(md.Element element, TextStyle? preferredStyle) {
+    final href = element.attributes['href'];
+    if (href == null || href.trim().isEmpty) return null;
+    final label = element.textContent.trim();
+    final host = ResearchText.domainOf(href);
+    final display = label.isEmpty || label == href || label == 'الرابط'
+        ? host
+        : '$label — $host';
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      constraints: const BoxConstraints(maxWidth: 240),
+      decoration: BoxDecoration(
+        color: colorScheme.primary.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        display,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontFamily: 'Cairo',
+          fontSize: 11.5,
+          color: colorScheme.primary,
+        ),
+      ),
     );
   }
 }

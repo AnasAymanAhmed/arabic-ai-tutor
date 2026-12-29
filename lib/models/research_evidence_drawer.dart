@@ -1,3 +1,5 @@
+import '../utils/research_text.dart';
+
 /// Default character budget kept for each evidence card. Each card should
 /// hold a rich passage (2,500-3,000 characters) so chapters can be written
 /// from the drawer without re-querying the providers.
@@ -203,18 +205,15 @@ class ResearchEvidenceCard {
     var line = '[$number] ${parts.join(' ')}'.trim();
     if (uri != null && uri!.trim().isNotEmpty) {
       final link = uri!.trim();
-      line = markdownLink ? '$line [الرابط]($link)' : '$line $link';
+      final label = ResearchText.decodeUrl(link);
+      line = markdownLink ? '$line [الرابط]($link)' : '$line $label';
     } else if (type == 'file') {
       line = '$line (ملف المستخدم المرفوع: ${title.trim()})';
     }
     return line;
   }
 
-  static String _normalize(String text) => text
-      .replaceAll(RegExp(r'<[^>]+>'), ' ')
-      .replaceAll(RegExp(r'[ \t]+'), ' ')
-      .replaceAll(RegExp(r'\n{3,}'), '\n\n')
-      .trim();
+  static String _normalize(String text) => ResearchText.sanitize(text);
 
   static String _truncate(String text, int limit) {
     final normalized = _normalize(text);
