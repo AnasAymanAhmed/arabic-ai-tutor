@@ -591,11 +591,17 @@ class ResearchService {
     }
     final profile = await _normalizeTopic(prompt, keys, onProgress: progress);
     final subject = profile.subject;
+    final isAcademicHigh =
+        path == ResearchPath.academic && depth == ResearchDepth.high;
     final questions = _planner.buildQuestions(
       topic: subject,
       pathName: path.name,
+      depthName: depth.name,
       curriculum: match,
     );
+    final effectiveQueries = isAcademicHigh
+        ? questions.map((q) => q.text).toList(growable: false)
+        : profile.queries;
     final targetCards = path == ResearchPath.school
         ? 12
         : depth == ResearchDepth.high
@@ -605,17 +611,22 @@ class ResearchService {
         ? 9
         : depth == ResearchDepth.high
         ? 7
-        : 6;
+        : depth == ResearchDepth.medium
+        ? 5
+        : 3;
     progress(
-      '🔎 جمع الأدلة: Tavily advanced + OpenAlex + Google Grounding'
-      '${attachments.any((item) => item.isPdfText) ? ' + ملفات PDF' : ''}',
+      isAcademicHigh
+          ? '🔎 بحث أكاديمي معمق (4 استعلامات متخصصة): OpenAlex + Tavily + Google Grounding'
+                '${attachments.any((item) => item.isPdfText) ? ' + ملفات PDF' : ''}'
+          : '🔎 جمع الأدلة: Tavily advanced + OpenAlex + Google Grounding'
+                '${attachments.any((item) => item.isPdfText) ? ' + ملفات PDF' : ''}',
     );
     var collection = await _collector.collect(
       topic: subject,
       questions: questions,
       tavilyKeys: keys.tavily,
       googleKeys: keys.google,
-      searchQueries: profile.queries,
+      searchQueries: effectiveQueries,
       topicProfile: profile,
       targetCards: targetCards,
       deep: true,
@@ -625,6 +636,21 @@ class ResearchService {
       attachments: attachments,
       onProgress: progress,
     );
+    if (isAcademicHigh && collection.cards.isNotEmpty) {
+      final filtered = filterAcademicHighCards(collection.cards);
+      if (filtered.length < collection.cards.length) {
+        progress(
+          '🧹 تنقية أكاديمية صارمة: استُبعدت '
+          '${collection.cards.length - filtered.length} صفحة ويب عامة '
+          '(مثل ويكيبيديا أو المدونات).',
+        );
+        collection = EvidenceCollection(
+          cards: filtered,
+          errors: collection.errors,
+          queries: collection.queries,
+        );
+      }
+    }
     var provisionalPlan = _planner.heuristicPlan(
       topic: subject,
       pathName: path.name,
@@ -670,8 +696,15 @@ class ResearchService {
         includeGoogle: keys.google.isNotEmpty,
         onProgress: progress,
       );
-      if (expansion.cards.length > collection.cards.length) {
-        collection = expansion;
+      final expandedCards = isAcademicHigh
+          ? filterAcademicHighCards(expansion.cards)
+          : expansion.cards;
+      if (expandedCards.length > collection.cards.length) {
+        collection = EvidenceCollection(
+          cards: expandedCards,
+          errors: expansion.errors,
+          queries: expansion.queries,
+        );
       }
       assessment = _evaluator.assess(
         cards: collection.cards,
@@ -855,8 +888,8 @@ class ResearchService {
     final isAcademicHigh =
         path == ResearchPath.academic && depth == ResearchDepth.high;
     final isEnglishReport = detectReportLanguage(prompt) == 'en';
-    var notationContract = '';
-    if (isAcademicHigh) {
+    var notationContract = working.plan.notationContract;
+    if (isAcademicHigh && notationContract.trim().isEmpty) {
       progress(
         isEnglishReport
             ? 'Generating Unified Notation & Terminology Contract...'
@@ -872,71 +905,106 @@ class ResearchService {
       );
     }
     progress(
-      '✍️ كتابة $chapterCount فصلاً بالتوازي على '
-      '${keys.availableProviders.length} مزوّد...',
+      isAcademicHigh
+          ? '✍️ كتابة المحورين 1–2 أولاً لتثبيت الرموز والافتراضات...'
+          : '✍️ كتابة $chapterCount فصلاً بالتوازي على '
+                '${keys.availableProviders.length} مزوّد...',
     );
 
     final drafts = List<String?>.filled(chapterCount, null);
     final failedIndices = <int>[];
     Object? lastChapterError;
 
-    await Future.wait([
-      for (var index = 0; index < chapterCount; index++)
-        () async {
-          if (existingDrafts.containsKey(index)) {
-            drafts[index] = existingDrafts[index];
-            return;
-          }
-          final chapter = working.plan.chapters[index];
-          final preferred = _preferredFor(keys, index);
-          chapterStates[index]['status'] = 'writing';
-          chapterStates[index]['provider'] = preferred?.name ?? '';
-          emitChapters();
-          progress('صياغة المحور ${index + 1}: ${chapter.title}...');
-          try {
-            final text = await _writeChapter(
-              topic: prompt,
-              chapter: chapter,
-              cards: working.cardsFor(chapter),
-              keys: _chapterKeys(keys, index),
-              index: index,
-              total: chapterCount,
-              path: path,
-              depth: depth,
-              match: working.curriculum,
-              minWords: perChapterMin,
-              maxWords: perChapterMax,
-              planTitles: working.plan.chapters
-                  .map((c) => c.title)
-                  .toList(growable: false),
-              notationContract: notationContract,
-              onStage: progress,
-              onProviderUsed: (key) {
-                chapterStates[index]['provider'] = _providerName(key);
-                emitChapters();
-              },
-            );
-            drafts[index] = text;
-            final words = text
-                .trim()
-                .split(RegExp(r'\s+'))
-                .where((w) => w.isNotEmpty)
-                .length;
-            chapterStates[index]['status'] = 'done';
-            chapterStates[index]['words'] = words;
+    Future<void> runChapter(int index) async {
+      if (existingDrafts.containsKey(index)) {
+        drafts[index] = existingDrafts[index];
+        return;
+      }
+      final chapter = working.plan.chapters[index];
+      final preferred = _preferredFor(keys, index);
+      chapterStates[index]['status'] = 'writing';
+      chapterStates[index]['provider'] = preferred?.name ?? '';
+      emitChapters();
+      progress('صياغة المحور ${index + 1}: ${chapter.title}...');
+      try {
+        final text = await _writeChapter(
+          topic: prompt,
+          chapter: chapter,
+          cards: working.cardsFor(chapter),
+          keys: _chapterKeys(keys, index),
+          index: index,
+          total: chapterCount,
+          path: path,
+          depth: depth,
+          match: working.curriculum,
+          minWords: perChapterMin,
+          maxWords: perChapterMax,
+          planTitles: working.plan.chapters
+              .map((c) => c.title)
+              .toList(growable: false),
+          notationContract: notationContract,
+          onStage: progress,
+          onProviderUsed: (key) {
+            chapterStates[index]['provider'] = _providerName(key);
             emitChapters();
-          } on Object catch (error) {
-            lastChapterError = error;
-            failedIndices.add(index);
-            chapterStates[index]['status'] = 'failed';
-            chapterStates[index]['error'] = sanitizeErrorMessage(error);
-            emitChapters();
-            progress(
-              'تعذر إكمال المحور ${index + 1} (${chapter.title}) — سيتم الحفاظ على الفصول المكتملة.',
-            );
-          }
-        }(),
-    ]);
+          },
+        );
+        drafts[index] = text;
+        final words = text
+            .trim()
+            .split(RegExp(r'\s+'))
+            .where((w) => w.isNotEmpty)
+            .length;
+        chapterStates[index]['status'] = 'done';
+        chapterStates[index]['words'] = words;
+        emitChapters();
+      } on Object catch (error) {
+        lastChapterError = error;
+        failedIndices.add(index);
+        chapterStates[index]['status'] = 'failed';
+        chapterStates[index]['error'] = sanitizeErrorMessage(error);
+        emitChapters();
+        progress(
+          'تعذر إكمال المحور ${index + 1} (${chapter.title}) — سيتم الحفاظ على الفصول المكتملة.',
+        );
+      }
+    }
+
+    if (isAcademicHigh && chapterCount > 2) {
+      // Phase 1: write Sections 1 & 2 first to establish notation & assumptions.
+      await Future.wait([runChapter(0), runChapter(1)]);
+      final anchorText = [drafts[0] ?? '', drafts[1] ?? '']
+          .where((part) => part.trim().isNotEmpty)
+          .join('\n\n');
+      if (anchorText.isNotEmpty) {
+        final extractedLock = extractNotationAndAssumptions(
+          anchorText,
+          isEnglish: isEnglishReport,
+        );
+        if (extractedLock.isNotEmpty) {
+          notationContract = [
+            if (notationContract.trim().isNotEmpty) notationContract.trim(),
+            extractedLock,
+          ].join('\n\n');
+          progress(
+            isEnglishReport
+                ? '🔒 Notation & Assumption Lock extracted from Sections 1–2.'
+                : '🔒 تم تثبيت ملخص الرموز والافتراضات من القسمين 1–2 لبقية الفصول.',
+          );
+        }
+      }
+      // Phase 2: write Sections 3–7 in parallel with the locked notation summary.
+      progress(
+        '✍️ كتابة المحاور ${3}–$chapterCount بالتوازي مع الالتزام بميثاق الرموز...',
+      );
+      await Future.wait([
+        for (var index = 2; index < chapterCount; index++) runChapter(index),
+      ]);
+    } else {
+      await Future.wait([
+        for (var index = 0; index < chapterCount; index++) runChapter(index),
+      ]);
+    }
 
     final completedDrafts = <String>[
       for (var i = 0; i < chapterCount; i++)
@@ -1161,6 +1229,81 @@ class ResearchService {
     }
   }
 
+  static List<ResearchEvidenceCard> filterAcademicHighCards(
+    List<ResearchEvidenceCard> cards,
+  ) {
+    final blockedHosts = <String>[
+      'wikipedia.org',
+      'wikimedia.org',
+      'medium.com',
+      'wordpress.com',
+      'blogspot.com',
+      'blogger.com',
+      'quora.com',
+      'reddit.com',
+      'pinterest.com',
+      'facebook.com',
+      'twitter.com',
+      'x.com',
+      'linkedin.com',
+      'youtube.com',
+      'tiktok.com',
+      'instagram.com',
+      'investopedia.com',
+      'geeksforgeeks.org',
+      'towardsdatascience.com',
+      'analyticsvidhya.com',
+      'wikihow.com',
+      'britannica.com',
+    ];
+    final filtered = <ResearchEvidenceCard>[];
+    for (final card in cards) {
+      if (card.type == 'academic' ||
+          card.type == 'official' ||
+          card.type == 'file') {
+        filtered.add(card);
+        continue;
+      }
+      final host = Uri.tryParse(card.uri ?? '')?.host.toLowerCase() ?? '';
+      final isBlocked = blockedHosts.any(
+        (domain) => host == domain || host.endsWith('.$domain'),
+      );
+      if (!isBlocked) filtered.add(card);
+    }
+    return filtered.isEmpty ? cards : filtered;
+  }
+
+  static String extractNotationAndAssumptions(
+    String sectionsOneAndTwo, {
+    required bool isEnglish,
+  }) {
+    final lines = sectionsOneAndTwo
+        .split('\n')
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .toList();
+    final keyLines = <String>[];
+    final symbolPattern = RegExp(
+      r'(=|~|∈|∀|∑|∫|\\theta|\\gamma|\\mu|\\sigma|\\varepsilon|\bassume\b|\bassumption\b|\bidentifiab|\bprior\b|\bnotation\b|\bparameter\b|\bstate\b|افتراض|الرموز|معلمة|توزيع قبلي|تحديد الرياضي)',
+      caseSensitive: false,
+    );
+    for (final line in lines) {
+      if (line.startsWith('#')) continue;
+      if (symbolPattern.hasMatch(line)) {
+        final compact = line.length > 180
+            ? '${line.substring(0, 177).trim()}...'
+            : line;
+        if (!keyLines.contains(compact)) keyLines.add(compact);
+      }
+      if (keyLines.length >= 10) break;
+    }
+    if (keyLines.isEmpty) return '';
+    final header = isEnglish
+        ? 'LOCKED NOTATION & ASSUMPTIONS EXTRACTED FROM SECTIONS 1–2 (reuse verbatim, do not redefine):'
+        : 'ملخص الرموز والافتراضات المستخلص من القسمين 1–2 (أعد استخدامه حرفيًا دون إعادة تعريف):';
+    return '$header\n${keyLines.map((l) => '- $l').join('\n')}';
+  }
+
   static String _academicHighChapterMandate(
     int index,
     int total,
@@ -1168,22 +1311,24 @@ class ResearchService {
   ) {
     if (isEnglish) {
       final roles = <String>[
-        'EXCLUSIVE ROLE (Abstract & Formal Formulation): Open with a 200-250 word Structured Academic Abstract (Problem Context, Methodological Scope, Comparative Findings, Core Gaps), then present formal mathematical definitions, clean Unicode/ASCII equations, symbol explanations, and assumptions. STRICT SCOPE BOUNDARY: Do not benchmark software or give algorithmic pseudocode.',
-        'EXCLUSIVE ROLE (Core Methodologies & Algorithmic Mechanics): Provide a deep internal breakdown of primary models and inference algorithms, including a step-by-step Algorithmic Procedure / Pseudocode block, convergence behavior, and time/space complexity analysis. STRICT SCOPE BOUNDARY: Do not repeat introductory definitions from Chapter 1.',
-        'EXCLUSIVE ROLE (Comparative Synthesis & Trade-Off Matrix): Deliver a rigorous cross-paper comparison contrasting competing approaches across assumptions, accuracy, scalability, noise/missing-data robustness, and a concrete Decision Matrix (exact conditions where Method A outperforms Method B). STRICT SCOPE BOUNDARY: Focus on comparative trade-offs rather than re-deriving Chapter 1 equations.',
-        'EXCLUSIVE ROLE (Advanced Extensions & Structural Modeling): Cover specialized extensions, hierarchical/multivariate formulations, and non-stationary adaptations from recent literature. STRICT SCOPE BOUNDARY: Build directly on earlier notation without re-introducing basics.',
-        'EXCLUSIVE ROLE (Empirical Benchmarks, Diagnostics & Practical Workflow): Present standard evaluation metrics, residual/convergence diagnostics, actual open-source software ecosystems/libraries cited in evidence (e.g., R/Python packages), and a reproducible step-by-step workflow. STRICT SCOPE BOUNDARY: Do not repeat theoretical proofs.',
-        'EXCLUSIVE ROLE (Critical Methodological Critique & Actionable Research Roadmap): Deliver an objective critique of methodological weaknesses, identifiability bottlenecks, and approximation biases in existing papers, concluding with a structured Markdown table of concrete open research problems and proposed methodologies.',
+        'EXCLUSIVE ROLE (Section 1 — Problem Formulation, Literature Gap & Unified Notation): Open with a concise 150-220 word Structured Academic Abstract, formalize core research questions, identify unresolved methodological/empirical gaps, and define canonical mathematical notation used across all 7 sections.',
+        'EXCLUSIVE ROLE (Section 2 — Mathematical & Hierarchical Model Specification): Specify exact observation and state equations, parameter spaces, prior specifications, structural assumptions, and formal identifiability conditions using clean Unicode math.',
+        'EXCLUSIVE ROLE (Section 3 — Posterior Inference & Computational Algorithms): Derive conditional distributions, MCMC/HMC or variational inference algorithms (with step-by-step pseudocode), convergence properties, and exact computational complexity O(·). Do not repeat Section 1–2 definitions.',
+        'EXCLUSIVE ROLE (Section 4 — Methodological Comparison & Trade-Off Matrix): Build a rigorous comparison matrix against competing baseline models across uncertainty quantification, missing data handling, scalability, robustness, and interpretability.',
+        'EXCLUSIVE ROLE (Section 5 — Simulation Design & Empirical Validation Protocol): Present synthetic data stress-test scenarios and real-world benchmark evaluation metrics (CRPS, ELPD-LOO, MASE, coverage, R_hat, ESS).',
+        'EXCLUSIVE ROLE (Section 6 — Reproducible Implementation Pipeline): Provide complete, clean scientific code (Python/R/Stan) reflecting the exact mathematical notation locked from Section 2.',
+        'EXCLUSIVE ROLE (Section 7 — Critical Limitations & Open Research Frontiers): Explicitly diagnose methodological weaknesses, approximation biases, identifiability bottlenecks, and concrete future research directions in a structured table.',
       ];
       return roles[index % roles.length];
     }
     final rolesAr = <String>[
-      'الدور الحصري لهذا الفصل (الملخص المهيكل والصياغة الرياضية الرسمية): ابدأ بملخص أكاديمي مهيكل (200-250 كلمة) يشمل السياق والنطاق والنتائج المقارنة والفجوات، ثم قدم التعريفات الرياضية الرسمية والمعادلات الواضحة (دون \$\$) وشرح الرموز والافتراضات. حد النطاق: لا تدخل في المقارنات البرمجية أو الشفرة الزائفة.',
-      'الدور الحصري لهذا الفصل (المنهجيات الأساسية وآليات الخوارزميات): قدم تفكيكًا معمقًا للنماذج وخوارزميات الاستدلال متضمنًا إجراءً خوارزميًا / Pseudocode خطوة بخطوة، وسلوك التقارب، وتحليل التعقيد الزمني والمكاني. حد النطاق: لا تكرر تعريفات الفصل الأول.',
-      'الدور الحصري لهذا الفصل (التركيب المقارن ومصفوفة المفاضلات): قدم مقارنة صارمة بين المناهج المتنافسة من حيث الافتراضات والدقة وقابلية التوسع والمتانة أمام الضوضاء، واختم بمصفوفة قرار واضحة (متى يتفوق المنهج أ على ب).',
-      'الدور الحصري لهذا الفصل (الامتدادات المتقدمة والنمذجة البنيوية): تناول الامتدادات الحديثة والنماذج الهرمية/متعددة المتغيرات والتكيفات غير المستقرة من الأدبيات الحديثة مع الالتزام بالميثاق الموحّد.',
-      'الدور الحصري لهذا الفصل (المقارنات المعيارية والتشخيص وسير العمل التطبيقي): اعرض مقاييس التقييم القياسية وتشخيصات البواقي والتقارب والمكتبات البرمجية مفتوحة المصدر المذكورة في الأدلة وسير عمل قابلًا لإعادة الإنتاج.',
-      'الدور الحصري لهذا الفصل (النقد المنهجي وخارطة طريق البحث المستقبلية): قدم نقدًا موضوعيًا لنقاط الضعف ومشكلات التحديد والتحيزات التقريبية في الأدبيات، واختم بجدول Markdown منظم للمشكلات البحثية المفتوحة والمنهجيات المقترحة.',
+      'الدور الحصري (القسم 1 — صياغة الإشكالية والفجوة البحثية وميثاق الرموز الموحّد): ابدأ بملخص أكاديمي مهيكل (150-220 كلمة)، ثم حدّد الأسئلة البحثية والفجوات المنهجية والتجريبية غير المحلولة، وثبّت الرموز الموحّدة لجميع الأقسام.',
+      'الدور الحصري (القسم 2 — التوصيف الرياضي والهرمي للنموذج): اعرض معادلات المشاهدة والحالة وفضاءات المعلمات والتوزيعات القبلية والافتراضات وشروط التحديد الرياضي برموز واضحة.',
+      'الدور الحصري (القسم 3 — الاستدلال اللاحق والخوارزميات الحسابية): اشتق التوزيعات الشرطية وخوارزميات MCMC/HMC/VI (مع pseudocode خطوة بخطوة) وحلّل التعقيد الحسابي O(·) دون تكرار تعريفات القسمين 1–2.',
+      'الدور الحصري (القسم 4 — المقارنة المنهجية ومصفوفة المفاضلات): قدّم مصفوفة مقارنة صارمة مع النماذج المرجعية عبر تكميم عدم اليقين والبيانات المفقودة وقابلية التوسع وقابلية التفسير.',
+      'الدور الحصري (القسم 5 — تصميم المحاكاة وبروتوكول التحقق التجريبي): اعرض سيناريوهات بيانات اصطناعية ومقاييس معيارية حقيقية مثل CRPS وELPD-LOO وMASE وتغطية الفترات وتشخيصات R_hat وESS.',
+      'الدور الحصري (القسم 6 — مسار التنفيذ البرمجي القابل لإعادة الإنتاج): قدّم شفرة علمية متكاملة تعكس حرفيًا الرموز الرياضية المثبّتة في القسم الثاني.',
+      'الدور الحصري (القسم 7 — القيود النقدية والآفاق البحثية المفتوحة): شخّص نقاط الضعف المنهجية وتحيزات التقريب والقيود الحسابية مع جدول منظم للاتجاهات البحثية المستقبلية.',
     ];
     return rolesAr[index % rolesAr.length];
   }

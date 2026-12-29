@@ -2,12 +2,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
-import 'package:pdf/widgets.dart' as pw;
+import 'package:printing/printing.dart';
 
 import '../utils/research_text.dart';
 
@@ -18,22 +17,19 @@ class ResearchExportService {
     multiLine: true,
   );
 
-  static final RegExp _chapterHeading = RegExp(
-    r'^(#{1,2})\s+(.+)$',
-    multiLine: true,
-  );
+  static final RegExp _arabicChars = RegExp(r'[\u0600-\u06FF]');
 
   static Future<File> exportWord({
     required String title,
     required String markdown,
   }) async {
+    final html = buildWordHtml(title, markdown);
+    final resolvedTitle = resolveReportTitle(title, markdown);
     final directory = await getTemporaryDirectory();
-    final file = File(path.join(directory.path, '${_safeName(title)}.doc'));
-    await file.writeAsString(
-      buildWordHtml(title, markdown),
-      encoding: utf8,
-      flush: true,
+    final file = File(
+      path.join(directory.path, '${_safeName(resolvedTitle)}.doc'),
     );
+    await file.writeAsString(html, encoding: utf8, flush: true);
     return file;
   }
 
@@ -47,229 +43,156 @@ class ResearchExportService {
       markdown: markdown,
       landscapeSlides: landscapeSlides,
     );
+    final resolvedTitle = resolveReportTitle(title, markdown);
     final directory = await getTemporaryDirectory();
-    final file = File(path.join(directory.path, '${_safeName(title)}.pdf'));
+    final file = File(
+      path.join(directory.path, '${_safeName(resolvedTitle)}.pdf'),
+    );
     await file.writeAsBytes(bytes, flush: true);
     return file;
   }
 
+  @visibleForTesting
+  static Future<Uint8List> Function({
+    required String html,
+    required PdfPageFormat format,
+  })? htmlToPdfConverter;
+
+  /// Generates standard PDF bytes silently in the background via
+  /// `Printing.convertHtml` using the exact same HTML/CSS template as
+  /// [buildWordHtml] (no print dialog).
   static Future<Uint8List> buildPdfBytes({
     required String title,
     required String markdown,
     bool landscapeSlides = false,
   }) async {
-    final regular = await _loadCairoFont('Cairo-Regular.ttf');
-    final bold = await _loadCairoFont('Cairo-Bold.ttf');
-    final document = pw.Document();
-
-    if (landscapeSlides && containsSlides(markdown)) {
-      for (final slide in splitSlides(markdown)) {
-        final widgets = _markdownWidgets(
-          slide.body,
-          regular: regular,
-          bold: bold,
-          slideMode: true,
-        );
-        document.addPage(
-          pw.Page(
-            pageFormat: PdfPageFormat.a4.landscape,
-            theme: _theme(regular, bold),
-            build: (_) => pw.Padding(
-              padding: const pw.EdgeInsets.all(26),
-              child: pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-                children: [
-                  pw.Text(
-                    slide.title,
-                    textDirection: pw.TextDirection.rtl,
-                    textAlign: pw.TextAlign.right,
-                    style: pw.TextStyle(
-                      font: bold,
-                      fontSize: 25,
-                      color: PdfColor(.08, .22, .38),
-                    ),
-                  ),
-                  pw.SizedBox(height: 14),
-                  pw.Expanded(
-                    child: pw.FittedBox(
-                      fit: pw.BoxFit.scaleDown,
-                      alignment: pw.Alignment.topCenter,
-                      child: pw.ConstrainedBox(
-                        constraints: const pw.BoxConstraints(maxWidth: 780),
-                        child: pw.Column(
-                          crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-                          children: widgets,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-      }
-      return document.save();
-    }
-
-    final chapters = splitChapters(markdown);
-    final isEnglishPdf = _isPredominantlyEnglish('$title\n$markdown');
-    final pdfDir = isEnglishPdf ? pw.TextDirection.ltr : pw.TextDirection.rtl;
-    final pdfAlign = isEnglishPdf ? pw.TextAlign.left : pw.TextAlign.right;
-    document.addPage(
-      pw.Page(
-        pageFormat: PdfPageFormat.a4,
-        theme: _theme(regular, bold),
-        build: (_) => pw.Directionality(
-          textDirection: pdfDir,
-          child: pw.Padding(
-            padding: const pw.EdgeInsets.all(56),
-            child: pw.Column(
-              crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-              mainAxisAlignment: pw.MainAxisAlignment.center,
-              children: [
-                pw.Container(
-                  padding: const pw.EdgeInsets.all(22),
-                  decoration: pw.BoxDecoration(
-                    border: pw.Border.all(
-                      color: PdfColor(.12, .29, .46),
-                      width: 1.2,
-                    ),
-                    borderRadius: pw.BorderRadius.circular(10),
-                  ),
-                  child: pw.Column(
-                    children: [
-                      pw.Text(
-                        sanitizeTextForPdf(title),
-                        textDirection: pdfDir,
-                        textAlign: pw.TextAlign.center,
-                        style: pw.TextStyle(
-                          font: bold,
-                          fontSize: 28,
-                          color: PdfColor(.08, .22, .38),
-                          lineSpacing: 6,
-                        ),
-                      ),
-                      pw.SizedBox(height: 18),
-                      pw.Text(
-                        isEnglishPdf
-                            ? 'Prepared by Zakerly Research Engine'
-                            : 'بحث موثق من إعداد ذاكرلي',
-                        textDirection: pdfDir,
-                        textAlign: pw.TextAlign.center,
-                        style: pw.TextStyle(
-                          font: regular,
-                          fontSize: 14,
-                          color: PdfColor(.32, .42, .52),
-                        ),
-                      ),
-                      pw.SizedBox(height: 8),
-                      pw.Text(
-                        _formatDate(DateTime.now()),
-                        textDirection: pdfDir,
-                        textAlign: pw.TextAlign.center,
-                        style: pw.TextStyle(
-                          font: regular,
-                          fontSize: 11,
-                          color: PdfColor(.45, .52, .6),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
+    final htmlDocument = buildDocumentHtml(
+      title,
+      markdown,
+      landscapeSlides: landscapeSlides,
     );
-
-    if (chapters.length > 1) {
-      document.addPage(
-        pw.MultiPage(
-          pageFormat: PdfPageFormat.a4,
-          margin: const pw.EdgeInsets.fromLTRB(46, 46, 46, 40),
-          theme: _theme(regular, bold),
-          textDirection: pdfDir,
-          maxPages: 20,
-          build: (_) => [
-            pw.Text(
-              isEnglishPdf ? 'Table of Contents' : 'فهرس المحتويات',
-              textDirection: pdfDir,
-              textAlign: pdfAlign,
-              style: pw.TextStyle(
-                font: bold,
-                fontSize: 20,
-                color: PdfColor(.08, .22, .38),
-              ),
-            ),
-            pw.SizedBox(height: 12),
-            for (var index = 0; index < chapters.length; index++)
-              pw.Padding(
-                padding: const pw.EdgeInsets.only(bottom: 7),
-                child: pw.Text(
-                  '${index + 1}. ${sanitizeTextForPdf(chapters[index].title)}',
-                  textDirection: pdfDir,
-                  textAlign: pdfAlign,
-                  style: pw.TextStyle(font: regular, fontSize: 12),
-                ),
-              ),
-          ],
-        ),
-      );
+    final format = landscapeSlides
+        ? PdfPageFormat.a4.landscape
+        : PdfPageFormat.a4;
+    final converter = htmlToPdfConverter;
+    if (converter != null) {
+      return converter(html: htmlDocument, format: format);
     }
+    return Printing.convertHtml(html: htmlDocument, format: format);
+  }
 
-    for (var index = 0; index < chapters.length; index++) {
-      final chapter = chapters[index];
-      final body = _markdownWidgets(chapter.body, regular: regular, bold: bold);
-      document.addPage(
-        pw.MultiPage(
-          pageFormat: PdfPageFormat.a4,
-          margin: const pw.EdgeInsets.fromLTRB(42, 42, 42, 38),
-          theme: _theme(regular, bold),
-          textDirection: pw.TextDirection.rtl,
-          maxPages: 200,
-          header: (context) => pw.Align(
-            alignment: pw.Alignment.centerRight,
-            child: pw.Text(
-              title,
-              textDirection: pw.TextDirection.rtl,
-              maxLines: 1,
-              style: pw.TextStyle(
-                font: regular,
-                fontSize: 8,
-                color: PdfColor(.38, .43, .5),
-              ),
-            ),
-          ),
-          footer: (context) => pw.Align(
-            alignment: pw.Alignment.center,
-            child: pw.Text(
-              '${context.pageNumber} / ${context.pagesCount}',
-              style: pw.TextStyle(font: regular, fontSize: 8),
-            ),
-          ),
-          build: (_) => [
-            if (chapters.length > 1)
-              pw.Padding(
-                padding: const pw.EdgeInsets.only(bottom: 8),
-                child: pw.Text(
-                  '${index + 1}. ${chapter.title}',
-                  textDirection: pw.TextDirection.rtl,
-                  textAlign: pw.TextAlign.right,
-                  style: pw.TextStyle(
-                    font: bold,
-                    fontSize: 18,
-                    color: PdfColor(.1, .27, .43),
-                  ),
-                ),
-              ),
-            ...body,
-          ],
-        ),
-      );
+  /// Detects whether the generated report body is predominantly English
+  /// (`Latin / (Latin + Arabic) > 0.60`), ignoring the initial user prompt.
+  static bool isEnglishReport(String markdown) {
+    final latin = RegExp(r'[A-Za-z]').allMatches(markdown).length;
+    final arabic = _arabicChars.allMatches(markdown).length;
+    final total = latin + arabic;
+    if (total == 0) return false;
+    return (latin / total) > 0.60;
+  }
+
+  /// Resolves the document title. When the report body is English, extracts
+  /// the first `# ` H1 heading (outside fenced code blocks) and strips any
+  /// stray Arabic characters instead of falling back to an Arabic prompt title.
+  static String resolveReportTitle(String fallbackTitle, String markdown) {
+    final isEn = isEnglishReport(markdown);
+    if (isEn) {
+      final h1 = _firstTopLevelHeading(markdown);
+      if (h1 != null) {
+        final cleaned = h1
+            .replaceAll(_arabicChars, '')
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
+        if (cleaned.length >= 3) return sanitizeTextForPdf(cleaned);
+      }
+      final fallbackClean = fallbackTitle
+          .replaceAll(_arabicChars, '')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      return fallbackClean.isNotEmpty
+          ? sanitizeTextForPdf(fallbackClean)
+          : 'Academic Research Report';
     }
-    return document.save();
+    return sanitizeTextForPdf(fallbackTitle);
+  }
+
+  static String? _firstTopLevelHeading(String markdown) {
+    final lines = markdown.replaceAll('\r\n', '\n').split('\n');
+    var inCodeBlock = false;
+    for (final line in lines) {
+      final trimmed = line.trimLeft();
+      if (trimmed.startsWith('```')) {
+        inCodeBlock = !inCodeBlock;
+        continue;
+      }
+      if (inCodeBlock) continue;
+      final match = RegExp(r'^#\s+(.+)$').firstMatch(trimmed);
+      if (match != null) {
+        return match
+            .group(1)!
+            .replaceAll(RegExp(r'\*\*|__|`'), '')
+            .replaceAll(RegExp(r'^Research Plan\s*[:：]\s*', caseSensitive: false), '')
+            .trim();
+      }
+    }
+    return null;
+  }
+
+  /// Estimates page count for display badges (~320 words per formatted A4 page).
+  static int estimatePageCount(String markdown) {
+    final words = markdown
+        .split(RegExp(r'\s+'))
+        .where((w) => w.trim().isNotEmpty)
+        .length;
+    if (words == 0) return 1;
+    final bodyPages = (words / 320).ceil();
+    return bodyPages + 2; // cover + table of contents
+  }
+
+  /// Extracts a concise 150–220 word executive abstract from the report body
+  /// for quick reading inside the chat card without dumping the full paper.
+  static String extractExecutiveAbstract(
+    String markdown, {
+    int maxWords = 200,
+  }) {
+    final cleaned = sanitizeTextForPdf(
+      markdown
+          .replaceAll(RegExp(r'```[\s\S]*?```'), ' ')
+          .replaceAll(RegExp(r'\|[^\n]+\|'), ' '),
+    );
+    final lines = cleaned.split('\n');
+    final paragraphs = <String>[];
+    var inAbstract = false;
+    for (final rawLine in lines) {
+      final line = rawLine.trim();
+      if (line.isEmpty) continue;
+      if (RegExp(r'^#{1,4}\s*(?:.*abstract|.*ملخص)', caseSensitive: false)
+          .hasMatch(line)) {
+        inAbstract = true;
+        continue;
+      }
+      if (line.startsWith('#')) {
+        if (inAbstract && paragraphs.isNotEmpty) break;
+        continue;
+      }
+      if (line.startsWith('---') ||
+          RegExp(r'^\[\d+\]\s').hasMatch(line) ||
+          line.startsWith('>')) {
+        continue;
+      }
+      paragraphs.add(line);
+      final currentWords = paragraphs
+          .join(' ')
+          .split(RegExp(r'\s+'))
+          .where((w) => w.isNotEmpty)
+          .length;
+      if (currentWords >= maxWords) break;
+    }
+    final combined = paragraphs.join(' ').trim();
+    if (combined.isEmpty) return '';
+    final words = combined.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
+    if (words.length <= maxWords) return words.join(' ');
+    return '${words.take(maxWords).join(' ')}…';
   }
 
   static bool containsSlides(String markdown) =>
@@ -302,8 +225,9 @@ class ResearchExportService {
   }
 
   /// Splits a long research document into chapters on level-1/2 headings so
-  /// the PDF can start every chapter on a fresh page and build a table of
-  /// contents for 20-30+ page documents.
+  /// the document can start every chapter on a fresh page and build a clean
+  /// Table of Contents. Tracks fenced code blocks (` ``` `) so `#` comments
+  /// inside code never enter the Table of Contents.
   static List<({String title, String body})> splitChapters(String markdown) {
     final normalized = markdown.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
     final lines = normalized.split('\n');
@@ -320,7 +244,7 @@ class ResearchExportService {
       final t = (currentTitle ?? '').trim();
       chapters.add((
         title: t.isEmpty
-            ? (_isPredominantlyEnglish(content) ? 'Introduction' : 'مقدمة')
+            ? (isEnglishReport(content) ? 'Introduction' : 'مقدمة')
             : t,
         body: content,
       ));
@@ -348,184 +272,39 @@ class ResearchExportService {
     }
     flush();
     if (chapters.isEmpty) {
-      final fallbackTitle = _isPredominantlyEnglish(normalized)
-          ? 'Content'
-          : 'المحتوى';
+      final fallbackTitle = isEnglishReport(normalized) ? 'Content' : 'المحتوى';
       return [(title: fallbackTitle, body: normalized.trim())];
     }
     return chapters;
   }
 
-  static pw.ThemeData _theme(pw.Font regular, pw.Font bold) =>
-      pw.ThemeData.withFont(base: regular, bold: bold);
-
-  static Future<pw.Font> _loadCairoFont(String name) async {
-    try {
-      final data = await rootBundle.load('assets/fonts/$name');
-      return pw.Font.ttf(
-        data.buffer.asByteData(data.offsetInBytes, data.lengthInBytes),
-      );
-    } on FlutterError catch (error) {
-      throw StateError('تعذر تحميل خط Cairo المضمّن ($name): $error');
-    }
-  }
-
-  static List<pw.Widget> _markdownWidgets(
-    String markdown, {
-    required pw.Font regular,
-    required pw.Font bold,
-    bool slideMode = false,
-  }) {
-    final document = md.Document(extensionSet: md.ExtensionSet.gitHubFlavored);
-    final nodes = document.parseLines(const LineSplitter().convert(markdown));
-    return [
-      for (final node in nodes)
-        if (node is md.Element)
-          ..._elementWidgets(
-            node,
-            regular: regular,
-            bold: bold,
-            slideMode: slideMode,
-          )
-        else if (node is md.Text && node.text.trim().isNotEmpty)
-          _paragraph(node.text, regular),
-    ];
-  }
-
-  static List<pw.Widget> _elementWidgets(
-    md.Element element, {
-    required pw.Font regular,
-    required pw.Font bold,
-    required bool slideMode,
-  }) {
-    final text = _plainText(element).trim();
-    if (text.isEmpty && element.tag != 'hr') return const [];
-    switch (element.tag) {
-      case 'h1':
-      case 'h2':
-      case 'h3':
-      case 'h4':
-        final size = element.tag == 'h1'
-            ? 18.0
-            : element.tag == 'h2'
-            ? 16.0
-            : 13.0;
-        return [
-          pw.Padding(
-            padding: const pw.EdgeInsets.only(top: 10, bottom: 6),
-            child: pw.Text(
-              text,
-              textDirection: pw.TextDirection.rtl,
-              textAlign: pw.TextAlign.right,
-              style: pw.TextStyle(
-                font: bold,
-                fontSize: slideMode ? size * .82 : size,
-                color: PdfColor(.1, .27, .43),
-              ),
-            ),
-          ),
-        ];
-      case 'p':
-        return [_paragraph(text, regular, slideMode: slideMode)];
-      case 'blockquote':
-        return [
-          pw.Container(
-            padding: const pw.EdgeInsets.fromLTRB(10, 5, 10, 5),
-            decoration: pw.BoxDecoration(
-              border: pw.Border(
-                right: pw.BorderSide(
-                  color: PdfColor(.32, .49, .63),
-                  width: 2.5,
-                ),
-              ),
-            ),
-            child: pw.Text(
-              text,
-              textDirection: pw.TextDirection.rtl,
-              textAlign: pw.TextAlign.right,
-              style: pw.TextStyle(
-                font: regular,
-                fontSize: slideMode ? 9 : 10,
-                lineSpacing: 4,
-                color: PdfColor(.18, .35, .5),
-              ),
-            ),
-          ),
-        ];
-      case 'pre':
-        final codeLines = text.split('\n');
-        const chunkSize = 14;
-        return [
-          for (var i = 0; i < codeLines.length; i += chunkSize)
-            pw.Container(
-              width: double.infinity,
-              padding: const pw.EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-              decoration: pw.BoxDecoration(
-                color: PdfColor(.95, .96, .98),
-                borderRadius: pw.BorderRadius.circular(2),
-              ),
-              child: pw.Text(
-                codeLines
-                    .sublist(
-                      i,
-                      (i + chunkSize) < codeLines.length
-                          ? (i + chunkSize)
-                          : codeLines.length,
-                    )
-                    .join('\n'),
-                textDirection: pw.TextDirection.ltr,
-                textAlign: pw.TextAlign.left,
-                style: pw.TextStyle(
-                  font: regular,
-                  fontSize: slideMode ? 7 : 8,
-                  lineSpacing: 2,
-                ),
-              ),
-            ),
-        ];
-      case 'ul':
-      case 'ol':
-        final ordered = element.tag == 'ol';
-        final items = element.children?.whereType<md.Element>() ?? const [];
-        return [
-          for (var index = 0; index < items.length; index++)
-            if (items.elementAt(index).tag == 'li')
-              pw.Text(
-                '${ordered ? '${index + 1}.' : '•'}  ${_plainText(items.elementAt(index)).trim()}',
-                textDirection: pw.TextDirection.rtl,
-                textAlign: pw.TextAlign.right,
-                style: pw.TextStyle(
-                  font: regular,
-                  fontSize: slideMode ? 9 : 10,
-                  lineSpacing: 3,
-                ),
-              ),
-        ];
-      case 'table':
-        final table = _tableWidget(element, regular, bold, slideMode);
-        return table == null ? [] : [table];
-      case 'hr':
-        return [
-          pw.Padding(
-            padding: const pw.EdgeInsets.symmetric(vertical: 8),
-            child: pw.Container(
-              height: 0.7,
-              color: PdfColor(.75, .79, .84),
-            ),
-          ),
-        ];
-      default:
-        return [_paragraph(text, regular, slideMode: slideMode)];
-    }
-  }
-
-  static bool _isPredominantlyEnglish(String text) {
-    final latin = RegExp(r'[A-Za-z]').allMatches(text).length;
-    final arabic = RegExp(r'[\u0600-\u06FF]').allMatches(text).length;
-    return latin > arabic && latin > 0;
-  }
-
+  /// Cleans LaTeX math to readable Unicode outside fenced code blocks,
+  /// processing `\left` / `\right` BEFORE `\le` so `<=ft(` never occurs.
   static String sanitizeTextForPdf(String text) {
+    final fencePattern = RegExp(r'```[\s\S]*?```');
+    final buffer = StringBuffer();
+    var cursor = 0;
+    for (final match in fencePattern.allMatches(text)) {
+      if (match.start > cursor) {
+        buffer.write(_sanitizeProseSegment(text.substring(cursor, match.start)));
+      }
+      // Preserve code block content verbatim (except HTML entity decoding)
+      buffer.write(
+        match
+            .group(0)!
+            .replaceAll('&lt;', '<')
+            .replaceAll('&gt;', '>')
+            .replaceAll('&amp;', '&'),
+      );
+      cursor = match.end;
+    }
+    if (cursor < text.length) {
+      buffer.write(_sanitizeProseSegment(text.substring(cursor)));
+    }
+    return buffer.toString().trim();
+  }
+
+  static String _sanitizeProseSegment(String text) {
     var out = text
         .replaceAll('&quot;', '"')
         .replaceAll('&amp;', '&')
@@ -534,16 +313,19 @@ class ResearchExportService {
         .replaceAll('&#39;', "'")
         .replaceAll('&apos;', "'")
         .replaceAll('&nbsp;', ' ')
-        // Normalize Unicode dashes & non-breaking hyphens that render as ☒ in Cairo
-        .replaceAll(RegExp(r'[\u2010\u2011\u2012\u2013\u2014\u2212]'), '-')
-        // Normalize non-breaking / zero-width spaces
+        // Normalize zero-width spaces and BOM
         .replaceAll('\u00A0', ' ')
         .replaceAll(RegExp(r'[\u200B\u200C\u200D\uFEFF]'), '')
-        // Strip unsupported emoji/pictograph Unicode ranges
-        .replaceAll(
-          RegExp(r'[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]', unicode: true),
-          '',
-        )
+        // Convert matrix environments cleanly before stripping delimiters
+        .replaceAll(RegExp(r'\\begin\{[bpvVB]?matrix\}'), '[')
+        .replaceAll(RegExp(r'\\end\{[bpvVB]?matrix\}'), ']')
+        .replaceAll(RegExp(r'\\begin\{cases\}'), '{')
+        .replaceAll(RegExp(r'\\end\{cases\}'), '}')
+        .replaceAll(RegExp(r'\\begin\{(?:align|equation|gather)\*?\}'), '')
+        .replaceAll(RegExp(r'\\end\{(?:align|equation|gather)\*?\}'), '')
+        // Process \left and \right BEFORE \le / \ge so `<=ft(` never occurs!
+        .replaceAll(r'\left', '')
+        .replaceAll(r'\right', '')
         // Strip raw LaTeX delimiters
         .replaceAll(r'$$', '')
         .replaceAll(r'\[', '')
@@ -551,275 +333,401 @@ class ResearchExportService {
         .replaceAll(r'\(', '')
         .replaceAll(r'\)', '')
         .replaceAll(r'$', '');
+
     // Unwrap common LaTeX formatting macros to their inner text
     out = out.replaceAllMapped(
       RegExp(
-        r'\\(?:mathbf|boldsymbol|mathrm|text|mathcal|mathbb)\{([^{}]+)\}',
+        r'\\(?:mathbf|boldsymbol|mathrm|text|mathcal|mathbb|operatorname|hat|tilde|bar|vec|overline|underline)\{([^{}]+)\}',
       ),
-      (m) => m.group(1) ?? '',
+      (m) {
+        final full = m.group(0) ?? '';
+        final inner = m.group(1) ?? '';
+        if (full.startsWith(r'\hat{R}')) return 'R̂';
+        if (full.startsWith(r'\hat{')) return '$inner̂';
+        return inner;
+      },
     );
     // Convert \frac{a}{b} -> (a)/(b)
     out = out.replaceAllMapped(
       RegExp(r'\\frac\{([^{}]+)\}\{([^{}]+)\}'),
       (m) => '(${m.group(1)})/(${m.group(2)})',
     );
-    // Convert LaTeX Greek letters and math macros to Cairo-safe ASCII
-    const latexMap = <String, String>{
-      r'\varepsilon': 'eps',
-      r'\epsilon': 'eps',
-      r'\varphi': 'phi',
-      r'\alpha': 'alpha',
-      r'\beta': 'beta',
-      r'\gamma': 'gamma',
-      r'\delta': 'delta',
-      r'\zeta': 'zeta',
-      r'\theta': 'theta',
-      r'\kappa': 'kappa',
-      r'\mu': 'mu',
-      r'\eta': 'eta',
-      r'\tau': 'tau',
-      r'\omega': 'omega',
-      r'\sigma': 'sigma',
-      r'\Sigma': 'Sigma',
-      r'\phi': 'phi',
-      r'\psi': 'psi',
-      r'\pi': 'pi',
-      r'\sum': 'Sum',
-      r'\int': 'Int',
-      r'\infty': 'inf',
-      r'\approx': '~=',
-      r'\leq': '<=',
-      r'\le': '<=',
-      r'\geq': '>=',
-      r'\ge': '>=',
-      r'\neq': '!=',
-      r'\sim': '~',
-      r'\propto': 'propto',
-      r'\cdot': '*',
-      r'\otimes': '(x)',
-      r'\circ': 'o',
-      r'\mid': '|',
-      r'^\top': '^T',
-      r'\top': 'T',
-      r'\times': 'x',
-      r'\pm': '+/-',
-      r'\in': 'in',
-      r'\partial': 'd',
-      r'\nabla': 'grad',
-      r'\mathcal{O}': 'O',
-      r'\hat{R}': 'R_hat',
-      r'\left': '',
-      r'\right': '',
-      r'\quad': ' ',
-      r'\ldots': '...',
-      r'\dots': '...',
-      r'\text{N}': 'N',
-      r'\mathbb{I}': 'I',
-    };
-    latexMap.forEach((latex, ascii) {
-      out = out.replaceAll(latex, ascii);
-    });
-    // Strip any residual unsupported Unicode Greek / math operator glyphs
-    out = out
-        .replaceAll(RegExp(r'[\u0370-\u03FF]'), '')
-        .replaceAll(RegExp(r'[\u2200-\u22FF]'), ' ');
-    return out.trim();
+    // Convert \sqrt{a} -> √(a)
+    out = out.replaceAllMapped(
+      RegExp(r'\\sqrt\{([^{}]+)\}'),
+      (m) => '√(${m.group(1)})',
+    );
+
+    // Ordered replacement list: longer commands MUST precede shorter prefixes!
+    const latexReplacements = <(String, String)>[
+      // Greek letters (longer names first)
+      (r'\varepsilon', 'ε'),
+      (r'\vartheta', 'θ'),
+      (r'\varphi', 'φ'),
+      (r'\epsilon', 'ε'),
+      (r'\lambda', 'λ'),
+      (r'\Lambda', 'Λ'),
+      (r'\alpha', 'α'),
+      (r'\beta', 'β'),
+      (r'\gamma', 'γ'),
+      (r'\Gamma', 'Γ'),
+      (r'\delta', 'δ'),
+      (r'\Delta', 'Δ'),
+      (r'\theta', 'θ'),
+      (r'\Theta', 'Θ'),
+      (r'\kappa', 'κ'),
+      (r'\sigma', 'σ'),
+      (r'\Sigma', 'Σ'),
+      (r'\omega', 'ω'),
+      (r'\Omega', 'Ω'),
+      (r'\zeta', 'ζ'),
+      (r'\eta', 'η'),
+      (r'\tau', 'τ'),
+      (r'\phi', 'φ'),
+      (r'\Phi', 'Φ'),
+      (r'\psi', 'ψ'),
+      (r'\Psi', 'Ψ'),
+      (r'\rho', 'ρ'),
+      (r'\mu', 'μ'),
+      (r'\nu', 'ν'),
+      (r'\xi', 'ξ'),
+      (r'\pi', 'π'),
+      (r'\Pi', 'Π'),
+      (r'\chi', 'χ'),
+      // Relations & operators (longer commands first)
+      (r'\notin', '∉'),
+      (r'\subseteq', '⊆'),
+      (r'\subset', '⊂'),
+      (r'\supseteq', '⊇'),
+      (r'\supset', '⊃'),
+      (r'\approx', '≈'),
+      (r'\equiv', '≡'),
+      (r'\propto', '∝'),
+      (r'\infty', '∞'),
+      (r'\otimes', '⊗'),
+      (r'\oplus', '⊕'),
+      (r'\partial', '∂'),
+      (r'\nabla', '∇'),
+      (r'\forall', '∀'),
+      (r'\exists', '∃'),
+      (r'\ldots', '…'),
+      (r'\cdots', '⋯'),
+      (r'\dots', '…'),
+      (r'\quad', ' '),
+      (r'\qquad', '  '),
+      (r'\times', '×'),
+      (r'\cdot', '·'),
+      (r'\circ', '∘'),
+      (r'\prod', '∏'),
+      (r'\sum', '∑'),
+      (r'\int', '∫'),
+      (r'\leq', '≤'),
+      (r'\geq', '≥'),
+      (r'\neq', '≠'),
+      (r'\ll', '≪'),
+      (r'\gg', '≫'),
+      (r'\le', '≤'),
+      (r'\ge', '≥'),
+      (r'\ne', '≠'),
+      (r'\pm', '±'),
+      (r'\mp', '∓'),
+      (r'\in', '∈'),
+      (r'\to', '→'),
+      (r'\rightarrow', '→'),
+      (r'\leftarrow', '←'),
+      (r'\Rightarrow', '⇒'),
+      (r'\Leftrightarrow', '⇔'),
+      (r'\sim', '∼'),
+      (r'\mid', '|'),
+      (r'^\top', 'ᵀ'),
+      (r'^T', 'ᵀ'),
+      (r'\top', 'ᵀ'),
+      (r'\mathcal{O}', 'O'),
+      (r'\hat{R}', 'R̂'),
+    ];
+    for (final (latex, unicode) in latexReplacements) {
+      out = out.replaceAll(latex, unicode);
+    }
+    return out;
   }
 
-  static pw.Widget _paragraph(
-    String text,
-    pw.Font font, {
-    bool slideMode = false,
+  /// Cleans and normalizes the bibliography section inside Markdown before
+  /// rendering HTML/PDF/Word. When [isEnglish] is true:
+  /// - Filters out sources containing Arabic characters (`[\u0600-\u06FF]`) or `/ar/` URLs.
+  /// - Re-numbers remaining sources sequentially starting at `[1]`.
+  /// - Ensures each URL is rendered ONCE cleanly on its own line.
+  static String normalizeReferencesSection(
+    String markdown, {
+    required bool isEnglish,
   }) {
-    final clean = sanitizeTextForPdf(text);
-    final isLtr = _isPredominantlyEnglish(clean);
-    return pw.Text(
-      clean,
-      textDirection: isLtr ? pw.TextDirection.ltr : pw.TextDirection.rtl,
-      textAlign: isLtr ? pw.TextAlign.left : pw.TextAlign.right,
-      style: pw.TextStyle(
-        font: font,
-        fontSize: slideMode ? 10 : 11,
-        lineSpacing: slideMode ? 2 : 4,
-      ),
+    final refHeaderPattern = RegExp(
+      r'\n{0,3}(?:---\s*\n+)?#{1,4}\s*(?:📚\s*)?(?:قائمة\s+)?(?:المصادر\s+والمراجع|المراجع\s+والمصادر|المصادر|المراجع|References\s*&\s*Verified\s*Sources|References|Bibliography|Works\s+Cited)[^\n]*\n([\s\S]*)$',
+      caseSensitive: false,
     );
+    final match = refHeaderPattern.firstMatch(markdown);
+    if (match == null) return markdown;
+
+    final body = markdown.substring(0, match.start).trimRight();
+    final rawRefs = (match.group(1) ?? '').trim();
+    if (rawRefs.isEmpty) return body;
+
+    final entryBlocks = rawRefs
+        .split(RegExp(r'\n{2,}'))
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+
+    final entries = <String>[];
+    final seenUrls = <String>{};
+
+    for (final block in entryBlocks) {
+      // Split single-line markdown list if multiple entries share one block
+      final rawLines = block.split('\n');
+      final normalizedLines = <String>[];
+      for (final line in rawLines) {
+        final trimmed = line.trim();
+        if (trimmed.isEmpty) continue;
+        normalizedLines.add(trimmed);
+      }
+      var joined = normalizedLines.join(' ').trim();
+      if (joined.isEmpty) continue;
+
+      if (isEnglish) {
+        if (_arabicChars.hasMatch(joined) ||
+            RegExp(r'https?://[^/\s]+/ar/', caseSensitive: false)
+                .hasMatch(joined)) {
+          continue;
+        }
+      }
+
+      // Strip leading numbering `[1]`, `- `, `1.`
+      joined = joined
+          .replaceFirst(RegExp(r'^(?:\[\d+\]|\d+[.)]|[-*•])\s*'), '')
+          .trim();
+
+      // Extract URL once
+      String? url;
+      final mdLinkMatch =
+          RegExp(r'\[([^\]]*)\]\((https?://[^)\s]+)\)').firstMatch(joined);
+      if (mdLinkMatch != null) {
+        url = ResearchText.decodeUrl(mdLinkMatch.group(2)!.trim());
+        joined = joined
+            .replaceAll(
+              RegExp(r'\[([^\]]*)\]\(https?://[^)\s]+\)'),
+              '',
+            )
+            .trim();
+      } else {
+        final plainUrlMatch =
+            RegExp(r'\(?(https?://[^\s)]+)\)?').firstMatch(joined);
+        if (plainUrlMatch != null) {
+          url = ResearchText.decodeUrl(plainUrlMatch.group(1)!.trim());
+          joined = joined
+              .replaceAll(RegExp(r'\(?https?://[^\s)]+\)?'), '')
+              .trim();
+        }
+      }
+
+      if (url != null) {
+        if (!seenUrls.add(url.toLowerCase())) continue;
+      }
+      joined = joined.replaceAll(RegExp(r'\s+'), ' ').trim();
+      if (joined.isEmpty && url == null) continue;
+
+      final num = entries.length + 1;
+      if (url != null) {
+        entries.add('[$num] $joined\n$url');
+      } else {
+        entries.add('[$num] $joined');
+      }
+    }
+
+    if (entries.isEmpty) return body;
+    final heading = isEnglish
+        ? '## References & Verified Sources'
+        : '## قائمة المصادر والمراجع الموثقة';
+    return '$body\n\n---\n\n$heading\n\n${entries.join('\n\n')}';
   }
 
-  static pw.Widget? _tableWidget(
-    md.Element element,
-    pw.Font regular,
-    pw.Font bold,
-    bool slideMode,
-  ) {
-    final sections =
-        element.children?.whereType<md.Element>().where(
-          (child) => child.tag == 'thead' || child.tag == 'tbody',
-        ) ??
-        const <md.Element>[];
-    final rows = <({bool header, pw.TableRow row})>[];
-    for (final section in sections) {
-      final sectionRows =
-          section.children?.whereType<md.Element>().where(
-            (child) => child.tag == 'tr',
-          ) ??
-          const <md.Element>[];
-      for (final row in sectionRows) {
-        final cells =
-            row.children?.whereType<md.Element>().where(
-              (child) => child.tag == 'th' || child.tag == 'td',
-            ) ??
-            const <md.Element>[];
-        final isHeader = section.tag == 'thead';
-        rows.add((
-          header: isHeader,
-          row: pw.TableRow(
-            decoration: isHeader
-                ? pw.BoxDecoration(color: PdfColor(.88, .92, .97))
-                : null,
-            children: [
-              for (final cell in cells)
-                () {
-                  final cellText = _plainText(cell).trim();
-                  final isLtr = _isPredominantlyEnglish(cellText);
-                  return pw.Container(
-                    padding: const pw.EdgeInsets.all(5),
-                    child: pw.Text(
-                      cellText,
-                      textDirection: isLtr
-                          ? pw.TextDirection.ltr
-                          : pw.TextDirection.rtl,
-                      textAlign: isLtr ? pw.TextAlign.left : pw.TextAlign.right,
-                      style: pw.TextStyle(
-                        font: isHeader ? bold : regular,
-                        fontSize: slideMode ? 7 : 8,
-                      ),
-                    ),
-                  );
-                }(),
-            ],
-          ),
-        ));
-      }
-    }
-    if (rows.isEmpty) return null;
-    final header = rows.where((row) => row.header).map((row) => row.row).toList();
-    final body = rows.where((row) => !row.header).map((row) => row.row).toList();
-    final chunks = <pw.Widget>[];
-    const perChunk = 9;
+  static String buildWordHtml(String title, String markdown) =>
+      buildDocumentHtml(title, markdown, landscapeSlides: false);
 
-    if (body.isEmpty) {
-      chunks.add(_pdfTable(header));
-    } else {
-      for (var start = 0; start < body.length; start += perChunk) {
-        final end = (start + perChunk).clamp(0, body.length);
-        chunks.add(
-          _pdfTable([
-            ...header,
-            ...body.sublist(start, end),
-          ]),
-        );
-        if (end < body.length) chunks.add(pw.SizedBox(height: 6));
-      }
-    }
-    return pw.Column(
-      crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-      children: chunks,
+  /// Unified HTML/CSS template shared by both PDF (`Printing.convertHtml`)
+  /// and Word (`.doc`) exports.
+  static String buildDocumentHtml(
+    String title,
+    String markdown, {
+    bool landscapeSlides = false,
+  }) {
+    final isEn = isEnglishReport(markdown);
+    final resolvedTitle = resolveReportTitle(title, markdown);
+    final cleanMarkdown = sanitizeTextForPdf(
+      normalizeReferencesSection(markdown, isEnglish: isEn),
     );
-  }
-
-  static pw.Widget _pdfTable(List<pw.TableRow> rows) => pw.Table(
-    defaultColumnWidth: const pw.FlexColumnWidth(),
-    border: pw.TableBorder.all(color: PdfColor(.68, .72, .77), width: .5),
-    children: rows,
-  );
-
-  static String _plainText(md.Node node) {
-    if (node is md.Text) return sanitizeTextForPdf(node.text);
-    if (node is! md.Element) return '';
-    if (node.tag == 'br') return '\n';
-    final children = node.children?.map(_plainText).join() ?? '';
-    final uri = node.attributes['href'];
-    if (node.tag == 'a' && uri is String) {
-      final decoded = ResearchText.decodeUrl(uri);
-      if (children.contains(decoded) || children.trim() == decoded.trim()) {
-        return children;
-      }
-      return '$children ($decoded)';
-    }
-    return children;
-  }
-
-  static String _formatDate(DateTime date) =>
-      '${date.year}/${date.month.toString().padLeft(2, '0')}/'
-      '${date.day.toString().padLeft(2, '0')}';
-
-
-  static String buildWordHtml(String title, String markdown) {
-    final cleanMarkdown = sanitizeTextForPdf(markdown);
-    final cleanTitle = sanitizeTextForPdf(title);
-    final chapters = splitChapters(cleanMarkdown);
-    final isEn = _isPredominantlyEnglish('$cleanTitle\n$cleanMarkdown');
     final dir = isEn ? 'ltr' : 'rtl';
     final lang = isEn ? 'en' : 'ar';
     final align = isEn ? 'left' : 'right';
     final borderSide = isEn ? 'border-left' : 'border-right';
     final marginSide = isEn ? 'margin-left' : 'margin-right';
+    final pageSize = landscapeSlides ? 'A4 landscape' : 'A4';
+
+    if (landscapeSlides && containsSlides(cleanMarkdown)) {
+      final slidesHtml = StringBuffer();
+      for (final slide in splitSlides(cleanMarkdown)) {
+        slidesHtml
+          ..writeln('<section class="slide">')
+          ..writeln('<h1>${_escapeHtml(slide.title)}</h1>')
+          ..writeln(_postProcessHtml(_sanitizeHtml(_markdownToHtml(slide.body))))
+          ..writeln('</section>');
+      }
+      return _wrapHtmlDocument(
+        lang: lang,
+        dir: dir,
+        align: align,
+        borderSide: borderSide,
+        marginSide: marginSide,
+        pageSize: pageSize,
+        title: resolvedTitle,
+        isEn: isEn,
+        bodyContent: slidesHtml.toString(),
+      );
+    }
+
+    final chapters = splitChapters(cleanMarkdown);
     final body = StringBuffer();
     for (var index = 0; index < chapters.length; index++) {
       final chapter = chapters[index];
       body
-        ..writeln('<div style="page-break-before: always;"></div>')
+        ..writeln('<div class="chapter-break"></div>')
         ..writeln('<h2>${index + 1}. ${_escapeHtml(chapter.title)}</h2>')
-        ..writeln(_sanitizeHtml(_markdownToHtml(chapter.body)));
+        ..writeln(_postProcessHtml(_sanitizeHtml(_markdownToHtml(chapter.body))));
     }
-    final contents = StringBuffer()
-      ..writeln('<div style="page-break-before: always;"></div>')
-      ..writeln('<h1>${isEn ? 'Table of Contents' : 'فهرس المحتويات'}</h1>')
-      ..writeln('<ol>');
-    for (final chapter in chapters) {
-      contents.writeln('<li>${_escapeHtml(chapter.title)}</li>');
+
+    final contents = StringBuffer();
+    if (chapters.length > 1) {
+      contents
+        ..writeln('<div class="chapter-break"></div>')
+        ..writeln('<h1>${isEn ? 'Table of Contents' : 'فهرس المحتويات'}</h1>')
+        ..writeln('<ol class="toc">');
+      for (final chapter in chapters) {
+        contents.writeln('<li dir="auto">${_escapeHtml(chapter.title)}</li>');
+      }
+      contents.writeln('</ol>');
     }
-    contents.writeln('</ol>');
-    return '''<!doctype html>
+
+    final cover = '''
+<div class="cover">
+  <div class="cover-card">
+    <h1>${_escapeHtml(resolvedTitle)}</h1>
+    <p class="subtitle">${isEn ? 'Prepared by Zakerly Research Engine' : 'بحث موثق من إعداد ذاكرلي'}</p>
+    <p class="date">${_formatDate(DateTime.now())}</p>
+  </div>
+</div>
+''';
+
+    return _wrapHtmlDocument(
+      lang: lang,
+      dir: dir,
+      align: align,
+      borderSide: borderSide,
+      marginSide: marginSide,
+      pageSize: pageSize,
+      title: resolvedTitle,
+      isEn: isEn,
+      bodyContent: '$cover\n${contents.toString()}\n${body.toString()}',
+    );
+  }
+
+  static String _wrapHtmlDocument({
+    required String lang,
+    required String dir,
+    required String align,
+    required String borderSide,
+    required String marginSide,
+    required String pageSize,
+    required String title,
+    required bool isEn,
+    required String bodyContent,
+  }) =>
+      '''<!doctype html>
 <html lang="$lang" dir="$dir">
 <head>
   <meta charset="utf-8">
   <meta name="ProgId" content="Word.Document">
   <meta name="Generator" content="${isEn ? 'Zakerly Research Engine' : 'ذاكرلي'}">
-  <title>${_escapeHtml(cleanTitle)}</title>
+  <title>${_escapeHtml(title)}</title>
   <style>
-    @page { size: A4; margin: 2cm; mso-page-orientation: portrait; }
-    body { direction: $dir; text-align: $align; font-family: Cairo, Arial, sans-serif; line-height: 1.9; font-size: 12pt; }
-    .cover { text-align: center; padding-top: 6cm; page-break-after: always; }
-    .cover h1 { font-size: 30pt; color: #17365d; margin-bottom: 12pt; }
-    .cover p { color: #475569; font-size: 12pt; }
-    h1, h2, h3 { color: #17365d; page-break-after: avoid; }
-    h2 { font-size: 18pt; border-bottom: 1pt solid #c7d2fe; padding-bottom: 4pt; }
-    table { border-collapse: collapse; width: 100%; direction: $dir; margin: 8pt 0; }
-    th, td { border: 1px solid #8b98a9; padding: 7px 10px; vertical-align: top; }
-    th { background: #e8eef5; }
-    pre, code { font-family: Consolas, monospace; direction: ltr; text-align: left; }
-    blockquote { $borderSide: 3px solid #527da8; $marginSide: 0; padding: 4px 12px; color: #40566f; }
-    a { color: #0563c1; }
-    li { margin-bottom: 4pt; }
+    @page { size: $pageSize; margin: 18mm 16mm; mso-page-orientation: ${pageSize.contains('landscape') ? 'landscape' : 'portrait'}; }
+    body { direction: $dir; text-align: $align; font-family: Cairo, 'Segoe UI', Arial, sans-serif; line-height: 1.75; font-size: 10.5pt; color: #1e293b; }
+    .cover { text-align: center; padding-top: 4.5cm; page-break-after: always; }
+    .cover-card { border: 1.5pt solid #1e3a5f; border-radius: 10pt; padding: 28pt 24pt; margin: 0 auto; max-width: 85%; background: #f8fafc; }
+    .cover h1 { font-size: 24pt; color: #143252; margin: 0 0 14pt 0; line-height: 1.35; }
+    .cover .subtitle { color: #334155; font-size: 12pt; margin: 0 0 6pt 0; }
+    .cover .date { color: #64748b; font-size: 10pt; margin: 0; }
+    .chapter-break { page-break-before: always; }
+    .slide { page-break-after: always; padding: 14pt; }
+    h1, h2, h3, h4 { color: #143252; page-break-after: avoid; }
+    h2 { font-size: 15.5pt; border-bottom: 1pt solid #cbd5e1; padding-bottom: 4pt; margin-top: 4pt; }
+    h3 { font-size: 12.5pt; margin-top: 12pt; }
+    p, li, blockquote { unicode-bidi: plaintext; }
+    table { border-collapse: collapse; width: 100%; direction: $dir; margin: 10pt 0; font-size: 9pt; page-break-inside: auto; }
+    tr { page-break-inside: avoid; page-break-after: auto; }
+    th, td { border: 0.75pt solid #94a3b8; padding: 6px 8px; vertical-align: top; }
+    th { background: #e8eef5; font-weight: 700; color: #0f2942; }
+    pre { font-family: Consolas, 'Courier New', monospace; direction: ltr; text-align: left; background: #f1f5f9; border: 0.75pt solid #cbd5e1; border-radius: 4pt; padding: 8pt 10pt; font-size: 8.5pt; line-height: 1.45; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
+    code { font-family: Consolas, 'Courier New', monospace; direction: ltr; unicode-bidi: embed; background: #f1f5f9; padding: 1px 3px; border-radius: 2pt; font-size: 9pt; white-space: pre-wrap; }
+    pre code { background: transparent; padding: 0; }
+    blockquote { $borderSide: 3pt solid #3b6ea5; $marginSide: 0; padding: 6pt 12pt; color: #334155; background: #f8fafc; margin-top: 8pt; margin-bottom: 8pt; }
+    a { color: #0b5cad; text-decoration: none; word-break: break-all; }
+    ol.toc li { margin-bottom: 6pt; font-size: 11pt; }
+    li { margin-bottom: 3pt; }
+    hr { border: 0; border-top: 0.75pt solid #cbd5e1; margin: 14pt 0; }
   </style>
 </head>
 <body>
-<div class="cover">
-  <h1>${_escapeHtml(cleanTitle)}</h1>
-  <p>${isEn ? 'Prepared by Zakerly Research Engine' : 'بحث موثق من إعداد ذاكرلي'}</p>
-  <p>${_formatDate(DateTime.now())}</p>
-</div>
-${contents.toString()}
-${body.toString()}
+$bodyContent
 </body>
 </html>''';
+
+  static String _markdownToHtml(String markdown) {
+    // Preserve literal <br> / <br/> tags inside Markdown table cells before
+    // the markdown parser escapes them.
+    const brToken = 'ZAKERLY_BR_TOKEN';
+    final preprocessed = markdown.replaceAll(
+      RegExp(r'<br\s*/?>', caseSensitive: false),
+      brToken,
+    );
+    final rawHtml = md.markdownToHtml(
+      preprocessed,
+      extensionSet: md.ExtensionSet.gitHubFlavored,
+    );
+    return rawHtml.replaceAll(brToken, '<br/>');
   }
 
-  static String _markdownToHtml(String markdown) => md.markdownToHtml(
-    markdown,
-    extensionSet: md.ExtensionSet.gitHubFlavored,
-  );
+  /// Adds `dir="auto"` to text blocks and table cells, and forces `<pre>` to
+  /// `dir="ltr"` with `white-space: pre-wrap`.
+  static String _postProcessHtml(String html) {
+    var out = html;
+    for (final tag in ['p', 'li', 'td', 'th', 'blockquote']) {
+      out = out.replaceAllMapped(
+        RegExp('<$tag(\\s[^>]*)?>', caseSensitive: false),
+        (m) {
+          final attrs = m.group(1) ?? '';
+          if (attrs.toLowerCase().contains('dir=')) return m.group(0)!;
+          return '<$tag dir="auto"$attrs>';
+        },
+      );
+    }
+    out = out.replaceAllMapped(
+      RegExp(r'<pre(\s[^>]*)?>', caseSensitive: false),
+      (m) {
+        final attrs = m.group(1) ?? '';
+        if (attrs.toLowerCase().contains('dir=')) return m.group(0)!;
+        return '<pre dir="ltr"$attrs>';
+      },
+    );
+    return out;
+  }
 
   static String _sanitizeHtml(String html) => html
       .replaceAll(
@@ -844,6 +752,10 @@ ${body.toString()}
         ),
         r'$1="#"',
       );
+
+  static String _formatDate(DateTime date) =>
+      '${date.year}/${date.month.toString().padLeft(2, '0')}/'
+      '${date.day.toString().padLeft(2, '0')}';
 
   static String _safeName(String title) {
     final value = title

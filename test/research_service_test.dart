@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:arabic_ai_tutor/models/research_evidence_drawer.dart';
+import 'package:arabic_ai_tutor/services/research_evidence_engine.dart';
 import 'package:arabic_ai_tutor/services/research_service.dart';
 
 void main() {
@@ -255,6 +257,113 @@ void main() {
     expect(result.provider, 'parallel-writers');
     expect(result.text, contains('الفصل'));
     expect(groqCalls, greaterThanOrEqualTo(3));
+  });
+
+  test('tiered planner builds distinct School, LOW, MID, and 7-section HIGH plans', () {
+    const planner = ResearchPlanner();
+
+    final highPlan = planner.heuristicPlan(
+      topic: 'Bayesian Structural Time Series',
+      pathName: 'academic',
+      depthName: 'high',
+      curriculum: null,
+      chapterCount: 7,
+      questions: planner.buildQuestions(
+        topic: 'Bayesian Structural Time Series',
+        pathName: 'academic',
+        depthName: 'high',
+        curriculum: null,
+      ),
+    );
+    expect(highPlan.chapters, hasLength(7));
+    expect(highPlan.notationContract, isNotEmpty);
+    expect(highPlan.researchQuestions, hasLength(4));
+    expect(
+      highPlan.chapters.first.title,
+      contains('Problem Formulation, Literature Gap & Unified Notation'),
+    );
+    expect(
+      highPlan.toMarkdown(),
+      contains('## 7-Section Conference Paper Outline'),
+    );
+    expect(highPlan.toMarkdown(), contains('Core Research Questions'));
+
+    final midPlan = planner.heuristicPlan(
+      topic: 'Bayesian Structural Time Series',
+      pathName: 'academic',
+      depthName: 'medium',
+      curriculum: null,
+      chapterCount: 5,
+      questions: const [],
+    );
+    expect(midPlan.chapters, hasLength(5));
+
+    final lowPlan = planner.heuristicPlan(
+      topic: 'Bayesian Structural Time Series',
+      pathName: 'academic',
+      depthName: 'low',
+      curriculum: null,
+      chapterCount: 3,
+      questions: const [],
+    );
+    expect(lowPlan.chapters, hasLength(3));
+
+    final schoolPlan = planner.heuristicPlan(
+      topic: 'الطاقة المتجددة',
+      pathName: 'school',
+      depthName: 'medium',
+      curriculum: null,
+      chapterCount: 7,
+      questions: const [],
+    );
+    expect(schoolPlan.chapters, hasLength(7));
+    expect(schoolPlan.chapters.first.title, contains('مقدمة جذابة'));
+  });
+
+  test('filters out non-academic general web pages in Academic HIGH', () {
+    const cards = [
+      ResearchEvidenceCard(
+        number: 1,
+        title: 'Wikipedia article',
+        uri: 'https://en.wikipedia.org/wiki/Bayesian_inference',
+        type: 'web',
+      ),
+      ResearchEvidenceCard(
+        number: 2,
+        title: 'Medium blog post',
+        uri: 'https://medium.com/@author/intro-to-mcmc',
+        type: 'web',
+      ),
+      ResearchEvidenceCard(
+        number: 3,
+        title: 'Peer-reviewed JASA paper',
+        uri: 'https://doi.org/10.1080/01621459.2024.123456',
+        type: 'academic',
+      ),
+    ];
+
+    final filtered = ResearchService.filterAcademicHighCards(cards);
+    expect(filtered, hasLength(1));
+    expect(filtered.single.type, 'academic');
+  });
+
+  test('extracts compact notation and assumptions summary from Sections 1-2', () {
+    const anchor = '''
+## 1. Formulation
+Let y_t = θ_t + γ_t + ε_t where ε_t ~ N(0, σ^2).
+We assume Gaussian innovation noise and stationary seasonal sums.
+
+## 2. Model Specification
+Prior specification: σ ~ Half-Cauchy(0, 1).
+Identifiability condition requires ∑ γ_j = 0 across period S.
+''';
+    final summary = ResearchService.extractNotationAndAssumptions(
+      anchor,
+      isEnglish: true,
+    );
+    expect(summary, contains('LOCKED NOTATION & ASSUMPTIONS'));
+    expect(summary, contains('y_t = θ_t + γ_t + ε_t'));
+    expect(summary, contains('Identifiability condition'));
   });
 }
 

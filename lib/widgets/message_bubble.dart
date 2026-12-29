@@ -10,6 +10,7 @@ import 'package:share_plus/share_plus.dart';
 import '../models/curriculum.dart';
 import '../utils/assistant_text.dart';
 import '../utils/research_text.dart';
+import 'research_progress_tracker.dart';
 
 class MessageBubble extends StatelessWidget {
   final Map<String, dynamic> msg;
@@ -330,6 +331,11 @@ class MessageBubble extends StatelessWidget {
                   ],
                 ),
               )
+            else if (isResearchResponse &&
+                msg['researchDirectPdf'] == true &&
+                msg['researchStatus'] == null &&
+                msg['researchPlanPending'] != true)
+              _buildAcademicDocumentCard(context, msg, colorScheme, isDark)
             else
               () {
                 Offset? doubleTapPos;
@@ -383,7 +389,9 @@ class MessageBubble extends StatelessWidget {
               _buildResearchApprovalGate(context, msg, colorScheme),
             if (isResearchResponse && msg['researchPackage'] is Map)
               _buildResearchPackage(context, msg, colorScheme),
-            if (isResearchResponse && msg['researchSources'] is List)
+            if (isResearchResponse &&
+                msg['researchDirectPdf'] != true &&
+                msg['researchSources'] is List)
               if (msg['researchStatus'] == null &&
                   (msg['researchSources'] as List)
                       .whereType<Map>()
@@ -408,13 +416,16 @@ class MessageBubble extends StatelessWidget {
                     ),
                   ),
                 ),
-            if (isResearchResponse && msg['researchExport'] is Map)
+            if (isResearchResponse &&
+                msg['researchDirectPdf'] != true &&
+                msg['researchExport'] is Map)
               _buildResearchFileCard(
                 context,
                 msg['researchExport'] as Map,
                 colorScheme,
               ),
             if (isResearchResponse &&
+                msg['researchDirectPdf'] != true &&
                 !isStreamingThis &&
                 msg['researchPlanPending'] != true &&
                 text.isNotEmpty)
@@ -1149,6 +1160,307 @@ class MessageBubble extends StatelessWidget {
     );
   }
 
+  Widget _buildAcademicDocumentCard(
+    BuildContext context,
+    Map msg,
+    ColorScheme colorScheme,
+    bool isDark,
+  ) {
+    final title = (msg['researchDocumentTitle'] as String?)?.trim().isNotEmpty == true
+        ? (msg['researchDocumentTitle'] as String).trim()
+        : 'Academic Research Paper';
+    final abstractText = (msg['researchAbstract'] as String?)?.trim().isNotEmpty == true
+        ? (msg['researchAbstract'] as String).trim()
+        : (msg['text'] as String? ?? '').trim();
+    final pageCount = msg['researchPageCount'] as int? ?? 1;
+    final rawSources = msg['researchSources'];
+    final sources = rawSources is List
+        ? rawSources.whereType<Map>().toList(growable: false)
+        : const <Map>[];
+    final verifiedCount = sources
+        .where((s) => s['uri'] is String && (s['uri'] as String).isNotEmpty)
+        .length;
+    final hasPrebuiltPdf =
+        msg['researchExport'] is Map &&
+        (msg['researchExport'] as Map)['format'] == 'pdf' &&
+        (msg['researchExport'] as Map)['path'] is String;
+    final isEn = RegExp(r'[A-Za-z]').allMatches(title).length >
+        RegExp(r'[\u0600-\u06FF]').allMatches(title).length;
+
+    return Container(
+      margin: const EdgeInsets.only(top: 6),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: isDark
+              ? [
+                  colorScheme.surfaceContainerHigh,
+                  colorScheme.primaryContainer.withValues(alpha: 0.25),
+                ]
+              : [
+                  Colors.white,
+                  colorScheme.primaryContainer.withValues(alpha: 0.18),
+                ],
+          begin: AlignmentDirectional.topStart,
+          end: AlignmentDirectional.bottomEnd,
+        ),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: colorScheme.primary.withValues(alpha: 0.3),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: colorScheme.primary.withValues(alpha: 0.08),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // Top Badges Row
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              _docBadge(
+                colorScheme,
+                icon: Icons.workspace_premium_rounded,
+                label: 'Academic HIGH',
+                color: colorScheme.primary,
+              ),
+              _docBadge(
+                colorScheme,
+                icon: Icons.menu_book_rounded,
+                label: '$pageCount صفحة',
+                color: Colors.indigo,
+              ),
+              _docBadge(
+                colorScheme,
+                icon: Icons.verified_rounded,
+                label: '$verifiedCount مصدر موثق',
+                color: Colors.green,
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          // Document Title
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: colorScheme.primary.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(
+                  Icons.picture_as_pdf_rounded,
+                  color: colorScheme.primary,
+                  size: 26,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Directionality(
+                  textDirection: isEn ? TextDirection.ltr : TextDirection.rtl,
+                  child: Text(
+                    title,
+                    style: TextStyle(
+                      fontFamily: 'Cairo',
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w700,
+                      color: colorScheme.onSurface,
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (abstractText.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: colorScheme.surfaceContainerLowest.withValues(alpha: 0.7),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: colorScheme.outlineVariant.withValues(alpha: 0.4),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    isEn ? 'Executive Abstract' : 'الملخص التنفيذي',
+                    style: TextStyle(
+                      fontFamily: 'Cairo',
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: colorScheme.primary,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Directionality(
+                    textDirection: isEn ? TextDirection.ltr : TextDirection.rtl,
+                    child: Text(
+                      abstractText,
+                      style: TextStyle(
+                        fontFamily: 'Cairo',
+                        fontSize: 12.5,
+                        height: 1.55,
+                        color: colorScheme.onSurface.withValues(alpha: 0.88),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 14),
+          // Primary CTA + Secondary Actions
+          FilledButton.icon(
+            onPressed: () =>
+                onResearchAction?.call(hasPrebuiltPdf ? 'share-file' : 'export-pdf'),
+            icon: const Icon(Icons.picture_as_pdf_rounded, size: 20),
+            label: const Text(
+              'تحميل / فتح ملف PDF',
+              style: TextStyle(
+                fontFamily: 'Cairo',
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            style: FilledButton.styleFrom(
+              padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                onPressed: () => onResearchAction?.call('export-word'),
+                icon: const Icon(Icons.description_outlined, size: 18),
+                label: const Text(
+                  'تحميل Word (.doc)',
+                  style: TextStyle(fontFamily: 'Cairo'),
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: sources.isEmpty
+                    ? null
+                    : () => _showSourcesSheet(context, sources, colorScheme),
+                icon: const Icon(Icons.library_books_outlined, size: 18),
+                label: const Text(
+                  'عرض المصادر',
+                  style: TextStyle(fontFamily: 'Cairo'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _docBadge(
+    ColorScheme cs, {
+    required IconData icon,
+    required String label,
+    required Color color,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: color.withValues(alpha: 0.25)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: color),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: TextStyle(
+              fontFamily: 'Cairo',
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              color: color,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showSourcesSheet(
+    BuildContext context,
+    List<Map> sources,
+    ColorScheme cs,
+  ) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: 0.55,
+        maxChildSize: 0.85,
+        builder: (_, controller) => ListView.separated(
+          controller: controller,
+          padding: const EdgeInsets.all(16),
+          itemCount: sources.length,
+          separatorBuilder: (_, __) => const Divider(height: 16),
+          itemBuilder: (_, index) {
+            final source = sources[index];
+            final sTitle = source['title']?.toString() ?? 'Source ${index + 1}';
+            final sUri = source['uri']?.toString() ?? '';
+            return ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: CircleAvatar(
+                radius: 13,
+                backgroundColor: cs.primary.withValues(alpha: 0.12),
+                child: Text(
+                  '${index + 1}',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: cs.primary,
+                  ),
+                ),
+              ),
+              title: Text(
+                sTitle,
+                style: const TextStyle(
+                  fontFamily: 'Cairo',
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              subtitle: sUri.isNotEmpty
+                  ? Text(
+                      ResearchText.decodeUrl(sUri),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11, color: cs.primary),
+                    )
+                  : null,
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   Widget _buildResearchLiveCanvas(Map msg, ColorScheme colorScheme) {
     final isRunning = msg['researchStatus'] is String;
     final status = msg['researchStatus'] as String? ?? '';
@@ -1161,13 +1473,16 @@ class MessageBubble extends StatelessWidget {
         ? rawChapters.whereType<Map>().toList(growable: false)
         : const <Map>[];
     final startedAtMs = msg['researchStartedAt'] as int?;
-    return _ResearchLiveProgressCanvas(
+    final isAcademicHigh =
+        msg['researchPath'] == 'academic' && msg['researchDepth'] == 'high';
+    return ResearchProgressTracker(
       isRunning: isRunning,
       status: status,
       log: log,
       chapters: chapters,
       startedAtMs: startedAtMs,
       colorScheme: colorScheme,
+      isAcademicHigh: isAcademicHigh,
       onRetryRemaining: msg['researchPhase'] == 'partial'
           ? () => onResearchAction?.call('execute-plan')
           : null,
@@ -1184,6 +1499,7 @@ class MessageBubble extends StatelessWidget {
         ? msg['researchPackage'] as Map
         : null;
     final academic = msg['researchPath'] == 'academic';
+    final isAcademicHigh = academic && msg['researchDepth'] == 'high';
     return Padding(
       padding: const EdgeInsets.only(top: 12),
       child: Column(
@@ -1211,7 +1527,9 @@ class MessageBubble extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'بوابة اعتماد الخطة والأدلة',
+                        isAcademicHigh
+                            ? 'بوابة اعتماد خطة البحث المحكّم (7 محاور)'
+                            : 'بوابة اعتماد الخطة والأدلة',
                         style: TextStyle(
                           fontFamily: 'Cairo',
                           fontWeight: FontWeight.w700,
@@ -1220,7 +1538,9 @@ class MessageBubble extends StatelessWidget {
                         ),
                       ),
                       Text(
-                        'راجع الخطة والمصادر المستخلصة، ثم اعتمد البدء أو اطلب استكمال النواقص.',
+                        isAcademicHigh
+                            ? 'بعد الاعتماد سيُكتب البحث في الخلفية وتُولّد وثيقة PDF أكاديمية جاهزة للتحميل مباشرة.'
+                            : 'راجع الخطة والمصادر المستخلصة، ثم اعتمد البدء أو اطلب استكمال النواقص.',
                         style: TextStyle(
                           fontFamily: 'Cairo',
                           color: colorScheme.onSurfaceVariant,
@@ -1244,7 +1564,9 @@ class MessageBubble extends StatelessWidget {
                     : () => onResearchAction?.call('execute-plan'),
                 icon: const Icon(Icons.check_circle_outline_rounded),
                 label: Text(
-                  academic
+                  isAcademicHigh
+                      ? 'اعتماد الخطة وبدء البحث'
+                      : academic
                       ? 'اعتماد الخطة والمصادر (بدء الكتابة)'
                       : 'ابدأ تنفيذ البحث',
                 ),
@@ -2227,350 +2549,3 @@ class _ResearchLinkBuilder extends MarkdownElementBuilder {
     );
   }
 }
-
-class _ResearchLiveProgressCanvas extends StatefulWidget {
-  final bool isRunning;
-  final String status;
-  final List<String> log;
-  final List<Map> chapters;
-  final int? startedAtMs;
-  final ColorScheme colorScheme;
-  final VoidCallback? onRetryRemaining;
-
-  const _ResearchLiveProgressCanvas({
-    required this.isRunning,
-    required this.status,
-    required this.log,
-    required this.chapters,
-    required this.startedAtMs,
-    required this.colorScheme,
-    this.onRetryRemaining,
-  });
-
-  @override
-  State<_ResearchLiveProgressCanvas> createState() =>
-      _ResearchLiveProgressCanvasState();
-}
-
-class _ResearchLiveProgressCanvasState
-    extends State<_ResearchLiveProgressCanvas> {
-  late bool _expanded;
-
-  @override
-  void initState() {
-    super.initState();
-    _expanded = widget.isRunning;
-  }
-
-  @override
-  void didUpdateWidget(covariant _ResearchLiveProgressCanvas oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.isRunning && !widget.isRunning) {
-      _expanded = false;
-    } else if (!oldWidget.isRunning && widget.isRunning) {
-      _expanded = true;
-    }
-  }
-
-  String _formatElapsed() {
-    final start = widget.startedAtMs;
-    if (start == null) return '';
-    final elapsed = DateTime.now()
-        .difference(DateTime.fromMillisecondsSinceEpoch(start));
-    final mins = elapsed.inMinutes;
-    final secs = elapsed.inSeconds % 60;
-    return mins > 0 ? '$minsد $secsث' : '$secsث';
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = widget.colorScheme;
-    final total = widget.chapters.length;
-    final doneCount = widget.chapters
-        .where((c) => c['status'] == 'done')
-        .length;
-    final failedCount = widget.chapters
-        .where((c) => c['status'] == 'failed')
-        .length;
-    final progress = total > 0 ? doneCount / total : null;
-
-    if (!widget.isRunning && !_expanded) {
-      return Container(
-        margin: const EdgeInsets.only(top: 10),
-        decoration: BoxDecoration(
-          color: failedCount > 0
-              ? cs.errorContainer.withValues(alpha: 0.35)
-              : cs.primaryContainer.withValues(alpha: 0.35),
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: failedCount > 0
-                ? cs.error.withValues(alpha: 0.3)
-                : cs.primary.withValues(alpha: 0.25),
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            InkWell(
-              borderRadius: BorderRadius.circular(20),
-              onTap: () => setState(() => _expanded = true),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 8,
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      failedCount > 0
-                          ? Icons.warning_amber_rounded
-                          : Icons.check_circle_rounded,
-                      size: 16,
-                      color: failedCount > 0 ? cs.error : Colors.green,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        failedCount > 0
-                            ? 'تمت كتابة $doneCount من $total فصول ($failedCount غير مكتمل)'
-                            : 'تمت كتابة $doneCount فصول بنجاح',
-                        style: TextStyle(
-                          fontFamily: 'Cairo',
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: cs.onSurface,
-                        ),
-                      ),
-                    ),
-                    Icon(
-                      Icons.keyboard_arrow_down_rounded,
-                      size: 18,
-                      color: cs.onSurfaceVariant,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            if (failedCount > 0 && widget.onRetryRemaining != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-                child: FilledButton.tonalIcon(
-                  onPressed: widget.onRetryRemaining,
-                  icon: const Icon(Icons.refresh_rounded, size: 16),
-                  label: const Text('إعادة محاولة الفصول المتبقية'),
-                ),
-              ),
-          ],
-        ),
-      );
-    }
-
-    final recent = widget.log.length <= 3
-        ? widget.log
-        : widget.log.sublist(widget.log.length - 3);
-    final elapsedText = widget.isRunning ? _formatElapsed() : '';
-
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 250),
-      margin: const EdgeInsets.only(top: 10),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: cs.primary.withValues(alpha: 0.25)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              if (widget.isRunning)
-                SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: cs.primary,
-                  ),
-                )
-              else
-                Icon(
-                  Icons.auto_awesome_rounded,
-                  size: 18,
-                  color: cs.primary,
-                ),
-              const SizedBox(width: 9),
-              Expanded(
-                child: Text(
-                  widget.isRunning
-                      ? 'جاري صياغة التقرير البحثي...'
-                      : 'ملخص تنفيذ الفصول',
-                  style: TextStyle(
-                    fontFamily: 'Cairo',
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w700,
-                    color: cs.onSurface,
-                  ),
-                ),
-              ),
-              if (total > 0)
-                Text(
-                  'الفصل $doneCount من $total',
-                  style: TextStyle(
-                    fontFamily: 'Cairo',
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                    color: cs.primary,
-                  ),
-                ),
-              if (elapsedText.isNotEmpty) ...[
-                const SizedBox(width: 8),
-                Text(
-                  elapsedText,
-                  style: TextStyle(
-                    fontFamily: 'Cairo',
-                    fontSize: 11,
-                    color: cs.onSurfaceVariant,
-                  ),
-                ),
-              ],
-              if (!widget.isRunning)
-                IconButton(
-                  visualDensity: VisualDensity.compact,
-                  icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 18),
-                  onPressed: () => setState(() => _expanded = false),
-                ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: LinearProgressIndicator(
-              value: progress,
-              minHeight: 5,
-              backgroundColor: cs.primary.withValues(alpha: 0.12),
-              color: cs.primary,
-            ),
-          ),
-          if (widget.chapters.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            for (final chapter in widget.chapters)
-              _buildChapterRow(chapter, cs),
-          ],
-          if (widget.isRunning && recent.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: cs.primary.withValues(alpha: 0.06),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  for (final entry in recent)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 1.5),
-                      child: Text(
-                        '• $entry',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontFamily: 'Cairo',
-                          fontSize: 11,
-                          color: cs.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildChapterRow(Map chapter, ColorScheme cs) {
-    final status = chapter['status'] as String? ?? 'queued';
-    final title = chapter['title'] as String? ?? '';
-    final words = chapter['words'] as int? ?? 0;
-    final provider = chapter['provider'] as String? ?? '';
-    final Widget icon = switch (status) {
-      'done' => const Icon(
-        Icons.check_circle_rounded,
-        size: 16,
-        color: Colors.green,
-      ),
-      'writing' => SizedBox(
-        width: 14,
-        height: 14,
-        child: CircularProgressIndicator(strokeWidth: 2, color: cs.primary),
-      ),
-      'failed' => Icon(Icons.error_outline_rounded, size: 16, color: cs.error),
-      _ => Icon(
-        Icons.hourglass_empty_rounded,
-        size: 15,
-        color: cs.onSurfaceVariant.withValues(alpha: 0.6),
-      ),
-    };
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
-      child: Row(
-        children: [
-          SizedBox(width: 18, child: Center(child: icon)),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontFamily: 'Cairo',
-                fontSize: 12,
-                fontWeight: status == 'writing'
-                    ? FontWeight.w700
-                    : FontWeight.w400,
-                color: status == 'queued' ? cs.onSurfaceVariant : cs.onSurface,
-              ),
-            ),
-          ),
-          if (status == 'done' && words > 0)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                color: Colors.green.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Text(
-                '$words كلمة',
-                style: const TextStyle(
-                  fontFamily: 'Cairo',
-                  fontSize: 10,
-                  color: Colors.green,
-                ),
-              ),
-            )
-          else if (status == 'writing' && provider.isNotEmpty)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                color: cs.primary.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Text(
-                provider,
-                style: TextStyle(
-                  fontFamily: 'Cairo',
-                  fontSize: 10,
-                  color: cs.primary,
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-}
-

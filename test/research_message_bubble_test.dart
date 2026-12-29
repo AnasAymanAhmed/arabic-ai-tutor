@@ -190,4 +190,85 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('عنوان المصدر الأول'), findsOneWidget);
   });
+
+  testWidgets('renders Academic HIGH direct-to-PDF document card cleanly', (
+    tester,
+  ) async {
+    String? triggeredAction;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MessageBubble(
+            msg: {
+              'role': 'ai',
+              'modelId': 'research-mode',
+              'researchPath': 'academic',
+              'researchDepth': 'high',
+              'researchDirectPdf': true,
+              'researchDocumentTitle': 'Hierarchical Bayesian Forecasting',
+              'researchPageCount': 24,
+              'researchAbstract':
+                  'This paper formulates a unified hierarchical Bayesian framework.',
+              'text':
+                  'This paper formulates a unified hierarchical Bayesian framework.',
+              'researchSources': [
+                {
+                  'title': 'Bayesian Structural Time Series',
+                  'uri': 'https://example.org/bsts',
+                },
+              ],
+              'researchExport': {
+                'path': '/tmp/sample.pdf',
+                'name': 'sample.pdf',
+                'format': 'pdf',
+              },
+            },
+            isLastAi: true,
+            isLoading: false,
+            onEdit: () {},
+            onRegenerate: () {},
+            onResearchAction: (action) => triggeredAction = action,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Academic HIGH'), findsOneWidget);
+    expect(find.text('24 صفحة'), findsOneWidget);
+    expect(find.text('1 مصدر موثق'), findsOneWidget);
+    expect(find.text('Hierarchical Bayesian Forecasting'), findsOneWidget);
+    expect(find.text('تحميل / فتح ملف PDF'), findsOneWidget);
+    expect(find.text('تحميل Word (.doc)'), findsOneWidget);
+    expect(find.text('عرض المصادر'), findsOneWidget);
+
+    await tester.tap(find.text('تحميل / فتح ملف PDF'));
+    expect(triggeredAction, 'share-file');
+  });
+
+  testWidgets('shows Academic HIGH approval button text', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MessageBubble(
+            msg: {
+              'role': 'ai',
+              'modelId': 'research-mode',
+              'researchPath': 'academic',
+              'researchDepth': 'high',
+              'text': '# Research Plan',
+              'researchPlanPending': true,
+            },
+            isLastAi: true,
+            isLoading: false,
+            onEdit: () {},
+            onRegenerate: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('اعتماد الخطة وبدء البحث'), findsOneWidget);
+  });
 }
