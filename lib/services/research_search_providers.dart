@@ -145,7 +145,7 @@ class ResearchSearchProviders {
     );
     final sources = <ResearchEvidenceCard>[];
     final errors = <String>[];
-    final tasks = <Future<List<ResearchEvidenceCard>>>[];
+    final taskFactories = <Future<List<ResearchEvidenceCard>> Function()>[];
 
     if (includeTavily && tavilyKeys.isNotEmpty) {
       final requestCount = (targetCards / 4).ceil().clamp(2, 7);
@@ -157,8 +157,8 @@ class ResearchSearchProviders {
       for (var index = 0; index < requestCount; index++) {
         final profile = _tavilyProfiles[index % _tavilyProfiles.length];
         final query = queries[index % queries.length];
-        tasks.add(
-          _tavilySpecialty(
+        taskFactories.add(
+          () => _tavilySpecialty(
             key: tavilyKeys[index % tavilyKeys.length],
             query: profile.querySuffix == null
                 ? query
@@ -177,8 +177,8 @@ class ResearchSearchProviders {
       final openAlexQueries = queries.take(deep ? 3 : 2).toList();
       onProgress?.call('🏛️ OpenAlex: ${openAlexQueries.length} استعلامات أكاديمية');
       for (final query in openAlexQueries) {
-        tasks.add(
-          _searchOpenAlex(
+        taskFactories.add(
+          () => _searchOpenAlex(
             query,
             (perPage: (targetCards / openAlexQueries.length).ceil().clamp(4, 8)),
             errors,
@@ -196,10 +196,15 @@ class ResearchSearchProviders {
         '🌐 Google Search Grounding: ${groundingQueries.length} استعلامات',
       );
       for (var index = 0; index < groundingQueries.length; index++) {
-        tasks.add(
-          _searchGoogle(
-            groundingQueries[index],
-            [...googleKeys.skip(index % googleKeys.length), ...googleKeys.take(index % googleKeys.length)],
+        final query = groundingQueries[index];
+        final rotatedKeys = [
+          ...googleKeys.skip(index % googleKeys.length),
+          ...googleKeys.take(index % googleKeys.length),
+        ];
+        taskFactories.add(
+          () => _searchGoogle(
+            query,
+            rotatedKeys,
             errors,
             topicProfile,
           ),
@@ -207,8 +212,26 @@ class ResearchSearchProviders {
       }
     }
 
-    for (final result in await Future.wait(tasks)) {
-      sources.addAll(result);
+    const maxConcurrency = 4;
+    const perRequestTimeout = Duration(seconds: 25);
+    for (var start = 0; start < taskFactories.length; start += maxConcurrency) {
+      final end = (start + maxConcurrency).clamp(0, taskFactories.length);
+      final batch = taskFactories.sublist(start, end);
+      final batchResults = await Future.wait([
+        for (final runTask in batch)
+          runTask().timeout(
+            perRequestTimeout,
+            onTimeout: () {
+              errors.add(
+                'Source request timed out after ${perRequestTimeout.inSeconds}s',
+              );
+              return const <ResearchEvidenceCard>[];
+            },
+          ),
+      ]);
+      for (final result in batchResults) {
+        sources.addAll(result);
+      }
     }
     final unique = <ResearchEvidenceCard>[];
     final seen = <String>{};

@@ -189,27 +189,46 @@ class ResearchPlan {
     List<ResearchQuestion> questions = const [],
     List<ResearchChapter> fallbackChapters = const [],
   }) {
-    final chapters = <ResearchChapter>[];
+    final lines = markdown.replaceAll('\r\n', '\n').split('\n');
     final forbidden = RegExp(
       r'(جدول|تحذير|تنبيه|⚠️|هام|Important|Warning|Table)',
       caseSensitive: false,
     );
-    for (final rawLine in markdown.split('\n')) {
-      final line = rawLine.trim();
-      if (line.isEmpty || line.startsWith('#') || line.startsWith('|')) {
-        continue;
-      }
-      if (RegExp(r'^[-*_]{3,}$').hasMatch(line)) continue;
-      final match = RegExp(
-        r'^(?:\d{1,2}[.)\-]|[-*•])\s+(.+)$',
-      ).firstMatch(line);
-      if (match == null) continue;
-      var title = match
-          .group(1)!
+    final outlineHeadingPattern = RegExp(
+      r'^#{1,4}\s*.*(?:outline|structure|sections|هيكل|محاور|فصول|أقسام)',
+      caseSensitive: false,
+    );
+    final questionsHeadingPattern = RegExp(
+      r'^#{1,4}\s*.*(?:research\s+questions?|core\s+questions?|الأسئلة\s+البحثية|أسئلة\s+البحث)',
+      caseSensitive: false,
+    );
+    final notationHeadingPattern = RegExp(
+      r'^#{1,4}\s*.*(?:notation|deliverables|contract|ميثاق\s+الرموز|الرموز\s+والمخرجات|المخرجات\s+البحثية)',
+      caseSensitive: false,
+    );
+    final numberedLinePattern = RegExp(r'^(\d{1,2})[.)\-]\s+(.+)$');
+    final bulletLinePattern = RegExp(r'^[-*•]\s+(.+)$');
+    final rqLinePattern = RegExp(
+      r'^(?:\*\*|__)?RQ\s*\d+\b',
+      caseSensitive: false,
+    );
+
+    final extractedQuestions = <ResearchQuestion>[];
+    final notationLines = <String>[];
+    final outlineChapters = <ResearchChapter>[];
+    final numberedChapters = <ResearchChapter>[];
+    final bulletChapters = <ResearchChapter>[];
+
+    ResearchChapter? parseChapterItem(String rawItem) {
+      var title = rawItem
           .replaceAll(RegExp(r'\*\*|__|`'), '')
           .replaceAll(RegExp(r'\[[^\]]*\]\([^)]*\)'), '')
           .trim();
-      if (title.isEmpty || forbidden.hasMatch(title)) continue;
+      if (title.isEmpty ||
+          forbidden.hasMatch(title) ||
+          rqLinePattern.hasMatch(title)) {
+        return null;
+      }
       var focus = '';
       for (final separator in [' — ', ' – ', ' - ', ':', '：']) {
         final index = title.indexOf(separator);
@@ -221,10 +240,85 @@ class ResearchPlan {
       }
       title = title.replaceAll(RegExp(r'[:：.]$'), '').trim();
       if (title.length > 90) title = '${title.substring(0, 90).trim()}…';
-      if (title.isEmpty) continue;
-      chapters.add(ResearchChapter(title: title, focus: focus));
-      if (chapters.length >= 12) break;
+      if (title.isEmpty) return null;
+      return ResearchChapter(title: title, focus: focus);
     }
+
+    String currentSection = 'none';
+    for (final rawLine in lines) {
+      final line = rawLine.trim();
+      if (line.isEmpty || line.startsWith('|')) continue;
+      if (RegExp(r'^[-*_]{3,}$').hasMatch(line)) continue;
+
+      if (line.startsWith('#')) {
+        if (questionsHeadingPattern.hasMatch(line)) {
+          currentSection = 'questions';
+        } else if (notationHeadingPattern.hasMatch(line)) {
+          currentSection = 'notation';
+        } else if (outlineHeadingPattern.hasMatch(line)) {
+          currentSection = 'outline';
+        } else if (currentSection == 'outline' && outlineChapters.isNotEmpty) {
+          currentSection = 'other';
+        } else if (currentSection == 'questions' ||
+            currentSection == 'notation') {
+          currentSection = 'other';
+        }
+        continue;
+      }
+
+      if (currentSection == 'questions') {
+        final rqMatch = RegExp(
+          r'^(?:[-*•]|\d{1,2}[.)])\s+(?:\*\*)?(RQ\s*\d+)[:：]?(?:\*\*)?\s*(.+)$',
+          caseSensitive: false,
+        ).firstMatch(line);
+        if (rqMatch != null) {
+          final id = rqMatch.group(1)!.replaceAll(RegExp(r'\s+'), '').toLowerCase();
+          final text = rqMatch.group(2)!.replaceAll(RegExp(r'\*\*|__|`'), '').trim();
+          if (text.isNotEmpty) {
+            extractedQuestions.add(
+              ResearchQuestion(id: id, text: text, focus: ''),
+            );
+          }
+        }
+        continue;
+      }
+
+      if (currentSection == 'notation') {
+        notationLines.add(line);
+        continue;
+      }
+
+      final numMatch = numberedLinePattern.firstMatch(line);
+      if (numMatch != null) {
+        final parsed = parseChapterItem(numMatch.group(2)!);
+        if (parsed != null) {
+          if (currentSection == 'outline') {
+            outlineChapters.add(parsed);
+          } else {
+            numberedChapters.add(parsed);
+          }
+        }
+        continue;
+      }
+
+      // Skip bullet items inside the outline section or if they look like RQ items.
+      if (currentSection == 'outline') continue;
+      final bulletMatch = bulletLinePattern.firstMatch(line);
+      if (bulletMatch != null) {
+        final itemText = bulletMatch.group(1)!.trim();
+        if (rqLinePattern.hasMatch(itemText)) continue;
+        final parsed = parseChapterItem(itemText);
+        if (parsed != null) {
+          bulletChapters.add(parsed);
+        }
+      }
+    }
+
+    final chapters = outlineChapters.length >= 2
+        ? outlineChapters
+        : numberedChapters.length >= 2
+        ? numberedChapters
+        : bulletChapters.take(12).toList();
     final effective = chapters.length >= 2
         ? chapters
         : fallbackChapters.isNotEmpty
@@ -235,19 +329,28 @@ class ResearchPlan {
             ResearchChapter(title: 'الخاتمة والتوصيات'),
           ];
     final heading = RegExp(
-      r'^#{1,3}\s*(?:خطة البحث[:：]?\s*)?(.+)$',
+      r'^#{1,3}\s*(?:(?:خطة البحث|Research Plan)\s*[:：]?\s*)?(.+)$',
+      caseSensitive: false,
       multiLine: true,
     ).firstMatch(markdown)?.group(1);
+    final cleanedTitle = heading
+        ?.replaceAll(RegExp(r'\*\*|__|`'), '')
+        .replaceFirst(
+          RegExp(r'^(?:خطة البحث|Research Plan)\s*[:：]\s*', caseSensitive: false),
+          '',
+        )
+        .trim();
     return ResearchPlan(
-      title: heading != null && heading.trim().length > 4
-          ? heading.trim()
+      title: cleanedTitle != null && cleanedTitle.length > 4
+          ? cleanedTitle
           : topic,
       pathName: pathName,
       depthName: depthName,
-      questions: questions,
+      questions: questions.isNotEmpty ? questions : extractedQuestions,
       chapters: effective,
       methodology: 'تحليل الأدلة المتاحة ومقارنتها زمنيًا ونقديًا.',
       temporalScope: 'يركّز على أحدث الأدلة مع سياق تاريخي عند الحاجة.',
+      notationContract: notationLines.join('\n').trim(),
     );
   }
 }
@@ -836,6 +939,14 @@ class ResearchPlanner {
 
   static bool isEnglishText(String text) {
     final lower = text.toLowerCase();
+    if (lower.contains('بالإنجليزية') ||
+        lower.contains('بالانجليزي') ||
+        lower.contains('انجليزي') ||
+        lower.contains('إنجليزي') ||
+        lower.contains('in english') ||
+        lower.contains('english')) {
+      return true;
+    }
     if (lower.contains('بالعربي') ||
         lower.contains('بالعربية') ||
         lower.contains('in arabic')) {
@@ -845,7 +956,7 @@ class ResearchPlanner {
     final arabic = RegExp(r'[\u0600-\u06FF]').allMatches(text).length;
     final total = latin + arabic;
     if (total == 0) return false;
-    return (latin / total) > 0.60;
+    return (latin / total) > 0.45;
   }
 
   List<ResearchQuestion> buildQuestions({
@@ -1006,6 +1117,7 @@ class ResearchPlanner {
     required ResearchCompletion complete,
     required void Function(String stage) onProgress,
     ResearchTopicProfile? topicProfile,
+    bool? isEnglishOverride,
   }) async {
     final subject = (topicProfile?.subject.trim().isNotEmpty ?? false)
         ? topicProfile!.subject.trim()
@@ -1014,7 +1126,8 @@ class ResearchPlanner {
     final isHigh = isAcademic && depthName == 'high';
     final isMid = isAcademic && depthName == 'medium';
     final isLow = isAcademic && depthName == 'low';
-    final isEnglish = isEnglishText(topic) || isEnglishText(subject);
+    final isEnglish =
+        isEnglishOverride ?? (isEnglishText(topic) || isEnglishText(subject));
     final effectiveChapterCount = isHigh
         ? 7
         : isLow
