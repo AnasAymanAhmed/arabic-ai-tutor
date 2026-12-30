@@ -22,12 +22,16 @@ class ResearchExportService {
   static Future<File> exportWord({
     required String title,
     required String markdown,
+    String? fileName,
+    String? outputDirectory,
   }) async {
     final html = buildWordHtml(title, markdown);
     final resolvedTitle = resolveReportTitle(title, markdown);
-    final directory = await getTemporaryDirectory();
+    final directory = outputDirectory == null
+        ? await getTemporaryDirectory()
+        : Directory(outputDirectory);
     final file = File(
-      path.join(directory.path, '${_safeName(resolvedTitle)}.doc'),
+      path.join(directory.path, '${_safeName(fileName ?? resolvedTitle)}.doc'),
     );
     await file.writeAsString(html, encoding: utf8, flush: true);
     return file;
@@ -37,6 +41,8 @@ class ResearchExportService {
     required String title,
     required String markdown,
     bool landscapeSlides = false,
+    String? fileName,
+    String? outputDirectory,
   }) async {
     final bytes = await buildPdfBytes(
       title: title,
@@ -44,9 +50,11 @@ class ResearchExportService {
       landscapeSlides: landscapeSlides,
     );
     final resolvedTitle = resolveReportTitle(title, markdown);
-    final directory = await getTemporaryDirectory();
+    final directory = outputDirectory == null
+        ? await getTemporaryDirectory()
+        : Directory(outputDirectory);
     final file = File(
-      path.join(directory.path, '${_safeName(resolvedTitle)}.pdf'),
+      path.join(directory.path, '${_safeName(fileName ?? resolvedTitle)}.pdf'),
     );
     await file.writeAsBytes(bytes, flush: true);
     return file;
@@ -56,7 +64,8 @@ class ResearchExportService {
   static Future<Uint8List> Function({
     required String html,
     required PdfPageFormat format,
-  })? htmlToPdfConverter;
+  })?
+  htmlToPdfConverter;
 
   /// Generates standard PDF bytes silently in the background via
   /// `Printing.convertHtml` using the exact same HTML/CSS template as
@@ -138,7 +147,10 @@ class ResearchExportService {
         return match
             .group(1)!
             .replaceAll(RegExp(r'\*\*|__|`'), '')
-            .replaceAll(RegExp(r'^Research Plan\s*[:：]\s*', caseSensitive: false), '')
+            .replaceAll(
+              RegExp(r'^Research Plan\s*[:：]\s*', caseSensitive: false),
+              '',
+            )
             .trim();
       }
     }
@@ -184,8 +196,10 @@ class ResearchExportService {
     for (final rawLine in lines) {
       final line = rawLine.trim();
       if (line.isEmpty) continue;
-      if (RegExp(r'^#{1,4}\s*(?:.*abstract|.*ملخص)', caseSensitive: false)
-          .hasMatch(line)) {
+      if (RegExp(
+        r'^#{1,4}\s*(?:.*abstract|.*ملخص)',
+        caseSensitive: false,
+      ).hasMatch(line)) {
         inAbstract = true;
         continue;
       }
@@ -208,7 +222,10 @@ class ResearchExportService {
     }
     final combined = paragraphs.join(' ').trim();
     if (combined.isEmpty) return '';
-    final words = combined.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
+    final words = combined
+        .split(RegExp(r'\s+'))
+        .where((w) => w.isNotEmpty)
+        .toList();
     if (words.length <= maxWords) return words.join(' ');
     return '${words.take(maxWords).join(' ')}…';
   }
@@ -268,9 +285,7 @@ class ResearchExportService {
       if (match == null) continue;
       final marker = match.group(1)!;
       final isClosing = match.group(2)!.trim().isEmpty;
-      if (isClosing &&
-          marker[0] == fenceChar &&
-          marker.length >= fenceLength) {
+      if (isClosing && marker[0] == fenceChar && marker.length >= fenceLength) {
         fenceChar = null;
         fenceLength = 0;
       }
@@ -401,7 +416,9 @@ class ResearchExportService {
     var cursor = 0;
     for (final match in fencePattern.allMatches(text)) {
       if (match.start > cursor) {
-        buffer.write(_sanitizeProseSegment(text.substring(cursor, match.start)));
+        buffer.write(
+          _sanitizeProseSegment(text.substring(cursor, match.start)),
+        );
       }
       final rawLang = (match.group(1) ?? '').trim().toLowerCase();
       final body = (match.group(2) ?? '')
@@ -437,8 +454,7 @@ class ResearchExportService {
       buffer.write(
         prose.replaceAllMapped(
           fraction,
-          (m) =>
-              '\uE000FRAC\uE001${m.group(1)}\uE001${m.group(2)}\uE002',
+          (m) => '\uE000FRAC\uE001${m.group(1)}\uE001${m.group(2)}\uE002',
         ),
       );
     }
@@ -688,17 +704,18 @@ class ResearchExportService {
     // stripped so exported PDF/Word never shows `\foo` tokens.
     out = out.replaceAllMapped(
       RegExp(r'\\([A-Za-z]+)\s*'),
-      (m) => const {
-        'blacksquare': '■',
-        'square': '□',
-        'log': 'log',
-        'ln': 'ln',
-        'exp': 'exp',
-        'sum': '∑',
-        'gamma': 'γ',
-        'epsilon': 'ε',
-        'times': '×',
-      }[m.group(1)!] ??
+      (m) =>
+          const {
+            'blacksquare': '■',
+            'square': '□',
+            'log': 'log',
+            'ln': 'ln',
+            'exp': 'exp',
+            'sum': '∑',
+            'gamma': 'γ',
+            'epsilon': 'ε',
+            'times': '×',
+          }[m.group(1)!] ??
           '',
     );
     // Alignment markers and explicit LaTeX line breaks inside aligned/align
@@ -732,8 +749,7 @@ class ResearchExportService {
     final body = markdown.substring(0, match.start).trimRight();
     final refsLength = match.group(1)?.length ?? 0;
     final refsStart = match.end - refsLength;
-    final rawRefs =
-        (refsStart < 0 ? '' : markdown.substring(refsStart)).trim();
+    final rawRefs = (refsStart < 0 ? '' : markdown.substring(refsStart)).trim();
     if (rawRefs.isEmpty) return body;
 
     final entryBlocks = rawRefs
@@ -759,8 +775,10 @@ class ResearchExportService {
 
       if (isEnglish) {
         if (_arabicChars.hasMatch(joined) ||
-            RegExp(r'https?://[^/\s]+/ar/', caseSensitive: false)
-                .hasMatch(joined)) {
+            RegExp(
+              r'https?://[^/\s]+/ar/',
+              caseSensitive: false,
+            ).hasMatch(joined)) {
           continue;
         }
       }
@@ -772,19 +790,16 @@ class ResearchExportService {
 
       // Extract URL once
       String? url;
-      final mdLinkMatch =
-          RegExp(r'\[([^\]]*)\]\((https?://[^)\s]+)\)').firstMatch(joined);
+      final mdLinkMatch = RegExp(r'\[([^\]]*)\]\((https?://[^)\s]+)\)')
+          .firstMatch(joined);
       if (mdLinkMatch != null) {
         url = ResearchText.decodeUrl(mdLinkMatch.group(2)!.trim());
         joined = joined
-            .replaceAll(
-              RegExp(r'\[([^\]]*)\]\(https?://[^)\s]+\)'),
-              '',
-            )
+            .replaceAll(RegExp(r'\[([^\]]*)\]\(https?://[^)\s]+\)'), '')
             .trim();
       } else {
-        final plainUrlMatch =
-            RegExp(r'\(?(https?://[^\s)]+)\)?').firstMatch(joined);
+        final plainUrlMatch = RegExp(r'\(?(https?://[^\s)]+)\)?')
+            .firstMatch(joined);
         if (plainUrlMatch != null) {
           url = ResearchText.decodeUrl(plainUrlMatch.group(1)!.trim());
           joined = joined
@@ -861,9 +876,7 @@ class ResearchExportService {
   /// Pins the bibliography to the very end of the document, merging any
   /// duplicate reference chapters. Guarantees references never disappear from
   /// the last pages of the exported PDF.
-  static void _pinReferencesLast(
-    List<({String title, String body})> chapters,
-  ) {
+  static void _pinReferencesLast(List<({String title, String body})> chapters) {
     if (chapters.length < 2) return;
     final indexes = <int>[
       for (var i = 0; i < chapters.length; i++)
@@ -917,7 +930,9 @@ class ResearchExportService {
         slidesHtml
           ..writeln('<section class="slide">')
           ..writeln('<h1>${_escapeHtml(slide.title)}</h1>')
-          ..writeln(_postProcessHtml(_sanitizeHtml(_markdownToHtml(slide.body))))
+          ..writeln(
+            _postProcessHtml(_sanitizeHtml(_markdownToHtml(slide.body))),
+          )
           ..writeln('</section>');
       }
       return _wrapHtmlDocument(
@@ -941,7 +956,9 @@ class ResearchExportService {
       body
         ..writeln('<div class="chapter-break"></div>')
         ..writeln('<h2>${index + 1}. ${_escapeHtml(chapter.title)}</h2>')
-        ..writeln(_postProcessHtml(_sanitizeHtml(_markdownToHtml(chapter.body))));
+        ..writeln(
+          _postProcessHtml(_sanitizeHtml(_markdownToHtml(chapter.body))),
+        );
     }
 
     final contents = StringBuffer();
@@ -956,7 +973,8 @@ class ResearchExportService {
       contents.writeln('</ol>');
     }
 
-    final cover = '''
+    final cover =
+        '''
 <div class="cover">
   <div class="cover-card">
     <h1>${_escapeHtml(resolvedTitle)}</h1>
@@ -1105,15 +1123,15 @@ $bodyContent
     caseSensitive: false,
   );
 
-  static String _replaceChartBlocks(String html) => html.replaceAllMapped(
-    _chartBlock,
-    (match) {
-      final svg = buildSvgChartFromJson(
-        _decodeHtmlEntities(match.group(1) ?? ''),
-      );
-      return svg.isEmpty ? match.group(0)! : '<figure class="chart-figure">$svg</figure>';
-    },
-  );
+  static String _replaceChartBlocks(String html) =>
+      html.replaceAllMapped(_chartBlock, (match) {
+        final svg = buildSvgChartFromJson(
+          _decodeHtmlEntities(match.group(1) ?? ''),
+        );
+        return svg.isEmpty
+            ? match.group(0)!
+            : '<figure class="chart-figure">$svg</figure>';
+      });
 
   /// Converts a structured JSON chart specification (bar or line) into a
   /// lightweight inline SVG. Returns an empty string for invalid input.
@@ -1132,11 +1150,11 @@ $bodyContent
   static String buildSvgChart(Map<String, dynamic> spec) {
     final type = (spec['type']?.toString() ?? 'bar').toLowerCase();
     final title = (spec['title']?.toString() ?? '').trim();
-    final labels = (spec['labels'] as List?)
-            ?.map((item) => item.toString())
-            .toList() ??
+    final labels =
+        (spec['labels'] as List?)?.map((item) => item.toString()).toList() ??
         const <String>[];
-    final values = (spec['values'] as List?)
+    final values =
+        (spec['values'] as List?)
             ?.map((item) => num.tryParse(item.toString())?.toDouble())
             .whereType<double>()
             .toList() ??

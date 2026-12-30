@@ -23,7 +23,10 @@ class CitationAuditResult {
   int get vouched => verified + supported;
 
   bool get passed =>
-      vouched > 0 && contested == 0 && unverified == 0 && unmappedCitations == 0;
+      vouched > 0 &&
+      contested == 0 &&
+      unverified == 0 &&
+      unmappedCitations == 0;
 
   String get verdict => passed ? 'PASS' : 'NEEDS REVISION';
 
@@ -154,6 +157,41 @@ class StateSpaceMatrixAuditResult {
   }
 }
 
+/// Deterministic notation↔code consistency audit.
+///
+/// Greek symbols declared in Section 2 must surface in Section 6 under their
+/// canonical Latin names (`σ`→`sigma`, `γ`→`gamma`, ...). This catches the
+/// cross-field drift where the mathematics and the implementation silently use
+/// different symbols.
+class NotationConsistencyAuditResult {
+  final bool applicable;
+  final List<String> issues;
+  final List<String> checks;
+
+  const NotationConsistencyAuditResult({
+    this.applicable = false,
+    this.issues = const [],
+    this.checks = const [],
+  });
+
+  bool get passed => !applicable || issues.isEmpty;
+
+  String get status => !applicable ? 'N/A' : (passed ? 'PASS' : 'FAIL');
+
+  String get statusLine {
+    if (!applicable) {
+      return 'N/A — Section 2 notation or Section 6 code is missing.';
+    }
+    if (passed) return 'PASS — Section 2 symbols map to Section 6 identifiers.';
+    return 'FAIL — ${issues.join('; ')}';
+  }
+
+  String get evidenceReason {
+    if (!applicable) return statusLine;
+    return checks.isEmpty ? statusLine : checks.join('; ');
+  }
+}
+
 /// Deterministic equation↔code audit for Section 6 (Stan/PyMC).
 class EquationCodeAuditResult {
   final List<String> issues;
@@ -169,7 +207,8 @@ class EquationCodeAuditResult {
     this.stateSpace = const StateSpaceMatrixAuditResult(),
     this.modelStructure = 'unknown',
     this.modelStructureStatus = 'N/A',
-    this.modelStructureEvidence = 'No additive/multiplicative equation was '
+    this.modelStructureEvidence =
+        'No additive/multiplicative equation was '
         'detected in Sections 2, 3 or 6.',
   });
 
@@ -365,10 +404,12 @@ class AcademicIntegrityValidator {
     );
     bool mismatch(String a, String b) =>
         a != 'unknown' && b != 'unknown' && a != b;
-    final threeDetail =
-        structureThree == 'mixed' ? ' — additive + multiplicative terms' : '';
-    final sixDetail =
-        structureSix == 'mixed' ? ' — additive + multiplicative terms' : '';
+    final threeDetail = structureThree == 'mixed'
+        ? ' — additive + multiplicative terms'
+        : '';
+    final sixDetail = structureSix == 'mixed'
+        ? ' — additive + multiplicative terms'
+        : '';
     if (!explicitTransform) {
       if (mismatch(structureTwo, structureThree)) {
         structureStatus = 'FAIL';
@@ -453,6 +494,162 @@ class AcademicIntegrityValidator {
     ).hasMatch(text);
   }
 
+  static const Map<String, String> _typoFixes = {
+    'ببيس': 'بايز',
+    'بايس': 'بايز',
+    'بايزى': 'بايزي',
+    'بيسيان': 'بايزي',
+  };
+
+  /// Flags whole sentences written in the wrong language. Technical terms and
+  /// symbols are ignored: only sentences that are majority foreign words count.
+  List<String> auditLanguagePurity(String text, {required bool expectEnglish}) {
+    final prose = _stripCode(text);
+    final issues = <String>[];
+    for (final sentence in prose.split(RegExp(r'[.!?؟\n]+'))) {
+      final trimmed = sentence.trim();
+      if (trimmed.isEmpty ||
+          trimmed.startsWith('|') ||
+          trimmed.startsWith('#') ||
+          trimmed.startsWith('>') ||
+          trimmed.contains('http://') ||
+          trimmed.contains('https://')) {
+        continue;
+      }
+      final words = trimmed
+          .split(RegExp(r'\s+'))
+          .where((word) => word.isNotEmpty)
+          .toList();
+      if (words.length < 8) continue;
+      final arabicWords = words
+          .where((word) => RegExp(r'[\u0600-\u06FF]').hasMatch(word))
+          .length;
+      final latinWords = words
+          .where((word) => RegExp(r'^[A-Za-z][A-Za-z\-]{2,}$').hasMatch(word))
+          .length;
+      if (expectEnglish && arabicWords >= 5 && arabicWords > latinWords) {
+        issues.add(
+          'Arabic sentence inside an English report: '
+          '"${_clip(sentence)}"',
+        );
+      } else if (!expectEnglish &&
+          latinWords >= 8 &&
+          latinWords > arabicWords) {
+        issues.add(
+          'English sentence inside an Arabic report: '
+          '"${_clip(sentence)}"',
+        );
+      }
+    }
+    return issues;
+  }
+
+  List<String> auditTypography(String text) {
+    final prose = _stripCode(text).toLowerCase();
+    final issues = <String>[];
+    for (final entry in _typoFixes.entries) {
+      if (prose.contains(entry.key)) {
+        issues.add("typo '${entry.key}' should be '${entry.value}'");
+      }
+    }
+    return issues;
+  }
+
+  /// Every Academic HIGH chapter must carry at least one analytical artifact:
+  /// a Markdown table with a real header/separator/data rows, an equation, or
+  /// a fenced code block.
+  List<String> auditArtifactPresence(String text) {
+    final issues = <String>[];
+    final hasCode = RegExp(r'```[\s\S]*?```').hasMatch(text);
+    final hasEquation =
+        RegExp(r'[=∑∫√≤≥≈≠±→←∈⊂∪∩∀∃∇^_]').hasMatch(text) ||
+        RegExp(r'\\(?:frac|sum|int|alpha|beta|sigma|theta|gamma|mu)\b')
+            .hasMatch(text);
+    final tableLines = RegExp(
+      r'^\s*\|.+\|\s*$',
+      multiLine: true,
+    ).allMatches(text).length;
+    final hasTable = tableLines >= 3;
+    if (!hasCode && !hasEquation && !hasTable) {
+      issues.add(
+        'no analytical artifact found (expected a table, an equation, or a '
+        'code block)',
+      );
+    }
+    return issues;
+  }
+
+  static String _stripCode(String text) =>
+      text.replaceAll(RegExp(r'```[\s\S]*?```'), ' ');
+
+  static String _clip(String text) {
+    final clean = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    return clean.length <= 90 ? clean : '${clean.substring(0, 90)}…';
+  }
+
+  static const Map<String, String> _notationLatin = {
+    'σ': 'sigma',
+    'θ': 'theta',
+    'γ': 'gamma',
+    'μ': 'mu',
+    'ε': 'epsilon',
+    'τ': 'tau',
+    'α': 'alpha',
+    'β': 'beta',
+    'ρ': 'rho',
+    'λ': 'lambda',
+    'ω': 'omega',
+    'π': 'pi',
+  };
+
+  NotationConsistencyAuditResult auditNotationConsistency({
+    required String sectionTwo,
+    required String sectionSix,
+  }) {
+    final code = _extractCode(sectionSix);
+    if (sectionTwo.trim().isEmpty || code.trim().isEmpty) {
+      return const NotationConsistencyAuditResult();
+    }
+    final issues = <String>[];
+    final checks = <String>[];
+    final lowerTwo = sectionTwo.toLowerCase();
+    final lowerCode = code.toLowerCase();
+    for (final entry in _notationLatin.entries) {
+      final declared =
+          lowerTwo.contains(entry.key) || lowerTwo.contains(entry.value);
+      if (!declared) continue;
+      final implemented =
+          lowerCode.contains(entry.value) || code.contains(entry.key);
+      if (implemented) {
+        checks.add('${entry.key}↔${entry.value}');
+      } else {
+        issues.add(
+          'symbol `${entry.key}` (${entry.value}) is declared in Section 2 '
+          'but never appears in the Section 6 code',
+        );
+      }
+    }
+    for (final name in _pyMCRequiredVariables) {
+      final declared =
+          lowerTwo.contains(name) ||
+          lowerTwo.contains(name.replaceAll('_', ''));
+      if (!declared) continue;
+      if (!code.contains(name)) {
+        issues.add(
+          '`$name` is declared in Section 2 but missing from the Section 6 '
+          'implementation',
+        );
+      } else {
+        checks.add(name);
+      }
+    }
+    return NotationConsistencyAuditResult(
+      applicable: true,
+      issues: List.unmodifiable(issues),
+      checks: List.unmodifiable(checks),
+    );
+  }
+
   static const List<String> _pyMCRequiredVariables = [
     'R_mat',
     'Q_cov',
@@ -493,8 +690,7 @@ class AcademicIntegrityValidator {
       );
     }
 
-    final hasObserved =
-        RegExp(r'\bobserved\s*=\s*[A-Za-z_]\w*').hasMatch(code);
+    final hasObserved = RegExp(r'\bobserved\s*=\s*[A-Za-z_]\w*').hasMatch(code);
     checks.add('observed=: ${hasObserved ? 'present' : 'missing'}');
     if (!hasObserved) {
       issues.add(
@@ -579,9 +775,8 @@ class AcademicIntegrityValidator {
     final nonZero = <(int, int)>{};
     var literalParsed = false;
 
-    final declaration = RegExp(
-      r'F_mat\s*=\s*([A-Za-z_.]+)\s*\(',
-    ).firstMatch(code);
+    final declaration = RegExp(r'F_mat\s*=\s*([A-Za-z_.]+)\s*\(')
+        .firstMatch(code);
     if (declaration != null) {
       final builder = declaration.group(1)!.toLowerCase();
       final args = _balancedContent(code, declaration.end - 1);
@@ -691,8 +886,11 @@ class AcademicIntegrityValidator {
       }
     }
 
-    if (isSquare && stateDim != null && trendDim != null &&
-        trendDim > 0 && trendDim < stateDim) {
+    if (isSquare &&
+        stateDim != null &&
+        trendDim != null &&
+        trendDim > 0 &&
+        trendDim < stateDim) {
       checks.add(
         'trend block=0..${trendDim - 1}, seasonal block=$trendDim..'
         '${stateDim - 1}',
@@ -709,8 +907,9 @@ class AcademicIntegrityValidator {
         }
       }
       for (var r = trendDim; r < stateDim; r++) {
-        final hasSeasonalTransition =
-            nonZero.any((cell) => cell.$1 == r && cell.$2 >= trendDim);
+        final hasSeasonalTransition = nonZero.any(
+          (cell) => cell.$1 == r && cell.$2 >= trendDim,
+        );
         if (!hasSeasonalTransition) {
           issues.add(
             'seasonal row $r has no within-seasonal transition; its only mass '
@@ -719,7 +918,9 @@ class AcademicIntegrityValidator {
         }
       }
     } else if (isSquare && trendDim == null) {
-      checks.add('trend boundary not declared; block separation not verifiable');
+      checks.add(
+        'trend boundary not declared; block separation not verifiable',
+      );
     }
 
     final uniqueIssues = <String>[];
@@ -928,9 +1129,7 @@ class AcademicIntegrityValidator {
     final definitions = <RegExp>[
       RegExp('^\\s*${RegExp.escape(variable)}\\s*(?::[^=\\n]+)?='),
       RegExp('^\\s*def\\s+${RegExp.escape(variable)}\\s*\\('),
-      RegExp(
-        'pm\\.\\w+\\s*\\(\\s*["\']${RegExp.escape(variable)}["\']',
-      ),
+      RegExp('pm\\.\\w+\\s*\\(\\s*["\']${RegExp.escape(variable)}["\']'),
     ];
     final matches = <int>[];
     int? defLine;
@@ -938,7 +1137,8 @@ class AcademicIntegrityValidator {
       final line = lines[index];
       if (!word.hasMatch(line)) continue;
       matches.add(index);
-      if (defLine == null && definitions.any((pattern) => pattern.hasMatch(line))) {
+      if (defLine == null &&
+          definitions.any((pattern) => pattern.hasMatch(line))) {
         defLine = index;
       }
     }
@@ -962,8 +1162,9 @@ class AcademicIntegrityValidator {
     for (final index in matches) {
       if (index == defLine) continue;
       final line = lines[index];
-      final isAnotherDefinition =
-          definitions.any((pattern) => pattern.hasMatch(line));
+      final isAnotherDefinition = definitions.any(
+        (pattern) => pattern.hasMatch(line),
+      );
       if (isAnotherDefinition) continue;
       usageLine = index;
       break;
@@ -1014,17 +1215,16 @@ class AcademicIntegrityValidator {
   }
 
   static String _extractCode(String sectionSix) {
-    final match = RegExp(
-      r'```[a-zA-Z0-9]*\n([\s\S]*?)```',
-    ).firstMatch(sectionSix);
+    final match = RegExp(r'```[a-zA-Z0-9]*\n([\s\S]*?)```')
+        .firstMatch(sectionSix);
     return match?.group(1) ?? '';
   }
 
   static Set<String> _definedFunctions(String code) {
     final defined = <String>{};
-    final block = RegExp(
-      r'functions\s*\{([\s\S]*?)\n\}',
-    ).firstMatch(code)?.group(1);
+    final block = RegExp(r'functions\s*\{([\s\S]*?)\n\}')
+        .firstMatch(code)
+        ?.group(1);
     if (block == null) return defined;
     for (final match in RegExp(
       r'\b(?:real|vector|row_vector|matrix|int)\s+([A-Za-z_]\w*)\s*\(',
@@ -1036,9 +1236,7 @@ class AcademicIntegrityValidator {
 
   static Set<String> _calledDistributions(String code) {
     final names = <String>{};
-    for (final match in RegExp(
-      r'([A-Za-z_]\w*)\s*\(',
-    ).allMatches(code)) {
+    for (final match in RegExp(r'([A-Za-z_]\w*)\s*\(').allMatches(code)) {
       final name = match.group(1)!;
       if (allowedDistributions.contains(name) ||
           name.endsWith('_lpdf') ||
@@ -1048,9 +1246,7 @@ class AcademicIntegrityValidator {
         names.add(name);
       }
     }
-    for (final match in RegExp(
-      r'~\s*([A-Za-z_]\w*)\s*\(',
-    ).allMatches(code)) {
+    for (final match in RegExp(r'~\s*([A-Za-z_]\w*)\s*\(').allMatches(code)) {
       names.add(match.group(1)!);
     }
     // log_mix is a probability combinator, not a distribution.
@@ -1081,9 +1277,7 @@ class AcademicIntegrityValidator {
         final line = rawLine.split('//').first.trim();
         if (line.isEmpty || !line.contains(';')) continue;
         final names = line.replaceFirst(typePrefix, '');
-        for (final nameMatch in RegExp(
-          r'([A-Za-z_]\w*)',
-        ).allMatches(names)) {
+        for (final nameMatch in RegExp(r'([A-Za-z_]\w*)').allMatches(names)) {
           final bare = nameMatch.group(1)!;
           final lower = bare.toLowerCase();
           if (lower.contains('season') ||
@@ -1158,9 +1352,11 @@ class AcademicIntegrityValidator {
         dimensionEn: 'Verified / Supported claims',
         dimensionAr: 'ادعاءات موثقة / مدعومة',
         result: '${citations.vouched}',
-        evidenceEn: 'Counted from inline [Verified]/[Supported] tags, falling '
+        evidenceEn:
+            'Counted from inline [Verified]/[Supported] tags, falling '
             'back to the Evidence Matrix rows when the writer emitted no tags.',
-        evidenceAr: 'معدودة من وسوم [Verified]/[Supported] داخل النص، مع '
+        evidenceAr:
+            'معدودة من وسوم [Verified]/[Supported] داخل النص، مع '
             'الرجوع إلى صفوف مصفوفة الأدلة عند غياب الوسوم.',
       ),
       IntegritySummaryRow(
@@ -1181,25 +1377,28 @@ class AcademicIntegrityValidator {
         dimensionEn: 'Unmapped citations removed',
         dimensionAr: 'إحالات غير مطابقة أُزيلت',
         result: '$unmappedCitations',
-        evidenceEn: 'Citations outside the verified [1]..[N] range were removed '
+        evidenceEn:
+            'Citations outside the verified [1]..[N] range were removed '
             'deterministically before assembly.',
-        evidenceAr: 'أُزيلت الإحالات الواقعة خارج النطاق الموثق [1]..[N] '
+        evidenceAr:
+            'أُزيلت الإحالات الواقعة خارج النطاق الموثق [1]..[N] '
             'حتميًا قبل تجميع النص.',
       ),
       IntegritySummaryRow(
         dimensionEn: 'Filler paragraphs removed',
         dimensionAr: 'فقرات حشو محذوفة',
         result: '$fillerParagraphsRemoved',
-        evidenceEn: 'Generic opener paragraphs (<45 words, no citation or '
+        evidenceEn:
+            'Generic opener paragraphs (<45 words, no citation or '
             'equation) were stripped.',
-        evidenceAr: 'حُذفت فقرات الافتتاح العامة (أقل من 45 كلمة، بلا إحالة أو '
+        evidenceAr:
+            'حُذفت فقرات الافتتاح العامة (أقل من 45 كلمة، بلا إحالة أو '
             'معادلة).',
       ),
       IntegritySummaryRow(
         dimensionEn: 'Equation ↔ code consistency',
         dimensionAr: 'اتساق المعادلات مع الشفرة',
-        result: eq?.statusLine ??
-            'NOT AUDITED — Section 6 code missing.',
+        result: eq?.statusLine ?? 'NOT AUDITED — Section 6 code missing.',
         evidenceEn: eq == null
             ? 'No extractable Section 6 code block.'
             : eq.issues.isEmpty
@@ -1215,55 +1414,63 @@ class AcademicIntegrityValidator {
         dimensionEn: 'PyMC data-flow audit',
         dimensionAr: 'تدقيق تدفق بيانات PyMC',
         result: eq?.dataFlow.status ?? 'N/A',
-        evidenceEn: eq?.dataFlow.evidenceReason ??
-            'No PyMC code block was audited.',
-        evidenceAr: eq?.dataFlow.evidenceReason ??
-            'لم تُدقَّق أي كتلة شفرة PyMC.',
+        evidenceEn:
+            eq?.dataFlow.evidenceReason ?? 'No PyMC code block was audited.',
+        evidenceAr:
+            eq?.dataFlow.evidenceReason ?? 'لم تُدقَّق أي كتلة شفرة PyMC.',
       ),
       IntegritySummaryRow(
         dimensionEn: 'State-space matrix integrity',
         dimensionAr: 'سلامة مصفوفة فضاء الحالة',
         result: eq?.stateSpace.status ?? 'N/A',
-        evidenceEn: eq?.stateSpace.evidenceReason ??
+        evidenceEn:
+            eq?.stateSpace.evidenceReason ??
             'No `F_mat` state-transition matrix was audited.',
-        evidenceAr: eq?.stateSpace.evidenceReason ??
+        evidenceAr:
+            eq?.stateSpace.evidenceReason ??
             'لم تُدقَّق أي مصفوفة انتقال `F_mat`.',
       ),
       IntegritySummaryRow(
         dimensionEn: 'Model structure consistency (2/3/6)',
         dimensionAr: 'اتساق بنية النموذج (2/3/6)',
         result: eq?.modelStructureStatus ?? 'N/A',
-        evidenceEn: eq?.modelStructureEvidence ??
+        evidenceEn:
+            eq?.modelStructureEvidence ??
             'No model structure could be compared.',
-        evidenceAr: eq?.modelStructureEvidence ??
-            'تعذرت مقارنة بنية النموذج.',
+        evidenceAr: eq?.modelStructureEvidence ?? 'تعذرت مقارنة بنية النموذج.',
       ),
       IntegritySummaryRow(
         dimensionEn: 'Reproducibility',
         dimensionAr: 'إعادة الإنتاج',
         result: eq?.reproducibility ?? 'PROTOCOL & STATICALLY VERIFIED',
-        evidenceEn: 'Static protocol inspection only: no Stan compilation, '
+        evidenceEn:
+            'Static protocol inspection only: no Stan compilation, '
             'PyMC execution, MCMC sampling or ArviZ run occurred.',
-        evidenceAr: 'فحص بروتوكول ساكن فقط: لم يحدث تجميع Stan ولا تنفيذ PyMC '
+        evidenceAr:
+            'فحص بروتوكول ساكن فقط: لم يحدث تجميع Stan ولا تنفيذ PyMC '
             'ولا أخذ عينات MCMC ولا تشغيل ArviZ.',
       ),
       IntegritySummaryRow(
         dimensionEn: 'Execution mode',
         dimensionAr: 'نمط التنفيذ',
         result: 'STATICALLY VERIFIED (No Live Runtime Execution)',
-        evidenceEn: 'No live runtime execution occurred; every result below is '
+        evidenceEn:
+            'No live runtime execution occurred; every result below is '
             'a static verification outcome, not a measured experiment.',
-        evidenceAr: 'لم يحدث تنفيذ فعلي؛ كل نتيجة أدناه حصيلة تحقق ساكن وليست '
+        evidenceAr:
+            'لم يحدث تنفيذ فعلي؛ كل نتيجة أدناه حصيلة تحقق ساكن وليست '
             'تجربة مقاسة.',
       ),
       IntegritySummaryRow(
         dimensionEn: 'Target acceptance criteria',
         dimensionAr: 'معايير القبول المستهدفة',
         result: 'TARGETS ONLY — NOT EXECUTED',
-        evidenceEn: 'R̂ < 1.01, ESS_bulk > 400, interval coverage ≈ 0.90 and '
+        evidenceEn:
+            'R̂ < 1.01, ESS_bulk > 400, interval coverage ≈ 0.90 and '
             'CRPS/ELPD-LOO/MASE are acceptance targets; numeric values are '
             'allowed only when quoted verbatim from a verified [N].',
-        evidenceAr: 'R̂ < 1.01 وESS_bulk > 400 وتغطية الفترة ≈ 0.90 و'
+        evidenceAr:
+            'R̂ < 1.01 وESS_bulk > 400 وتغطية الفترة ≈ 0.90 و'
             'CRPS/ELPD-LOO/MASE معايير قبول مستهدفة؛ ولا يُسمح بقيم رقمية إلا '
             'إذا نُقلت حرفيًا من مرجع موثق [N].',
       ),
@@ -1329,7 +1536,5 @@ String renderIntegrityTable(
   return buffer.toString().trimRight();
 }
 
-String _tableCell(String value) => value
-    .replaceAll('|', '\\|')
-    .replaceAll('\n', ' ')
-    .trim();
+String _tableCell(String value) =>
+    value.replaceAll('|', '\\|').replaceAll('\n', ' ').trim();

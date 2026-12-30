@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:http/http.dart' as http;
 
@@ -9,6 +10,7 @@ import '../models/research_evidence_drawer.dart';
 import '../models/research_topic_profile.dart';
 import '../storage/app_storage.dart';
 import 'curriculum_context_service.dart';
+import 'academic_high_appendix.dart';
 import 'research_audit.dart';
 import 'research_evidence_engine.dart';
 import 'research_integrity_validator.dart';
@@ -49,11 +51,13 @@ class ResearchKeys {
     final researchGoogle = configuredKeys
         .where((key) => providerForKey(key) == ResearchProvider.google)
         .toList(growable: false);
-    final basicGoogle = split([
-      AppStorage.resolveGeminiKey(settings['geminiGeneralKey']),
-      settings['geminiCurriculumKey1'],
-      settings['geminiCurriculumKey2'],
-    ].join(',')).where((key) => providerForKey(key) == ResearchProvider.google);
+    final basicGoogle = split(
+      [
+        AppStorage.resolveGeminiKey(settings['geminiGeneralKey']),
+        settings['geminiCurriculumKey1'],
+        settings['geminiCurriculumKey2'],
+      ].join(','),
+    ).where((key) => providerForKey(key) == ResearchProvider.google);
     return ResearchKeys(
       google: researchGoogle.isNotEmpty
           ? researchGoogle
@@ -146,8 +150,8 @@ class ResearchSource {
     type: value['type'] as String? ?? 'web',
     fileName: value['fileName'] as String?,
     page: value['page'] as int?,
-    authors: (value['authors'] as List?)?.whereType<String>().toList() ??
-        const [],
+    authors:
+        (value['authors'] as List?)?.whereType<String>().toList() ?? const [],
     year: value['year'] as int?,
     kind: value['kind'] as String? ?? 'snippet',
     venue: value['venue'] as String?,
@@ -406,12 +410,11 @@ class ResearchRecoveryState {
   Map<String, dynamic> toJson() => {
     'missingChapters': missingChapters,
     'completedChapters': {
-      for (final entry in completedChapters.entries) '${entry.key}': entry.value,
+      for (final entry in completedChapters.entries)
+        '${entry.key}': entry.value,
     },
     'lockedPlan': lockedPlan,
-    'lockedSources': [
-      for (final source in lockedSources) source.toJson(),
-    ],
+    'lockedSources': [for (final source in lockedSources) source.toJson()],
   };
 
   factory ResearchRecoveryState.fromJson(Map value) {
@@ -428,7 +431,8 @@ class ResearchRecoveryState {
     }
     final rawSources = value['lockedSources'];
     return ResearchRecoveryState(
-      missingChapters: (value['missingChapters'] as List?)
+      missingChapters:
+          (value['missingChapters'] as List?)
               ?.whereType<num>()
               .map((number) => number.toInt())
               .where((number) => number > 0)
@@ -455,7 +459,8 @@ class ResearchService {
     Duration? recoveryChapterTimeout,
   }) : _client = client ?? http.Client(),
        _chapterTimeout = chapterTimeout ?? defaultChapterTimeout,
-       _recoveryChapterTimeout = recoveryChapterTimeout ?? defaultChapterTimeout {
+       _recoveryChapterTimeout =
+           recoveryChapterTimeout ?? defaultChapterTimeout {
     _searchProviders = ResearchSearchProviders(client: _client);
     _collector = EvidenceCollector(providers: _searchProviders);
     _adaptiveResearcher = AdaptiveResearcher(collector: _collector);
@@ -732,9 +737,7 @@ class ResearchService {
               pathName: ResearchPath.academic.name,
               depthName: ResearchDepth.low.name,
               questions: questions,
-              chapters: const [
-                ResearchChapter(title: 'ورقة أكاديمية مركزة'),
-              ],
+              chapters: const [ResearchChapter(title: 'ورقة أكاديمية مركزة')],
             ),
             cards: cards,
             curriculum: match,
@@ -835,7 +838,6 @@ class ResearchService {
     }
   }
 
-
   /// MID/HIGH flow: collect and evaluate evidence first, then return the
   /// approval package (plan + evidence + gaps) without writing the document.
   Future<ResearchResult> prepare({
@@ -874,10 +876,18 @@ class ResearchService {
       curriculum: match,
     );
     final effectiveQueries = isAcademicHigh
-        ? questions.map((q) => q.text).toList(growable: false)
+        ? _planner.buildSearchQueries(
+            topic: subject,
+            pathName: path.name,
+            depthName: depth.name,
+            curriculum: match,
+            questions: questions,
+          )
         : profile.queries;
     final targetCards = path == ResearchPath.school
         ? 12
+        : isAcademicHigh
+        ? 40
         : depth == ResearchDepth.high
         ? 25
         : 14;
@@ -890,7 +900,8 @@ class ResearchService {
         : 3;
     progress(
       isAcademicHigh
-          ? '🔎 بحث أكاديمي معمق (4 استعلامات متخصصة): OpenAlex + Tavily + Google Grounding'
+          ? '🔎 بحث أكاديمي معمق (${effectiveQueries.length} استعلامات متخصصة): '
+                'OpenAlex + Tavily + Google Grounding'
                 '${attachments.any((item) => item.isPdfText) ? ' + ملفات PDF' : ''}'
           : '🔎 جمع الأدلة: Tavily advanced + OpenAlex + Google Grounding'
                 '${attachments.any((item) => item.isPdfText) ? ' + ملفات PDF' : ''}',
@@ -900,6 +911,9 @@ class ResearchService {
       questions: questions,
       tavilyKeys: keys.tavily,
       googleKeys: keys.google,
+      googleQueries: isAcademicHigh
+          ? effectiveQueries.take(3).toList(growable: false)
+          : const [],
       searchQueries: effectiveQueries,
       topicProfile: profile,
       targetCards: targetCards,
@@ -909,23 +923,31 @@ class ResearchService {
       includeGoogle: keys.google.isNotEmpty,
       snowball: isAcademicHigh,
       strictAcademic: isAcademicHigh,
+      academicHigh: isAcademicHigh,
       attachments: attachments,
       onProgress: progress,
     );
     if (isAcademicHigh && collection.cards.isNotEmpty) {
       final filtered = filterAcademicHighCards(collection.cards);
-      if (filtered.length < collection.cards.length) {
+      final removed = collection.cards.length - filtered.length;
+      if (removed > 0) {
         progress(
-          '🧹 تنقية أكاديمية صارمة: استُبعدت '
-          '${collection.cards.length - filtered.length} صفحة ويب عامة '
+          '🧹 تنقية أكاديمية صارمة: استُبعدت $removed صفحة ويب عامة '
           '(مثل ويكيبيديا أو المدونات).',
         );
-        collection = EvidenceCollection(
-          cards: filtered,
-          errors: collection.errors,
-          queries: collection.queries,
+      }
+      if (filtered.isEmpty) {
+        progress(
+          '⚠️ كل المصادر المسترجعة مرفوضة أكاديميًا؛ لن تُستخدم في التقرير. '
+          'أضف مفاتيح OpenAlex/Tavily أو ارفع PDFs محكّمة.',
         );
       }
+      collection = EvidenceCollection(
+        cards: filtered,
+        errors: collection.errors,
+        queries: collection.queries,
+        stats: collection.stats,
+      );
     }
     var provisionalPlan = _planner.heuristicPlan(
       topic: subject,
@@ -941,6 +963,7 @@ class ResearchService {
       curriculum: match,
       queries: collection.queries,
       errors: collection.errors,
+      protocolStats: collection.stats,
     );
     var assessment = _evaluator.assess(
       cards: collection.cards,
@@ -972,6 +995,7 @@ class ResearchService {
         includeGoogle: keys.google.isNotEmpty,
         snowball: isAcademicHigh,
         strictAcademic: isAcademicHigh,
+        academicHigh: isAcademicHigh,
         onProgress: progress,
       );
       final expandedCards = isAcademicHigh
@@ -982,6 +1006,7 @@ class ResearchService {
           cards: expandedCards,
           errors: expansion.errors,
           queries: expansion.queries,
+          stats: expansion.stats,
         );
       }
       assessment = _evaluator.assess(
@@ -994,6 +1019,7 @@ class ResearchService {
         cards: collection.cards,
         queries: collection.queries,
         errors: collection.errors,
+        protocolStats: collection.stats,
       );
     }
     progress('🕳️ فحص الفجوات والتعارضات: ${assessment.gaps.length} فجوة');
@@ -1025,6 +1051,7 @@ class ResearchService {
       round: 1,
       queries: collection.queries,
       errors: collection.errors,
+      protocolStats: collection.stats,
     );
     package = package.copyWith(
       plan: package.plan.copyWith(chapters: package.assignCards()),
@@ -1230,8 +1257,7 @@ class ResearchService {
           ].join('\n')
         : '';
     var notationContract = working.plan.notationContract.trim();
-    if (sharedQuestionsBlock.isNotEmpty &&
-        !notationContract.contains('RQ1')) {
+    if (sharedQuestionsBlock.isNotEmpty && !notationContract.contains('RQ1')) {
       notationContract = [
         sharedQuestionsBlock,
         if (notationContract.isNotEmpty) notationContract,
@@ -1279,6 +1305,15 @@ class ResearchService {
     );
     Object? lastChapterError;
 
+    int minCitationsFor(int index) {
+      final total = working.cards.length;
+      if (!isAcademicHigh || total == 0) return 0;
+      if (index == 0) return math.min(2, total);
+      if (index == chapterCount - 1) return 0;
+      final perChapter = (total / math.max(1, chapterCount - 1)).ceil();
+      return math.max(2, math.min(perChapter, 6));
+    }
+
     Future<void> runChapter(int index, {bool recovery = false}) async {
       if (onlyChapterIndices != null && !onlyChapterIndices.contains(index)) {
         return;
@@ -1288,7 +1323,8 @@ class ResearchService {
         return;
       }
       final chapter = working.plan.chapters[index];
-      final previousProvider = chapterStates[index]['provider'] as String? ?? '';
+      final previousProvider =
+          chapterStates[index]['provider'] as String? ?? '';
       final preferred = recovery
           ? _recoveryProviderFor(keys, index, failedProvider: previousProvider)
           : _preferredFor(keys, index);
@@ -1336,6 +1372,7 @@ class ResearchService {
               .toList(growable: false),
           notationContract: notationContract,
           evidenceMatrix: evidenceMatrixBlock,
+          minCitations: minCitationsFor(index),
           canonicalContract: canonicalContract,
           structuralEquation: structuralEquation,
           preferredProviderOverride: recovery ? preferred : null,
@@ -1376,6 +1413,7 @@ class ResearchService {
                   .toList(growable: false),
               notationContract: notationContract,
               evidenceMatrix: evidenceMatrixBlock,
+              minCitations: minCitationsFor(index),
               canonicalContract: canonicalContract,
               structuralEquation: structuralEquation,
               revisionFeedback: equationAudit.issues.join('; '),
@@ -1433,9 +1471,10 @@ class ResearchService {
       // Phase 1: write Sections 1 & 2 sequentially to establish notation & assumptions.
       await runChapter(0);
       await runChapter(1);
-      final anchorText = [drafts[0] ?? '', drafts[1] ?? '']
-          .where((part) => part.trim().isNotEmpty)
-          .join('\n\n');
+      final anchorText = [
+        drafts[0] ?? '',
+        drafts[1] ?? '',
+      ].where((part) => part.trim().isNotEmpty).join('\n\n');
       if (anchorText.isNotEmpty) {
         final extractedLock = extractNotationAndAssumptions(
           anchorText,
@@ -1481,7 +1520,9 @@ class ResearchService {
               ? 'Drafting Sections $rangeLabel in parallel...'
               : '✍️ صياغة المحاور $rangeLabel بالتوازي مع الالتزام بميثاق الرموز...',
         );
-        await Future.wait([for (final index in batchIndices) runChapter(index)]);
+        await Future.wait([
+          for (final index in batchIndices) runChapter(index),
+        ]);
       }
     } else {
       await Future.wait([
@@ -1539,7 +1580,23 @@ class ResearchService {
           sectionTwo: drafts[1] ?? '',
           sectionThree: drafts[2] ?? '',
           citationBound: cards.length,
+          isEnglish: isEnglishReport,
+          requireArtifact: isAcademicHigh,
         );
+        if (isAcademicHigh) {
+          for (var previous = 0; previous < index; previous++) {
+            final other = drafts[previous];
+            if (other == null || other.trim().isEmpty) continue;
+            final similarity = sectionSimilarity(draft, other);
+            if (similarity >= 0.85) {
+              defects.add(
+                'repeats Section ${previous + 1} '
+                '(${(similarity * 100).round()}% shingle overlap)',
+              );
+              break;
+            }
+          }
+        }
         if (defects.isEmpty) continue;
         final chapter = working.plan.chapters[index];
         chapterStates[index]['status'] = 'healing';
@@ -1581,6 +1638,7 @@ class ResearchService {
                 .toList(growable: false),
             notationContract: notationContract,
             evidenceMatrix: evidenceMatrixBlock,
+            minCitations: minCitationsFor(index),
             canonicalContract: canonicalContract,
             structuralEquation: structuralEquation,
             revisionFeedback: defects.join('; '),
@@ -1658,6 +1716,11 @@ class ResearchService {
       audit.notes.forEach(progress);
       text = '${audit.text.trimRight()}\n\n---\n\n${audit.summaryMarkdown}';
     }
+    if (isAcademicHigh) {
+      text =
+          '${text.trimRight()}\n\n---\n\n'
+          '${const AcademicHighAppendix().build(topic: prompt, cards: cards, queries: working.queries, isEnglish: isEnglishReport, sectionSix: drafts[5] ?? '', protocolStats: working.protocolStats, sourceQuality: const SourceQualityAudit().audit(cards))}';
+    }
     text = _sanitizeReferences(text, resolvedSources);
     text = ResearchEvidenceDrawer(cards).appendReferences(text);
     final recovery = missing.isEmpty
@@ -1666,7 +1729,8 @@ class ResearchService {
             missingChapters: [for (final index in missing) index + 1],
             completedChapters: {
               for (var i = 0; i < chapterCount; i++)
-                if (drafts[i] != null && drafts[i]!.trim().isNotEmpty) i + 1: drafts[i]!,
+                if (drafts[i] != null && drafts[i]!.trim().isNotEmpty)
+                  i + 1: drafts[i]!,
             },
             lockedPlan: plan,
             lockedSources: resolvedSources,
@@ -1718,7 +1782,8 @@ class ResearchService {
     }
     final existing = <int, String>{
       for (final entry in completedChapters.entries)
-        if (entry.key > 0 && entry.value.trim().isNotEmpty) entry.key - 1: entry.value,
+        if (entry.key > 0 && entry.value.trim().isNotEmpty)
+          entry.key - 1: entry.value,
     };
     return executePlan(
       prompt: prompt,
@@ -1737,6 +1802,29 @@ class ResearchService {
     );
   }
 
+  /// Jaccard overlap of 5-word shingles, used to stop a chapter from
+  /// re-emitting an earlier chapter under a different heading.
+  static double sectionSimilarity(String a, String b) {
+    Set<String> shingles(String text) {
+      final words = text
+          .toLowerCase()
+          .replaceAll(RegExp(r'[^\p{L}\p{N}\s]', unicode: true), ' ')
+          .split(RegExp(r'\s+'))
+          .where((word) => word.isNotEmpty)
+          .toList(growable: false);
+      return {
+        for (var i = 0; i + 5 <= words.length; i++)
+          words.sublist(i, i + 5).join(' '),
+      };
+    }
+
+    final left = shingles(a);
+    final right = shingles(b);
+    if (left.isEmpty || right.isEmpty) return 0;
+    final overlap = left.intersection(right).length;
+    return overlap / math.min(left.length, right.length);
+  }
+
   /// Deterministic pre-export defect scan. Run right before the report is
   /// assembled and exported so a single regeneration can repair any chapter the
   /// validator rejects (equation↔code, state-space matrix, placeholders, or
@@ -1747,11 +1835,20 @@ class ResearchService {
     required String sectionTwo,
     required String sectionThree,
     int citationBound = 0,
+    bool isEnglish = false,
+    bool requireArtifact = false,
   }) {
     final trimmed = chapterText.trim();
     if (trimmed.isEmpty) return const ['chapter is empty'];
     final defects = <String>[];
     const validator = AcademicIntegrityValidator();
+    defects.addAll(
+      validator.auditLanguagePurity(trimmed, expectEnglish: isEnglish),
+    );
+    defects.addAll(validator.auditTypography(trimmed));
+    if (requireArtifact) {
+      defects.addAll(validator.auditArtifactPresence(trimmed));
+    }
     if (chapterIndex == 5) {
       defects.addAll(
         validator
@@ -1762,6 +1859,13 @@ class ResearchService {
             )
             .issues,
       );
+      final notation = validator.auditNotationConsistency(
+        sectionTwo: sectionTwo,
+        sectionSix: chapterText,
+      );
+      if (!notation.passed) {
+        defects.addAll(notation.issues.map((issue) => 'notation↔code: $issue'));
+      }
     }
     if (RegExp(
       r'\b(?:TBD|TODO|FIXME)\b|\[\[\s*(?:citation|ref|source|مصدر)',
@@ -1824,8 +1928,8 @@ class ResearchService {
       includeTavily: keys.tavily.isNotEmpty,
       includeOpenAlex: path == ResearchPath.academic,
       includeGoogle: keys.google.isNotEmpty,
-      strictAcademic: path == ResearchPath.academic &&
-          depth == ResearchDepth.high,
+      strictAcademic:
+          path == ResearchPath.academic && depth == ResearchDepth.high,
       onProgress: progress,
     );
     if (expansion.cards.length <= package.cards.length) {
@@ -1852,10 +1956,14 @@ class ResearchService {
     updated = updated.copyWith(
       plan: updated.plan.copyWith(chapters: updated.assignCards()),
     );
-    progress('✅ أضيفت ${expansion.cards.length - package.cards.length} بطاقة جديدة.');
+    progress(
+      '✅ أضيفت ${expansion.cards.length - package.cards.length} بطاقة جديدة.',
+    );
     final sources = _sourcesFromCards(updated.cards);
     return ResearchResult(
-      text: updated.plan.toMarkdown(includeFocus: path == ResearchPath.academic),
+      text: updated.plan.toMarkdown(
+        includeFocus: path == ResearchPath.academic,
+      ),
       sources: sources,
       verified: _hasWebSources(sources),
       provider: 'adaptive-researcher',
@@ -1879,6 +1987,7 @@ class ResearchService {
     required List<String> planTitles,
     String notationContract = '',
     String evidenceMatrix = '',
+    int minCitations = 0,
     CanonicalEquationContract canonicalContract =
         CanonicalEquationContract.empty,
     String structuralEquation = '',
@@ -1949,11 +2058,20 @@ class ResearchService {
                   '- أي تجربة جديدة تُصاغ صراحة كبروتوكول رسمي (بيانات، توزيعات قبلية، بذرة عشوائية، مقاييس) لا كنتيجة تجريبية منتهية.\n'
                   '- استخدم عبارات رياضية مرقّمة (Proposition 1، Lemma 1، Theorem 1) مع افتراضات صريحة وفحوص أبعاد ومسودات برهان خطوة بخطوة، ولا تدّعِ مبرهنة غير مثبتة دون ذكر شروط الانتظام.\n'
                   '- فرض التحقق الإحصائي: برّر افتراضات النموذج وقابلية التحديد والتوزيعات القبلية ومعايرة الفترات وقواعد التسجيل السليمة (CRPS، ELPD-LOO، MASE، R̂، ESS) حيث يلزم.',
+      if (isAcademicHigh && minCitations > 0)
+        isEnglish
+            ? 'MINIMUM CITATION DENSITY: include at least $minCitations distinct verified citations [k] in this chapter.'
+            : 'الحد الأدنى لكثافة الاستشهاد: أدرج $minCitations استشهادًا موثقًا مختلفًا على الأقل [k] داخل هذا الفصل.',
+      if (isAcademicHigh && (index == 4 || index == 5))
+        isEnglish
+            ? 'STATISTICAL VALIDITY GATE: for every metric, state its estimator, uncertainty interval, and assumptions; distinguish in-sample from out-of-sample evaluation; report R̂, ESS, and posterior predictive checks for any Bayesian fit; never compare models on a single point estimate without a proper scoring rule.'
+            : 'بوابة الصلاحية الإحصائية: لكل مقياس، اذكر مقدّره وفترة عدم اليقين وافتراضاته، وميّز التقييم داخل العينة عن خارجه، وأبلغ عن R̂ وESS وفحوص التنبؤ اللاحق لأي ملاءمة بايزية، ولا تقارن النماذج بتقدير نقطي واحد دون قاعدة تسجيل سليمة.',
       if (isAcademicHigh && index >= 3 && index <= 5)
         _antiFabricationProtocol(isEnglish),
       if (isAcademicHigh && index == 5)
         _equationCodeLock(structuralEquation, isEnglish),
-      if (isAcademicHigh && revisionFeedback != null &&
+      if (isAcademicHigh &&
+          revisionFeedback != null &&
           revisionFeedback.trim().isNotEmpty)
         isEnglish
             ? 'DETERMINISTIC INTEGRITY FAILURE FROM THE PREVIOUS ATTEMPT — FIX IT:\n$revisionFeedback\nRegenerate the section and correct every listed violation.'
@@ -1962,7 +2080,8 @@ class ResearchService {
       'الموضوع العام للبحث: $topic',
       'هذا هو الفصل ${index + 1} من $total.',
       'عنوان الفصل: ${chapter.title}',
-      if (chapter.focus.trim().isNotEmpty) 'تركيز الفصل: ${chapter.focus.trim()}',
+      if (chapter.focus.trim().isNotEmpty)
+        'تركيز الفصل: ${chapter.focus.trim()}',
       if (otherTitles.isNotEmpty)
         'عناوين بقية الفصول (للتكامل فقط، لا تكرر محتواها):\n$otherTitles',
       if (effectiveMatch != null)
@@ -1985,14 +2104,16 @@ class ResearchService {
       user: user,
       onStage: onStage,
       onProviderUsed: onProviderUsed,
-      preferredProvider: preferredProviderOverride ?? _preferredFor(keys, index),
+      preferredProvider:
+          preferredProviderOverride ?? _preferredFor(keys, index),
       preferredOpenRouterModel: depth == ResearchDepth.high
           ? _openRouterModels[index % _openRouterModels.length]
           : null,
     );
     // Academic HIGH sections are long; cap a single attempt so one stalled
     // provider cannot hang the whole run for 30 minutes.
-    final effectiveTimeout = timeout ?? (isAcademicHigh ? _chapterTimeout : null);
+    final effectiveTimeout =
+        timeout ?? (isAcademicHigh ? _chapterTimeout : null);
     return effectiveTimeout == null
         ? generation
         : generation.timeout(effectiveTimeout);
@@ -2063,7 +2184,7 @@ class ResearchService {
       );
       if (!isBlocked) filtered.add(card);
     }
-    return filtered.isEmpty ? cards : filtered;
+    return filtered;
   }
 
   static String extractNotationAndAssumptions(
@@ -2175,7 +2296,9 @@ class ResearchService {
           .trim();
       if (cleaned.length < 8) continue;
       if (equationPattern.hasMatch(cleaned) ||
-          (cleaned.contains('=') && cleaned.contains('+') && cleaned.length < 220)) {
+          (cleaned.contains('=') &&
+              cleaned.contains('+') &&
+              cleaned.length < 220)) {
         candidates.add(cleaned);
       }
       if (candidates.length >= 3) break;
@@ -2305,14 +2428,13 @@ class ResearchService {
     ResearchProvider.openRouter => 'openrouter',
   };
 
-  static String _providerName(String? key) => switch (key == null
-      ? null
-      : ResearchKeys.providerForKey(key)) {
-    ResearchProvider.google => 'google',
-    ResearchProvider.groq => 'groq',
-    ResearchProvider.openRouter => 'openrouter',
-    _ => 'research',
-  };
+  static String _providerName(String? key) =>
+      switch (key == null ? null : ResearchKeys.providerForKey(key)) {
+        ResearchProvider.google => 'google',
+        ResearchProvider.groq => 'groq',
+        ResearchProvider.openRouter => 'openrouter',
+        _ => 'research',
+      };
 
   ({int min, int max}) _wordBudget(ResearchPath path, ResearchDepth depth) {
     if (path == ResearchPath.school) {
@@ -2343,26 +2465,28 @@ class ResearchService {
       ),
   ];
 
-  List<ResearchEvidenceCard> _cardsFromSources(List<ResearchSource> sources) => [
-    for (var index = 0; index < sources.length; index++)
-      ResearchEvidenceCard(
-        number: index + 1,
-        title: sources[index].title,
-        uri: sources[index].uri,
-        excerpt: sources[index].snippet,
-        type: sources[index].type,
-        kind: sources[index].kind,
-        authors: sources[index].authors,
-        year: sources[index].year,
-        venue: sources[index].venue,
-        provider: sources[index].provider,
-      ),
-  ];
+  List<ResearchEvidenceCard> _cardsFromSources(List<ResearchSource> sources) =>
+      [
+        for (var index = 0; index < sources.length; index++)
+          ResearchEvidenceCard(
+            number: index + 1,
+            title: sources[index].title,
+            uri: sources[index].uri,
+            excerpt: sources[index].snippet,
+            type: sources[index].type,
+            kind: sources[index].kind,
+            authors: sources[index].authors,
+            year: sources[index].year,
+            venue: sources[index].venue,
+            provider: sources[index].provider,
+          ),
+      ];
 
   String _appendDeterministicBibliography(
     String text,
     List<ResearchSource> sources,
-  ) => ResearchEvidenceDrawer(_cardsFromSources(sources)).appendReferences(text);
+  ) =>
+      ResearchEvidenceDrawer(_cardsFromSources(sources)).appendReferences(text);
 
   bool _hasWebSources(List<ResearchSource> sources) => sources.any(
     (source) =>
@@ -2409,9 +2533,7 @@ class ResearchService {
             : 'يمكنك استخدام جدول مقارنة مبسط واحد في الفصل عند الحاجة.',
       );
     } else {
-      rules.add(
-        'حلّل نقديًا: قارن المصادر، واذكر التعارضات أو الفجوات بوضوح.',
-      );
+      rules.add('حلّل نقديًا: قارن المصادر، واذكر التعارضات أو الفجوات بوضوح.');
       rules.add(
         'كل رقم أو ادعاء يجب أن يحمل استشهادًا [n] من بطاقات الأدلة المعطاة.',
       );
@@ -2421,7 +2543,6 @@ class ResearchService {
     }
     return rules.join('\n');
   }
-
 
   static const String _topicNormalizerSystem =
       'أنت مُطبِّع استعلامات بحث أكاديمي دقيق. تستخرج الموضوع الأساسي من '
@@ -2465,7 +2586,12 @@ class ResearchService {
         trackHealth: false,
         maxAttempts: 1,
       );
-      final profile = ResearchTopicProfile.parse(prompt, raw);
+      final profile = ResearchTopicProfile.tryParse(prompt, raw);
+      if (profile == null ||
+          profile.subject.trim().isEmpty ||
+          profile.queries.length < 2) {
+        throw const FormatException('incomplete normalizer output');
+      }
       _topicProfiles[prompt] = profile;
       onProgress?.call('🎯 موضوع البحث المطبَّع: ${profile.subject}');
       return profile;
@@ -2487,7 +2613,10 @@ class ResearchService {
         inCodeBlock = !inCodeBlock;
         continue;
       }
-      if (inCodeBlock || line.isEmpty || line.startsWith('#') || line.startsWith('|')) {
+      if (inCodeBlock ||
+          line.isEmpty ||
+          line.startsWith('#') ||
+          line.startsWith('|')) {
         continue;
       }
       if (RegExp(r'^[-*_]{3,}$').hasMatch(line)) continue;
@@ -2499,7 +2628,10 @@ class ResearchService {
       cleanedLines.add(plain);
       if (cleanedLines.length >= 2) break;
     }
-    final joined = cleanedLines.join(' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+    final joined = cleanedLines
+        .join(' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
     if (joined.length <= 180) return joined;
     return '${joined.substring(0, 177).trimRight()}...';
   }
@@ -2694,10 +2826,7 @@ class ResearchService {
     if (error is ResearchProviderException) {
       final status = error.statusCode;
       if (status == null) return true;
-      return status == 408 ||
-          status == 425 ||
-          status == 429 ||
-          status >= 500;
+      return status == 408 || status == 425 || status == 429 || status >= 500;
     }
     return true;
   }
@@ -2775,10 +2904,7 @@ class ResearchService {
         ],
       },
       'contents': [
-        {
-          'role': 'user',
-          'parts': parts,
-        },
+        {'role': 'user', 'parts': parts},
       ],
       'generationConfig': {
         'temperature': 0.35,
@@ -2836,16 +2962,16 @@ class ResearchService {
       );
     }
     if (decoded is! Map<String, dynamic>) {
-      throw const ResearchProviderException('صيغة استجابة مزود البحث غير صالحة.');
+      throw const ResearchProviderException(
+        'صيغة استجابة مزود البحث غير صالحة.',
+      );
     }
     return decoded;
   }
 
   String _googleText(Map<String, dynamic> response) {
     final candidates = response['candidates'];
-    if (candidates is! List ||
-        candidates.isEmpty ||
-        candidates.first is! Map) {
+    if (candidates is! List || candidates.isEmpty || candidates.first is! Map) {
       return '';
     }
     final content = (candidates.first as Map)['content'];
@@ -2894,10 +3020,7 @@ class ResearchService {
       final end = segment['endIndex'];
       final indices = support['groundingChunkIndices'];
       if (end is int && indices is List) {
-        annotations.add((
-          end: end,
-          sources: indices.whereType<int>().toList(),
-        ));
+        annotations.add((end: end, sources: indices.whereType<int>().toList()));
       }
     }
     annotations.sort((a, b) => b.end.compareTo(a.end));
@@ -2905,7 +3028,8 @@ class ResearchService {
     for (final annotation in annotations) {
       if (annotation.end < 0 || annotation.end > result.length) continue;
       final marker = annotation.sources.map((index) => '[${index + 1}]').join();
-      result = '${result.substring(0, annotation.end)}$marker'
+      result =
+          '${result.substring(0, annotation.end)}$marker'
           '${result.substring(annotation.end)}';
     }
     return result;
@@ -2925,10 +3049,7 @@ class ResearchService {
           RegExp(r'^\s*(?:تحذير|تنبيه)\s*[:：][^\n]*$', multiLine: true),
           '',
         )
-        .replaceAll(
-          RegExp(r'⚠️\s*\*\*مسودة غير موثقة:\*\*[^\n]*'),
-          '',
-        )
+        .replaceAll(RegExp(r'⚠️\s*\*\*مسودة غير موثقة:\*\*[^\n]*'), '')
         .replaceAll(
           RegExp(
             r'\n#{1,4}\s*أسئلة\s*(?:للمناقشة|مناقشة|المناقشة)[^\n]*\n[\s\S]*?(?=\n#{1,4}\s|$)',
@@ -2960,14 +3081,13 @@ class ResearchService {
         .map((source) => source.uri)
         .whereType<String>()
         .toSet();
-    result = result.replaceAllMapped(
-      RegExp(r'\[([^\]]+)\]\(([^)\s]+)\)'),
-      (match) {
-        final label = match.group(1)!;
-        final uri = match.group(2)!;
-        return allowedUris.contains(uri) ? match.group(0)! : label;
-      },
-    );
+    result = result.replaceAllMapped(RegExp(r'\[([^\]]+)\]\(([^)\s]+)\)'), (
+      match,
+    ) {
+      final label = match.group(1)!;
+      final uri = match.group(2)!;
+      return allowedUris.contains(uri) ? match.group(0)! : label;
+    });
     result = result.replaceAllMapped(
       RegExp(r'https?://[^\s<>)\]]+'),
       (match) => allowedUris.contains(match.group(0)) ? match.group(0)! : '',
@@ -2992,7 +3112,6 @@ class ResearchService {
   static const String _researchSystemInstruction =
       'أنت مساعد بحثي دقيق. لا تدّعِ تصفح مصدر لم يتم تزويدك به، ولا تختلق '
       'روابط أو مراجع أو اقتباسات.';
-
 }
 
 class ResearchProviderException implements Exception {

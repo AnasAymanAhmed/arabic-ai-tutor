@@ -219,15 +219,17 @@ void main() {
   });
 
   group('equation-code audit', () {
-    test('passes a standard Stan model with seasonal terms in the likelihood',
-        () {
-      final result = validator.auditEquationCode(
-        sectionTwo: passingSectionTwo,
-        sectionSix: passingSectionSix,
-      );
-      expect(result.passed, isTrue, reason: result.issues.join('; '));
-      expect(result.status, 'PASS');
-    });
+    test(
+      'passes a standard Stan model with seasonal terms in the likelihood',
+      () {
+        final result = validator.auditEquationCode(
+          sectionTwo: passingSectionTwo,
+          sectionSix: passingSectionSix,
+        );
+        expect(result.passed, isTrue, reason: result.issues.join('; '));
+        expect(result.status, 'PASS');
+      },
+    );
 
     test('fails on banned non-standard functions such as smn_normal', () {
       final result = validator.auditEquationCode(
@@ -246,11 +248,12 @@ model {
       expect(result.issues.join(' '), contains('smn_normal'));
     });
 
-    test('fails when a declared seasonal parameter never enters the likelihood',
-        () {
-      final result = validator.auditEquationCode(
-        sectionTwo: passingSectionTwo,
-        sectionSix: '''```stan
+    test(
+      'fails when a declared seasonal parameter never enters the likelihood',
+      () {
+        final result = validator.auditEquationCode(
+          sectionTwo: passingSectionTwo,
+          sectionSix: '''```stan
 parameters {
   real theta;
   real season1;
@@ -260,17 +263,19 @@ model {
   y ~ normal(theta, 1);
 }
 ```''',
-      );
-      expect(result.passed, isFalse);
-      expect(result.issues.join(' '), contains('season1'));
-      expect(result.issues.join(' '), contains('gamma'));
-    });
+        );
+        expect(result.passed, isFalse);
+        expect(result.issues.join(' '), contains('season1'));
+        expect(result.issues.join(' '), contains('gamma'));
+      },
+    );
 
-    test('fails when additive structure becomes multiplicative without proof',
-        () {
-      final result = validator.auditEquationCode(
-        sectionTwo: passingSectionTwo,
-        sectionSix: '''```stan
+    test(
+      'fails when additive structure becomes multiplicative without proof',
+      () {
+        final result = validator.auditEquationCode(
+          sectionTwo: passingSectionTwo,
+          sectionSix: '''```stan
 parameters { real season1; real gamma; real theta; }
 model {
   real mu = theta * season1;
@@ -279,10 +284,11 @@ model {
   y ~ normal(mu + gamma, 1);
 }
 ```''',
-      );
-      expect(result.passed, isFalse);
-      expect(result.issues.join(' '), contains('multiplicative'));
-    });
+        );
+        expect(result.passed, isFalse);
+        expect(result.issues.join(' '), contains('multiplicative'));
+      },
+    );
 
     test('fails when Section 6 has no code block', () {
       final result = validator.auditEquationCode(
@@ -347,32 +353,37 @@ model {
   });
 
   group('PyMC data-flow audit', () {
-    test('passes when R_mat, Q_cov, sigma_e and step are used after definition',
-        () {
-      final result = validator.auditPyMCDataFlow(passingPyMCSectionSix);
-      expect(result.applicable, isTrue);
-      expect(result.passed, isTrue, reason: result.issues.join('; '));
-      expect(result.status, 'PASS');
-      expect(result.evidenceReason, contains('observed=: present'));
-      expect(result.evidenceReason, contains('R_mat: defined at line'));
-      expect(result.evidenceReason, contains('Q_cov: defined at line'));
-      expect(result.evidenceReason, contains('sigma_e: defined at line'));
-      expect(result.evidenceReason, contains('step: defined at line'));
-    });
+    test(
+      'passes when R_mat, Q_cov, sigma_e and step are used after definition',
+      () {
+        final result = validator.auditPyMCDataFlow(passingPyMCSectionSix);
+        expect(result.applicable, isTrue);
+        expect(result.passed, isTrue, reason: result.issues.join('; '));
+        expect(result.status, 'PASS');
+        expect(result.evidenceReason, contains('observed=: present'));
+        expect(result.evidenceReason, contains('R_mat: defined at line'));
+        expect(result.evidenceReason, contains('Q_cov: defined at line'));
+        expect(result.evidenceReason, contains('sigma_e: defined at line'));
+        expect(result.evidenceReason, contains('step: defined at line'));
+      },
+    );
 
-    test('fails a defined-but-unused R_mat instead of accepting declaration only',
-        () {
-      final result = validator.auditPyMCDataFlow(unusedVariablePyMCSectionSix);
-      expect(result.applicable, isTrue);
-      expect(result.passed, isFalse);
-      expect(result.status, 'FAIL');
-      expect(result.issues.join(' '), contains('R_mat'));
-      expect(result.issues.join(' '), contains('defined but never used'));
-    });
+    test(
+      'fails a defined-but-unused R_mat instead of accepting declaration only',
+      () {
+        final result = validator.auditPyMCDataFlow(
+          unusedVariablePyMCSectionSix,
+        );
+        expect(result.applicable, isTrue);
+        expect(result.passed, isFalse);
+        expect(result.status, 'FAIL');
+        expect(result.issues.join(' '), contains('R_mat'));
+        expect(result.issues.join(' '), contains('defined but never used'));
+      },
+    );
 
     test('fails when the likelihood is not connected with observed=', () {
-      final result =
-          validator.auditPyMCDataFlow(missingObservedPyMCSectionSix);
+      final result = validator.auditPyMCDataFlow(missingObservedPyMCSectionSix);
       expect(result.passed, isFalse);
       expect(result.issues.join(' '), contains('observed='));
     });
@@ -434,36 +445,41 @@ model {
       expect(result.status, 'PASS');
     });
 
-    test('adds an Audit Evidence & Reason column and static execution status',
-        () {
-      final citations = validator.auditCitations(
-        text: 'Claim [Verified] [1].',
-        matrix: matrixWith(),
-        sourceCount: 1,
-      );
-      final equation = validator.auditEquationCode(
-        sectionTwo: passingSectionTwo,
-        sectionThree: 'θ_t = θ_{t-1} + η_t',
-        sectionSix: unusedVariablePyMCSectionSix,
-      );
-      final metrics = validator.auditReportedMetrics('ESS = 5000');
-      final summary = validator.buildSummaryMarkdown(
-        citations: citations,
-        equation: equation,
-        isEnglish: true,
-        unmappedCitations: 0,
-        fillerParagraphsRemoved: 0,
-        metrics: metrics,
-      );
-      expect(summary, contains('Audit Evidence & Reason'));
-      expect(summary, contains('PyMC data-flow audit'));
-      expect(summary, contains('Model structure consistency (2/3/6)'));
-      expect(summary, contains('STATICALLY VERIFIED (No Live Runtime Execution)'));
-      expect(summary, contains('TARGETS ONLY — NOT EXECUTED'));
-      expect(summary, contains('R_mat'));
-      expect(summary, contains('defined but never used'));
-      expect(summary, contains('ESS = 5000'));
-    });
+    test(
+      'adds an Audit Evidence & Reason column and static execution status',
+      () {
+        final citations = validator.auditCitations(
+          text: 'Claim [Verified] [1].',
+          matrix: matrixWith(),
+          sourceCount: 1,
+        );
+        final equation = validator.auditEquationCode(
+          sectionTwo: passingSectionTwo,
+          sectionThree: 'θ_t = θ_{t-1} + η_t',
+          sectionSix: unusedVariablePyMCSectionSix,
+        );
+        final metrics = validator.auditReportedMetrics('ESS = 5000');
+        final summary = validator.buildSummaryMarkdown(
+          citations: citations,
+          equation: equation,
+          isEnglish: true,
+          unmappedCitations: 0,
+          fillerParagraphsRemoved: 0,
+          metrics: metrics,
+        );
+        expect(summary, contains('Audit Evidence & Reason'));
+        expect(summary, contains('PyMC data-flow audit'));
+        expect(summary, contains('Model structure consistency (2/3/6)'));
+        expect(
+          summary,
+          contains('STATICALLY VERIFIED (No Live Runtime Execution)'),
+        );
+        expect(summary, contains('TARGETS ONLY — NOT EXECUTED'));
+        expect(summary, contains('R_mat'));
+        expect(summary, contains('defined but never used'));
+        expect(summary, contains('ESS = 5000'));
+      },
+    );
   });
 
   group('state-space matrix integrity', () {
@@ -494,8 +510,7 @@ with pm.Model() as model:
 ```''';
 
     test('passes a block-diagonal F_mat with matching dimensions', () {
-      final result =
-          validator.auditStateSpaceMatrix(blockDiagonalSectionSix);
+      final result = validator.auditStateSpaceMatrix(blockDiagonalSectionSix);
       expect(result.applicable, isTrue);
       expect(result.passed, isTrue, reason: result.issues.join('; '));
       expect(result.status, 'PASS');
@@ -640,6 +655,62 @@ with pm.Model() as model:
       );
       expect(summary, contains('State-space matrix integrity'));
       expect(summary, contains('PASS — `F_mat` is block-diagonal'));
+    });
+  });
+
+  group('notation, language and artifact audits', () {
+    const validator = AcademicIntegrityValidator();
+
+    test('maps Section 2 Greek symbols to Section 6 identifiers', () {
+      final result = validator.auditNotationConsistency(
+        sectionTwo: 'The observation noise is σ and the seasonal effect is γ.',
+        sectionSix:
+            '```python\n'
+            'sigma_e = pm.HalfNormal("sigma_e", 1.0)\n'
+            'gamma = pm.Normal("gamma", 0.0, 1.0)\n'
+            '```',
+      );
+      expect(result.applicable, isTrue);
+      expect(result.passed, isTrue);
+      expect(result.checks, contains('σ↔sigma'));
+      expect(result.checks, contains('γ↔gamma'));
+    });
+
+    test('fails when a declared Greek symbol has no code counterpart', () {
+      final result = validator.auditNotationConsistency(
+        sectionTwo: 'The observation noise is σ.',
+        sectionSix: '```python\nmu = 0.0\n```',
+      );
+      expect(result.passed, isFalse);
+      expect(result.issues.join(' '), contains('sigma'));
+    });
+
+    test('flags a full English sentence inside an Arabic report', () {
+      final issues = validator.auditLanguagePurity(
+        'هذه جملة عربية سليمة. This is a complete English sentence that '
+        'should never appear inside the Arabic report body.',
+        expectEnglish: false,
+      );
+      expect(issues, isNotEmpty);
+    });
+
+    test('flags the ببيس typo and accepts the corrected بايز', () {
+      expect(validator.auditTypography('نموذج ببيس الهرمي'), isNotEmpty);
+      expect(validator.auditTypography('نموذج بايز الهرمي'), isEmpty);
+    });
+
+    test('requires a table, equation, or code block in every chapter', () {
+      expect(
+        validator.auditArtifactPresence('نص عادي بلا أي عنصر تحليلي.'),
+        isNotEmpty,
+      );
+      expect(
+        validator.auditArtifactPresence(
+          '| Symbol | Meaning |\n| --- | --- |\n| σ | noise |',
+        ),
+        isEmpty,
+      );
+      expect(validator.auditArtifactPresence('y_t = F x_t + ε_t'), isEmpty);
     });
   });
 }
