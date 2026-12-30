@@ -159,8 +159,10 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
   @override
   Widget build(BuildContext context) {
     final cs = widget.colorScheme;
+    // `review` chapters were written but still fail an integrity gate, so they
+    // count as written while keeping their warning icon.
     final doneCount = widget.chapters
-        .where((c) => c['status'] == 'done')
+        .where((c) => c['status'] == 'done' || c['status'] == 'review')
         .length;
     final failedInStates = widget.chapters
         .where((c) => c['status'] == 'failed')
@@ -760,6 +762,11 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
         child: CircularProgressIndicator(strokeWidth: 2, color: cs.primary),
       ),
       'failed' => Icon(Icons.error_outline_rounded, size: 15, color: cs.error),
+      'review' => Icon(
+        Icons.warning_amber_rounded,
+        size: 15,
+        color: Colors.orange,
+      ),
       _ => Icon(
         Icons.hourglass_empty_rounded,
         size: 14,

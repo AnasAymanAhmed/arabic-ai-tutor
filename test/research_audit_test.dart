@@ -239,4 +239,75 @@ A real claim is supported [1].
       contains('relabelled as Target Acceptance Criteria'),
     );
   });
+
+  const verifiedMatrix = EvidenceMatrix(
+    rows: [
+      EvidenceMatrixRow(
+        claim: 'Hierarchical priors stabilize seasonal components',
+        sourceNumbers: [1],
+        status: VerificationStatus.verified,
+        basis: '[1] peer-reviewed full text',
+      ),
+    ],
+    contradictions: [],
+    unresolvedClaims: [],
+    gapValidation: 'ok',
+    noveltyBoundaries: 'ok',
+  );
+
+  test('overall verdict fails when Section 6 has no probabilistic code', () {
+    const text = """
+# Paper
+
+## 1. Introduction
+
+A real claim is supported [Verified] [1].
+
+## 6. Reproducible Pipeline
+
+Prose only, no code block at all.
+""";
+    const drafts = [
+      '# Paper',
+      'y_t = θ_t + ε_t',
+      '',
+      '',
+      '',
+      'Prose only, no code block at all.',
+    ];
+    const auditor = ResearchIntegrityAuditor();
+    final outcome = auditor.audit(
+      text: text,
+      drafts: drafts,
+      sourceCount: 1,
+      matrix: verifiedMatrix,
+      isEnglish: true,
+    );
+    expect(outcome.passed, isFalse);
+    expect(outcome.failures.join(' '), contains('Equation'));
+    expect(outcome.summaryMarkdown, contains('OVERALL VERDICT'));
+    expect(outcome.summaryMarkdown, contains('FAIL'));
+  });
+
+  test('chapter gate failures are merged into the overall verdict', () {
+    const text = """
+# Paper
+
+A real claim is supported [Verified] [1].
+""";
+    const auditor = ResearchIntegrityAuditor();
+    final outcome = auditor.audit(
+      text: text,
+      drafts: const [text],
+      sourceCount: 1,
+      matrix: verifiedMatrix,
+      isEnglish: true,
+      chapterFailures: const [
+        'Section 2 — chapter has 120 words; the minimum is 857.',
+      ],
+    );
+    expect(outcome.passed, isFalse);
+    expect(outcome.failures.first, contains('Section 2'));
+    expect(outcome.summaryMarkdown, contains('minimum is 857'));
+  });
 }

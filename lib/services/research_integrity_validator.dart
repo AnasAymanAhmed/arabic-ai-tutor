@@ -322,11 +322,40 @@ class AcademicIntegrityValidator {
   static int _unmappedCitations(String text, int sourceCount) {
     if (sourceCount <= 0) return 0;
     var unmapped = 0;
-    for (final match in RegExp(r'\[(\d+)\]').allMatches(text)) {
+    for (final match in _citationPattern.allMatches(text)) {
       final value = int.tryParse(match.group(1)!);
-      if (value == null || value < 1 || value > sourceCount) unmapped++;
+      if (value == null || _looksLikeYear(value)) continue;
+      if (value < 1 || value > sourceCount) unmapped++;
     }
     return unmapped;
+  }
+
+  /// `[12]` is a citation, `[12](https://…)` is a Markdown link and `[2024]`
+  /// is a year — only the first form may be range-checked.
+  static final RegExp _citationPattern = RegExp(r'\[(\d+)\](?!\()');
+
+  static bool _looksLikeYear(int value) => value >= 1900 && value <= 2100;
+
+  static bool hasRangeCitation(String text, int sourceCount) {
+    if (sourceCount <= 0) return false;
+    for (final match in _citationPattern.allMatches(text)) {
+      final value = int.tryParse(match.group(1)!);
+      if (value == null || _looksLikeYear(value)) continue;
+      if (value >= 1 && value <= sourceCount) return true;
+    }
+    return false;
+  }
+
+  /// Distinct in-range `[n]` numbers used in [text].
+  static Set<int> distinctCitations(String text, int sourceCount) {
+    if (sourceCount <= 0) return const {};
+    final found = <int>{};
+    for (final match in _citationPattern.allMatches(text)) {
+      final value = int.tryParse(match.group(1)!);
+      if (value == null || _looksLikeYear(value)) continue;
+      if (value >= 1 && value <= sourceCount) found.add(value);
+    }
+    return found;
   }
 
   EquationCodeAuditResult auditEquationCode({
@@ -1177,36 +1206,78 @@ class AcademicIntegrityValidator {
     );
   }
 
-  /// Deterministic guard against fabricated runtime diagnostics. Values may be
-  /// stated as target acceptance criteria (e.g. R̂ < 1.01) or quoted verbatim
-  /// from a verified [N]; anything else is flagged.
+  /// Deterministic guard against fabricated runtime diagnostics. A value may be
+  /// stated as a target acceptance criterion (e.g. R̂ < 1.01) or quoted verbatim
+  /// from a verified [N]; anything else is flagged and relabelled.
+  ///
+  /// The name list covers the classic MCMC diagnostics plus every common fit and
+  /// accuracy metric, so `RMSE = 0.42`, `p = 0.03` or `coverage 0.93` can no
+  /// longer pass as executed measurements.
+  static final RegExp _metricName = RegExp(
+    r'(?:\bESS(?:_bulk|_tail)?\b|\bR\s*[-_]?\s*hat\b|R̂|R\u0302|'
+    r'\bCRPS\b|\bMASE\b|\bELPD[\s-]*LOO\b|\bRMSE\b|\bMAE\b|\bMAPE\b|'
+    r'\bSMAPE\b|\bMSE\b|\bWAIC\b|\bBIC\b|\bAICc?\b|\bR\s*(?:²|2|\^2)\b|'
+    r'\bcoverage\b|\bp[\s-]*value\b|\bp\s*(?=[=<>]\s*0?[.,]\d)|'
+    r'\bCIs?\b|\bHDI\b|\bcredible\s+interval\b|'
+    r'\bconfidence\s+interval\b|\bposterior\s+(?:mean|median|sd|std)\b|'
+    r'\bruntime\b|\bwall[\s-]*clock\b|\bAUC\b|\bROC\b|\bF1[\s-]*score\b|'
+    r'\baccuracy\b|\bprecision\b|\brecall\b|\berror\s+rate\b|'
+    r'تغطية|القيمة\s+الاحتمالية|فترة\s+الثقة|فترة\s+موثوقية|'
+    r'متوسط\s+لاحق|وسيط\s+لاحق|زمن\s+التشغيل|دقة\s+التصنيف)',
+    caseSensitive: false,
+  );
+
+  static const String metricDisclaimerEn =
+      'Target Acceptance Criterion — Not Executed';
+  static const String metricDisclaimerAr = 'معيار قبول مستهدف — لم يُنفَّذ';
+
+  static final RegExp _metricValueGap = RegExp(
+    r'^\s*[\[(]?\s*'
+    r'(?:(?:[=:≈≥≤<>±]|of|is|بلغت?|يساوي|هو)\s*)?'
+    r'\d[\d.,]*\s*[%٪]?',
+    caseSensitive: false,
+  );
+
   ExecutedMetricsAuditResult auditReportedMetrics(String text) {
-    final metricPattern = RegExp(
-      r'(?:ESS(?:_bulk|_tail)?|R\s*hat|R\u0302|R̂|CRPS|MASE|ELPD[\s-]*LOO)'
-      r'\s*(?:=|≈|:|≥|≤|<|>)\s*\d[\d.,]*',
-      caseSensitive: false,
-    );
     final targetWords = RegExp(
       r'target|threshold|acceptance|expected|theoretical|'
       r'المستهدف|عتبة|معيار\s+القبول|الهدف|نظري|متوقع',
       caseSensitive: false,
     );
+    final bounded = RegExp(r'(?:<|>|≤|≥|≈)');
     final citation = RegExp(r'\[\d+\]');
+    final alreadyLabelled = RegExp(
+      '${RegExp.escape(metricDisclaimerEn)}|${RegExp.escape(metricDisclaimerAr)}',
+    );
     final violations = <String>[];
     final quoted = <String>[];
-    for (final line in text.split('\n')) {
-      final match = metricPattern.firstMatch(line);
-      if (match == null) continue;
+    final prose = _stripCode(text).replaceAll(RegExp(r'`[^`\n]*`'), ' ');
+    for (final line in prose.split('\n')) {
       final trimmed = line.trim();
+      if (trimmed.isEmpty || alreadyLabelled.hasMatch(trimmed)) continue;
+      var hasMetric = false;
+      for (final match in _metricName.allMatches(trimmed)) {
+        final end = match.end;
+        final gap = trimmed.substring(
+          end,
+          end + 24 > trimmed.length ? trimmed.length : end + 24,
+        );
+        final value = _metricValueGap.firstMatch(gap);
+        if (value == null) continue;
+        hasMetric = true;
+        if (bounded.hasMatch(value.group(0)!)) {
+          // A bound/threshold (`R̂ < 1.01`) is a target, not a measurement.
+          hasMetric = false;
+        }
+        break;
+      }
+      if (!hasMetric) continue;
       if (citation.hasMatch(trimmed)) {
         quoted.add(trimmed);
         continue;
       }
-      if (targetWords.hasMatch(trimmed) ||
-          RegExp(r'(?:<|>|≤|≥|≈)').hasMatch(match.group(0)!)) {
-        continue;
-      }
-      violations.add(trimmed);
+      if (targetWords.hasMatch(trimmed)) continue;
+      if (!violations.contains(trimmed)) violations.add(trimmed);
     }
     return ExecutedMetricsAuditResult(
       violations: List<String>.unmodifiable(violations),
@@ -1214,16 +1285,30 @@ class AcademicIntegrityValidator {
     );
   }
 
+  /// Signals that un-fenced Section 6 text is a script rather than prose, so
+  /// that prose is reported as "no Stan/PyMC code block found" instead of
+  /// being audited as if it were code.
+  static final RegExp _unfencedCodeSignal = RegExp(
+    r'(?:\bpm\.\w+|\bpymc\b|\bpytensor\b|\bwith\s+pm\.Model|'
+    r'^\s*(?:import|from)\s+\w|^\s*def\s+\w+\s*\(|'
+    r'\b(?:model|parameters|functions|data|transformed\s+parameters)\s*\{|'
+    r'target\s*\+=|~)',
+    caseSensitive: false,
+    multiLine: true,
+  );
+
   /// Extracts the probabilistic-programming code from Section 6. A section may
   /// contain several fences (requirements, shell, YAML, …), so the audit must
   /// look at every block instead of assuming the first one is the model code.
-  /// Un-fenced Python is returned as-is so a missing fence is reported as a
-  /// code defect rather than as "no code block found".
+  /// Un-fenced code is returned as-is so a missing fence is reported as a code
+  /// defect rather than as "no code block found".
   static String _extractCode(String sectionSix) {
     final blocks = RegExp(
       r'```([a-zA-Z0-9]*)[ \t]*\n([\s\S]*?)```',
     ).allMatches(sectionSix).toList();
-    if (blocks.isEmpty) return sectionSix;
+    if (blocks.isEmpty) {
+      return _unfencedCodeSignal.hasMatch(sectionSix) ? sectionSix : '';
+    }
     for (final block in blocks) {
       final language = (block.group(1) ?? '').toLowerCase();
       if (language == 'python' || language == 'py' || language == 'stan') {

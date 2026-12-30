@@ -428,6 +428,49 @@ class MessageBubble extends StatelessWidget {
                   ),
                 ),
             if (isResearchResponse &&
+                (msg['researchIntegrityFailures'] as List?)?.isNotEmpty ==
+                    true)
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colorScheme.errorContainer.withValues(alpha: 0.55),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: colorScheme.error.withValues(alpha: 0.55),
+                    ),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        Icons.gpp_bad_rounded,
+                        size: 18,
+                        color: colorScheme.error,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'تحذير النزاهة: '
+                          '${(msg['researchIntegrityFailures'] as List).length} '
+                          'مشكلة مانعة. سيطلب منك التطبيق تأكيد الأسباب قبل '
+                          'تصدير أي ملف.',
+                          style: TextStyle(
+                            fontSize: 12,
+                            height: 1.5,
+                            color: colorScheme.onErrorContainer,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            if (isResearchResponse &&
                 msg['researchDirectPdf'] != true &&
                 msg['researchExport'] is Map)
               _buildResearchFileCard(

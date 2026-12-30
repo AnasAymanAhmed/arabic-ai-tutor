@@ -8,7 +8,152 @@ import 'package:arabic_ai_tutor/models/research_evidence_drawer.dart';
 import 'package:arabic_ai_tutor/services/research_evidence_engine.dart';
 import 'package:arabic_ai_tutor/services/research_service.dart';
 
+
+const _chapterVocabulary = [
+  'hierarchical',
+  'seasonal',
+  'harmonic',
+  'posterior',
+  'likelihood',
+  'identifiability',
+  'stationary',
+  'ergodic',
+  'calibration',
+  'regularization',
+  'spectral',
+  'decomposition',
+  'robustness',
+  'sensitivity',
+  'convergence',
+  'diagnostics',
+  'predictive',
+  'interval',
+  'latent',
+  'diffuse',
+  'informative',
+  'conjugate',
+  'marginal',
+  'conditional',
+  'stochastic',
+  'volatility',
+  'trend',
+  'innovation',
+  'residual',
+  'autocorrelation',
+];
+
+/// Publication-length chapter stub: the pre-export gates enforce a word floor
+/// and a minimum number of distinct citations per chapter.
+String longChapter(int chapter, {String marker = ''}) {
+  final header = marker.isEmpty ? '' : '$marker\n\n';
+  final buffer = StringBuffer('## Section $chapter Title\n\n$header');
+  for (var i = 0; i < 160; i++) {
+    final first = _chapterVocabulary[(chapter * 7 + i) % _chapterVocabulary.length];
+    final second =
+        _chapterVocabulary[(chapter * 11 + i * 3) % _chapterVocabulary.length];
+    final third =
+        _chapterVocabulary[(chapter * 13 + i * 5) % _chapterVocabulary.length];
+    buffer.write(
+      'The $first $second treatment of the $third component $chapter$i '
+      'keeps y_t = θ_t + ε_t [1] and fixes informative priors. ',
+    );
+  }
+  return buffer.toString();
+}
+
 void main() {
+  test('chapter word and citation floors follow the agreed minimums', () {
+    expect(
+      ResearchService.minWordsForChapter(
+        chapterIndex: 0,
+        chapterCount: 7,
+        perChapterMin: 300,
+      ),
+      350,
+    );
+    expect(
+      ResearchService.minWordsForChapter(
+        chapterIndex: 1,
+        chapterCount: 7,
+        perChapterMin: 300,
+      ),
+      500,
+    );
+    expect(
+      ResearchService.minWordsForChapter(
+        chapterIndex: 6,
+        chapterCount: 7,
+        perChapterMin: 300,
+      ),
+      350,
+    );
+    expect(
+      ResearchService.minWordsForChapter(
+        chapterIndex: 2,
+        chapterCount: 7,
+        perChapterMin: 857,
+      ),
+      857,
+      reason: 'the report budget wins when it is stricter than 500',
+    );
+
+    expect(
+      ResearchService.minCitationsForChapter(
+        chapterIndex: 0,
+        chapterCount: 7,
+        availableSources: 40,
+      ),
+      2,
+    );
+    expect(
+      ResearchService.minCitationsForChapter(
+        chapterIndex: 3,
+        chapterCount: 7,
+        availableSources: 40,
+      ),
+      3,
+    );
+    expect(
+      ResearchService.minCitationsForChapter(
+        chapterIndex: 6,
+        chapterCount: 7,
+        availableSources: 40,
+      ),
+      2,
+    );
+    expect(
+      ResearchService.minCitationsForChapter(
+        chapterIndex: 3,
+        chapterCount: 7,
+        availableSources: 1,
+      ),
+      1,
+      reason: 'the floor is capped by the verified bibliography',
+    );
+    expect(
+      ResearchService.minCitationsForChapter(
+        chapterIndex: 3,
+        chapterCount: 7,
+        availableSources: 0,
+      ),
+      0,
+    );
+  });
+
+  test('detectPreExportDefects flags short chapters and thin citations', () {
+    final defects = ResearchService.detectPreExportDefects(
+      chapterIndex: 0,
+      chapterText: '## Intro\n\nShort prose with y_t = θ_t + ε_t [1].',
+      sectionTwo: '',
+      sectionThree: '',
+      citationBound: 5,
+      minWords: 350,
+      minCitations: 3,
+    );
+    expect(defects.join(' '), contains('minimum is 350'));
+    expect(defects.join(' '), contains('distinct source'));
+  });
+
   test('classifies provider keys by their prefixes', () {
     expect(ResearchKeys.providerForKey('AQ.example'), ResearchProvider.google);
     expect(ResearchKeys.providerForKey('AIza123'), ResearchProvider.google);
@@ -735,7 +880,7 @@ We assume ε_t ~ N(0, σ²).
           'choices': [
             {
               'message': {
-                'content': '## Section 3 Title\n\nHEALED-GOOD with [1].',
+                'content': longChapter(3, marker: 'HEALED-GOOD'),
               },
             },
           ],
@@ -744,10 +889,7 @@ We assume ε_t ~ N(0, σ²).
       return httpResponse({
         'choices': [
           {
-            'message': {
-              'content':
-                  '## Section $chapter Title\n\nAnalysis for section $chapter with y_t = θ_t + ε_t [1].',
-            },
+            'message': {'content': longChapter(chapter)},
           },
         ],
       });

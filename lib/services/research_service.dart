@@ -358,6 +358,7 @@ class ResearchResult {
   final ResearchPackage? package;
   final List<String> log;
   final ResearchRecoveryState? recovery;
+  final Map<String, dynamic>? integrity;
 
   const ResearchResult({
     required this.text,
@@ -368,6 +369,7 @@ class ResearchResult {
     this.package,
     this.log = const [],
     this.recovery,
+    this.integrity,
   });
 
   Map<String, dynamic> toMetadata() => {
@@ -378,6 +380,7 @@ class ResearchResult {
     if (package != null) 'researchPackage': package!.toJson(),
     if (log.isNotEmpty) 'researchLog': log,
     if (recovery != null) 'researchRecovery': recovery!.toJson(),
+    if (integrity != null) ...integrity!,
   };
 }
 
@@ -455,11 +458,11 @@ class ResearchService {
   static const defaultChapterTimeout = Duration(seconds: 110);
 
   /// A defective chapter is regenerated at most once, with a hard 90-second
-  /// cap, and the whole pre-export healing pass gets a 3-minute budget. Without
-  /// these caps a permanently defective Section 6 used to retry across every
-  /// provider and key, pushing a run to ~40 minutes.
+  /// cap, and the whole pre-export healing pass is capped at 90 seconds too.
+  /// Without these caps a permanently defective Section 6 used to retry across
+  /// every provider and key, pushing a run to ~40 minutes.
   static const selfHealingChapterTimeout = Duration(seconds: 90);
-  static const selfHealingBudget = Duration(minutes: 3);
+  static const selfHealingBudget = Duration(seconds: 90);
   static const selfHealingMaxAttempts = 1;
 
   ResearchService({
@@ -1336,6 +1339,12 @@ class ResearchService {
       isEnglish: isEnglishReport,
     );
     Object? lastChapterError;
+    // A chapter is regenerated at most once per run, including the
+    // generation-stage equation↔code heal and the pre-export self-healing pass.
+    final healedChapters = <int>{};
+    // Chapters that still fail the deterministic gates after their single
+    // repair; they are reported to the author instead of being retried.
+    final unresolvedChapterDefects = <int, List<String>>{};
 
     int minCitationsFor(int index) {
       final total = working.cards.length;
@@ -1428,6 +1437,7 @@ class ResearchService {
                   ? 'Section 6 failed the deterministic equation↔code audit — regenerating once with the error feedback...'
                   : 'فشل القسم السادس في تدقيق المعادلات↔الشفرة — إعادة التوليد مرة واحدة مع تمرير الخطأ...',
             );
+            healedChapters.add(index);
             text = await _writeChapter(
               topic: prompt,
               chapter: chapter,
@@ -1605,6 +1615,26 @@ class ResearchService {
       // The whole pass is bounded so a permanently defective chapter cannot
       // keep the run alive for 40 minutes.
       final healingStarted = DateTime.now();
+      List<String> scanChapter(int chapterIndex, String text) =>
+          detectPreExportDefects(
+            chapterIndex: chapterIndex,
+            chapterText: text,
+            sectionTwo: drafts[1] ?? '',
+            sectionThree: drafts[2] ?? '',
+            citationBound: cards.length,
+            isEnglish: isEnglishReport,
+            requireArtifact: isAcademicHigh,
+            minWords: minWordsForChapter(
+              chapterIndex: chapterIndex,
+              chapterCount: chapterCount,
+              perChapterMin: perChapterMin,
+            ),
+            minCitations: minCitationsForChapter(
+              chapterIndex: chapterIndex,
+              chapterCount: chapterCount,
+              availableSources: cards.length,
+            ),
+          );
       for (var index = 0; index < chapterCount; index++) {
         if (DateTime.now().difference(healingStarted) >= selfHealingBudget) {
           progress(
@@ -1617,15 +1647,7 @@ class ResearchService {
         final draft = drafts[index];
         if (draft == null || draft.trim().isEmpty) continue;
         if (existingDrafts.containsKey(index)) continue;
-        final defects = detectPreExportDefects(
-          chapterIndex: index,
-          chapterText: draft,
-          sectionTwo: drafts[1] ?? '',
-          sectionThree: drafts[2] ?? '',
-          citationBound: cards.length,
-          isEnglish: isEnglishReport,
-          requireArtifact: isAcademicHigh,
-        );
+        final defects = scanChapter(index, draft);
         if (isAcademicHigh) {
           for (var previous = 0; previous < index; previous++) {
             final other = drafts[previous];
@@ -1640,7 +1662,26 @@ class ResearchService {
             }
           }
         }
-        if (defects.isEmpty) continue;
+        if (defects.isEmpty) {
+          chapterStates[index].remove('defects');
+          continue;
+        }
+        if (healedChapters.contains(index)) {
+          // The chapter already used its single repair: surface the remaining
+          // defects instead of retrying and extending the run.
+          unresolvedChapterDefects[index] = defects;
+          chapterStates[index]['defects'] = defects;
+          chapterStates[index]['status'] = 'review';
+          emitChapters();
+          progress(
+            isEnglishReport
+                ? 'Section ${index + 1} still fails after its single repair: '
+                      '${defects.join('; ')}'
+                : '⚠️ القسم ${index + 1} لا يزال فاشلًا بعد إصلاحه الوحيد: '
+                      '${defects.join('؛ ')}',
+          );
+          continue;
+        }
         final chapter = working.plan.chapters[index];
         chapterStates[index]['status'] = 'healing';
         emitChapters();
@@ -1693,6 +1734,7 @@ class ResearchService {
               emitChapters();
             },
           );
+          healedChapters.add(index);
           if (healed.trim().isNotEmpty) {
             drafts[index] = healed;
             chapterStates[index]['words'] = healed
@@ -1701,13 +1743,30 @@ class ResearchService {
                 .where((w) => w.isNotEmpty)
                 .length;
             chapterStates[index]['preview'] = _extractChapterPreview(healed);
+            final residual = scanChapter(index, healed);
+            if (residual.isNotEmpty) {
+              unresolvedChapterDefects[index] = residual;
+              chapterStates[index]['defects'] = residual;
+              progress(
+                isEnglishReport
+                    ? 'Section ${index + 1} repaired but still incomplete: '
+                          '${residual.join('; ')}'
+                    : '⚠️ أُصلح القسم ${index + 1} لكنه ما زال ناقصًا: '
+                          '${residual.join('؛ ')}',
+              );
+            }
           }
-          chapterStates[index]['status'] = 'done';
+          chapterStates[index]['status'] = unresolvedChapterDefects
+                  .containsKey(index)
+              ? 'review'
+              : 'done';
           chapterStates[index].remove('error');
           emitChapters();
         } on Object catch (error) {
           lastChapterError = error;
-          chapterStates[index]['status'] = 'done';
+          unresolvedChapterDefects[index] = defects;
+          chapterStates[index]['defects'] = defects;
+          chapterStates[index]['status'] = 'review';
           chapterStates[index]['error'] = sanitizeErrorMessage(error);
           emitChapters();
           progress(
@@ -1745,21 +1804,34 @@ class ResearchService {
     final resolvedSources = _sourcesFromCards(cards);
     final drawer = ResearchEvidenceDrawer(cards);
     var text = outcome.text;
+    Map<String, dynamic>? integrity;
     if (isAcademicHigh && evidenceMatrix != null) {
       progress(
         isEnglishReport
             ? 'Peer-Review & Integrity Audit (math, methods, code, citations)...'
             : '🔬 التحكيم العلمي وتدقيق النزاهة والمراجع...',
       );
+      final chapterFailures = [
+        for (final entry in unresolvedChapterDefects.entries)
+          isEnglishReport
+              ? 'Section ${entry.key + 1} — ${entry.value.join('; ')}.'
+              : 'القسم ${entry.key + 1} — ${entry.value.join('؛ ')}.',
+      ];
       final audit = const ResearchIntegrityAuditor().audit(
         text: text,
         drafts: completedDrafts,
         sourceCount: cards.length,
         matrix: evidenceMatrix,
         isEnglish: isEnglishReport,
+        chapterFailures: chapterFailures,
       );
       audit.notes.forEach(progress);
       text = '${audit.text.trimRight()}\n\n---\n\n${audit.summaryMarkdown}';
+      integrity = {
+        'researchIntegrityPassed': audit.passed,
+        'researchIntegrityFailures': audit.failures,
+        'researchIntegrityWarnings': audit.warnings,
+      };
     }
     // Strip any model-written bibliography BEFORE the deterministic appendices
     // are appended: a stray "## References" heading used to delete everything
@@ -1800,6 +1872,7 @@ class ResearchService {
       package: working,
       log: log,
       recovery: recovery,
+      integrity: integrity,
     );
   }
 
@@ -1887,6 +1960,8 @@ class ResearchService {
     int citationBound = 0,
     bool isEnglish = false,
     bool requireArtifact = false,
+    int minWords = 0,
+    int minCitations = 0,
   }) {
     final trimmed = chapterText.trim();
     if (trimmed.isEmpty) return const ['chapter is empty'];
@@ -1898,6 +1973,15 @@ class ResearchService {
     defects.addAll(validator.auditTypography(trimmed));
     if (requireArtifact) {
       defects.addAll(validator.auditArtifactPresence(trimmed));
+    }
+    if (minWords > 0) {
+      final words = trimmed
+          .split(RegExp(r'\s+'))
+          .where((word) => word.isNotEmpty)
+          .length;
+      if (words < minWords) {
+        defects.add('chapter has $words words; the minimum is $minWords');
+      }
     }
     if (chapterIndex == 5) {
       defects.addAll(
@@ -1929,7 +2013,8 @@ class ResearchService {
       final prose = trimmed.replaceAll(RegExp(r'```[\s\S]*?```'), ' ');
       for (final match in RegExp(r'\[(\d+)\](?!\()').allMatches(prose)) {
         final value = int.tryParse(match.group(1)!);
-        if (value == null || value < 1 || value > citationBound) {
+        if (value == null || (value >= 1900 && value <= 2100)) continue;
+        if (value < 1 || value > citationBound) {
           defects.add(
             'citation [${match.group(1)}] is outside the verified '
             'bibliography [1]..[$citationBound]',
@@ -1937,8 +2022,43 @@ class ResearchService {
           break;
         }
       }
+      if (minCitations > 0) {
+        final distinct = AcademicIntegrityValidator.distinctCitations(
+          prose,
+          citationBound,
+        ).length;
+        if (distinct < minCitations) {
+          defects.add(
+            'chapter cites $distinct distinct source(s); the minimum is '
+            '$minCitations',
+          );
+        }
+      }
     }
     return defects;
+  }
+
+  /// Word floor per chapter: 350 words normally, 500 for the methodology and
+  /// results chapters, unless the report budget already demands more.
+  static int minWordsForChapter({
+    required int chapterIndex,
+    required int chapterCount,
+    required int perChapterMin,
+  }) {
+    final isCoreChapter = chapterIndex >= 1 && chapterIndex <= chapterCount - 2;
+    return math.max(perChapterMin, isCoreChapter ? 500 : 350);
+  }
+
+  /// Citation floor per chapter: 2 distinct sources for the introduction and
+  /// the conclusion, 3 elsewhere, capped by the verified bibliography size.
+  static int minCitationsForChapter({
+    required int chapterIndex,
+    required int chapterCount,
+    required int availableSources,
+  }) {
+    if (availableSources <= 0) return 0;
+    final isEdgeChapter = chapterIndex == 0 || chapterIndex >= chapterCount - 1;
+    return math.min(isEdgeChapter ? 2 : 3, availableSources);
   }
 
   /// "استكمال البحث لسد النواقص": reruns the adaptive researcher with new

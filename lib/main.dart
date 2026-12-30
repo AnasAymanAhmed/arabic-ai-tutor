@@ -15,6 +15,7 @@ import 'widgets/message_bubble.dart';
 import 'widgets/chat_drawer.dart';
 import 'widgets/welcome_view.dart';
 import 'widgets/chat_input.dart';
+import 'widgets/integrity_warning_dialog.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 
 void main() {
@@ -549,6 +550,26 @@ class _ChatScreenState extends State<ChatScreen> {
     if (action == 'extend-evidence') {
       unawaited(_extendResearchEvidence(message));
       return;
+    }
+    if (action == 'export-pdf' || action == 'export-word') {
+      final failures =
+          (message['researchIntegrityFailures'] as List?)
+              ?.whereType<String>()
+              .toList(growable: false) ??
+          const <String>[];
+      final warnings =
+          (message['researchIntegrityWarnings'] as List?)
+              ?.whereType<String>()
+              .toList(growable: false) ??
+          const <String>[];
+      if (failures.isNotEmpty && mounted) {
+        final approved = await IntegrityWarningDialog.confirm(
+          context,
+          failures: failures,
+          warnings: warnings,
+        );
+        if (!approved) return;
+      }
     }
     await _chatController.handleResearchExportAction(
       action,

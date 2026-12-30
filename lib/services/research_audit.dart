@@ -434,13 +434,24 @@ class IntegrityAuditOutcome {
   final int unmappedCitationsRemoved;
   final int fillerParagraphsRemoved;
 
+  /// Blocking defects: the report may still be exported, but the author must
+  /// see these before it is submitted anywhere.
+  final List<String> failures;
+
+  /// Non-blocking items (relabelled numbers, stripped filler, weak signals).
+  final List<String> warnings;
+
   const IntegrityAuditOutcome({
     required this.text,
     required this.summaryMarkdown,
     required this.notes,
     required this.unmappedCitationsRemoved,
     required this.fillerParagraphsRemoved,
+    this.failures = const [],
+    this.warnings = const [],
   });
+
+  bool get passed => failures.isEmpty;
 }
 
 /// Single unified 4-perspective peer review and research integrity audit that
@@ -470,16 +481,24 @@ class ResearchIntegrityAuditor {
     required int sourceCount,
     required EvidenceMatrix matrix,
     required bool isEnglish,
+    List<String> chapterFailures = const [],
   }) {
     var unmapped = 0;
-    final cleaned = text.replaceAllMapped(RegExp(r'\[(\d+)\]'), (match) {
-      final value = int.tryParse(match.group(1)!);
-      if (value == null || value < 1 || value > sourceCount) {
-        unmapped++;
-        return '';
-      }
-      return match.group(0)!;
-    });
+    final cleaned = text.replaceAllMapped(
+      RegExp(r'\[(\d+)\](?!\()'),
+      (match) {
+        final value = int.tryParse(match.group(1)!);
+        if (value == null || (value >= 1900 && value <= 2100)) {
+          // `[2024]` is a year, `[12]` is a citation.
+          return match.group(0)!;
+        }
+        if (value < 1 || value > sourceCount) {
+          unmapped++;
+          return '';
+        }
+        return match.group(0)!;
+      },
+    );
 
     final filler = _stripFiller(cleaned);
     final body = filler.text;
@@ -497,13 +516,84 @@ class ResearchIntegrityAuditor {
     final metricsAudit = validator.auditReportedMetrics(body);
     final auditedBody = metricsAudit.passed
         ? body
-        : _relabelUnverifiedMetrics(body, metricsAudit.violations);
+        : _relabelUnverifiedMetrics(
+            body,
+            metricsAudit.violations,
+            isEnglish: isEnglish,
+          );
 
     final citations = validator.auditCitations(
       text: auditedBody,
       matrix: matrix,
       sourceCount: sourceCount,
     );
+
+    final failures = <String>[...chapterFailures];
+    final warnings = <String>[];
+    if (!citations.passed) {
+      failures.add(
+        isEnglish
+            ? 'Citations — ${citations.statistic}.'
+            : 'الإحالات — متعارض=${citations.contested}، '
+                  'غير موثق=${citations.unverified}، '
+                  'غير مطابق=${citations.unmappedCitations}، '
+                  'موثق=${citations.vouched}.',
+      );
+    }
+    if (!equationAudit.passed) {
+      failures.add(
+        isEnglish
+            ? 'Equation ↔ code — ${equationAudit.issues.join('; ')}.'
+            : 'المعادلات ↔ الشفرة — ${equationAudit.issues.join('؛ ')}.',
+      );
+    }
+    if (!equationAudit.dataFlow.passed) {
+      failures.add(
+        isEnglish
+            ? 'PyMC data flow — ${equationAudit.dataFlow.issues.join('; ')}.'
+            : 'تدفق بيانات PyMC — ${equationAudit.dataFlow.issues.join('؛ ')}.',
+      );
+    }
+    if (!equationAudit.stateSpace.passed) {
+      failures.add(
+        isEnglish
+            ? 'State-space matrix — ${equationAudit.stateSpace.issues.join('; ')}.'
+            : 'مصفوفة فضاء الحالة — '
+                  '${equationAudit.stateSpace.issues.join('؛ ')}.',
+      );
+    }
+    if (equationAudit.modelStructureStatus == 'FAIL') {
+      failures.add(
+        isEnglish
+            ? 'Model structure (Sections 2/3/6) — '
+                  '${equationAudit.modelStructureEvidence}'
+            : 'بنية النموذج (الأقسام 2/3/6) — '
+                  '${equationAudit.modelStructureEvidence}',
+      );
+    }
+    if (!metricsAudit.passed) {
+      warnings.add(
+        isEnglish
+            ? '${metricsAudit.violations.length} numeric metric line(s) were '
+                  'relabelled as target criteria because they were not quoted '
+                  'from a verified source.'
+            : 'أُعيد تصنيف ${metricsAudit.violations.length} سطرًا رقميًا '
+                  'كمعايير قبول لأنه غير منقول من مصدر موثق.',
+      );
+    }
+    if (unmapped > 0) {
+      warnings.add(
+        isEnglish
+            ? '$unmapped citation(s) outside the verified range were removed.'
+            : 'أُزيلت $unmapped إحالة خارج النطاق الموثق.',
+      );
+    }
+    if (!proofRigor.result.startsWith('PASS')) {
+      warnings.add(proofRigor.result);
+    }
+    if (!methodology.result.startsWith('PASS')) {
+      warnings.add(methodology.result);
+    }
 
     final summary = _summaryTable(
       isEnglish: isEnglish,
@@ -514,6 +604,8 @@ class ResearchIntegrityAuditor {
       fillerRemoved: filler.removed,
       proofRigor: proofRigor,
       methodology: methodology,
+      failures: failures,
+      warnings: warnings,
     );
 
     final notes = <String>[
@@ -546,15 +638,23 @@ class ResearchIntegrityAuditor {
       notes: notes,
       unmappedCitationsRemoved: unmapped,
       fillerParagraphsRemoved: filler.removed,
+      failures: List<String>.unmodifiable(failures),
+      warnings: List<String>.unmodifiable(warnings),
     );
   }
 
-  String _relabelUnverifiedMetrics(String text, List<String> violations) {
+  String _relabelUnverifiedMetrics(
+    String text,
+    List<String> violations, {
+    bool isEnglish = false,
+  }) {
     var result = text;
-    const label = ' (Target Acceptance Criterion — Not Executed)';
+    final label = isEnglish
+        ? ' (${AcademicIntegrityValidator.metricDisclaimerEn})'
+        : ' (${AcademicIntegrityValidator.metricDisclaimerAr})';
     for (final line in violations) {
-      if (line.isEmpty) continue;
-      result = result.replaceFirst(line, '$line$label');
+      if (line.trim().isEmpty) continue;
+      result = result.replaceAll(line, '$line$label');
     }
     return result;
   }
@@ -568,8 +668,37 @@ class ResearchIntegrityAuditor {
     required int fillerRemoved,
     required ({String result, String evidence}) proofRigor,
     required ({String result, String evidence}) methodology,
+    List<String> failures = const [],
+    List<String> warnings = const [],
   }) {
     final rows = <IntegritySummaryRow>[
+      IntegritySummaryRow(
+        dimensionEn: 'OVERALL VERDICT',
+        dimensionAr: 'الحكم النهائي',
+        result: failures.isEmpty
+            ? (isEnglish
+                  ? 'PASS — no blocking integrity defect detected.'
+                  : 'PASS — لم يُرصد أي عيب نزاهة مانع.')
+            : (isEnglish
+                  ? 'FAIL — ${failures.length} blocking issue(s) require author '
+                        'review before submission.'
+                  : 'FAIL — ${failures.length} مشكلة مانعة تحتاج مراجعة المؤلف '
+                        'قبل الإرسال.'),
+        evidenceEn: failures.isEmpty
+            ? (warnings.isEmpty
+                  ? 'All deterministic audits passed.'
+                  : 'Blocking audits passed; non-blocking warnings: '
+                        '${warnings.join('; ')}')
+            : '${failures.join('; ')}'
+                  '${warnings.isEmpty ? '' : ' Non-blocking: ${warnings.join('; ')}'}',
+        evidenceAr: failures.isEmpty
+            ? (warnings.isEmpty
+                  ? 'نجحت كل عمليات التدقيق الحتمية.'
+                  : 'نجحت البوابات المانعة؛ تحذيرات غير مانعة: '
+                        '${warnings.join('؛ ')}')
+            : '${failures.join('؛ ')}'
+                  '${warnings.isEmpty ? '' : ' غير مانع: ${warnings.join('؛ ')}'}',
+      ),
       IntegritySummaryRow(
         dimensionEn: 'Verified / Supported claims',
         dimensionAr: 'ادعاءات موثقة / مدعومة',
