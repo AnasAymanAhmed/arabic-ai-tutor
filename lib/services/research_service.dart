@@ -459,7 +459,7 @@ class ResearchService {
 
   /// A defective chapter is regenerated at most once, with a hard 90-second
   /// cap, and the whole pre-export healing pass is capped at 90 seconds too.
-  /// Without these caps a permanently defective Section 6 used to retry across
+  /// Without these caps a permanently defective Section 10 used to retry across
   /// every provider and key, pushing a run to ~40 minutes.
   static const selfHealingChapterTimeout = Duration(seconds: 90);
   static const selfHealingBudget = Duration(seconds: 90);
@@ -888,18 +888,9 @@ class ResearchService {
       curriculum: match,
     );
     final reportIsEnglish = detectReportLanguage(prompt) == 'en';
-    final topicQueries = isAcademicHigh
-        ? _planner.buildSearchQueries(
-            topic: subject,
-            pathName: path.name,
-            depthName: depth.name,
-            curriculum: match,
-            questions: questions,
-          )
-        : const <String>[];
-    // Academic databases index English metadata, so English queries are always
-    // prepared. An English report searches in English only; an Arabic report
-    // keeps its Arabic queries and adds the English ones for OpenAlex.
+    // Academic databases index English metadata. Academic HIGH always searches
+    // with short English keyword queries, even when the report itself is Arabic,
+    // because long questions and Arabic filler return zero OpenAlex records.
     final englishQueries = isAcademicHigh
         ? _planner.buildSearchQueries(
             topic: subject,
@@ -908,13 +899,13 @@ class ResearchService {
             curriculum: match,
             questions: questions,
             forceEnglish: true,
+            englishSeeds: [
+              for (final query in profile.queries)
+                if (ResearchText.hasLatin(query)) query,
+            ],
           )
         : const <String>[];
-    final effectiveQueries = isAcademicHigh
-        ? (reportIsEnglish
-              ? englishQueries
-              : _mergeQueries(topicQueries, englishQueries.take(4)))
-        : profile.queries;
+    final effectiveQueries = isAcademicHigh ? englishQueries : profile.queries;
     final targetCards = path == ResearchPath.school
         ? 12
         : isAcademicHigh
@@ -925,7 +916,7 @@ class ResearchService {
     final chapterCount = path == ResearchPath.school
         ? 9
         : depth == ResearchDepth.high
-        ? 7
+        ? 11
         : depth == ResearchDepth.medium
         ? 5
         : 3;
@@ -1188,7 +1179,11 @@ class ResearchService {
               pathName: path.name,
               depthName: depth.name,
               curriculum: null,
-              chapterCount: depth == ResearchDepth.high ? 7 : 6,
+              chapterCount: path == ResearchPath.school
+                  ? 9
+                  : depth == ResearchDepth.high
+                  ? 11
+                  : 6,
               questions: const [],
             )
             .chapters,
@@ -1384,7 +1379,8 @@ class ResearchService {
             : 'صياغة المحور ${index + 1}: ${chapter.title}...',
       );
       try {
-        final structuralEquation = isAcademicHigh && index == 5
+        final structuralEquation =
+            isAcademicHigh && index == (chapterCount >= 11 ? 9 : 5)
             ? (canonicalContract.isComplete
                   ? [
                       canonicalContract.observationEquation,
@@ -1406,7 +1402,11 @@ class ResearchService {
           path: path,
           depth: depth,
           match: working.curriculum,
-          minWords: perChapterMin,
+          minWords: minWordsForChapter(
+            chapterIndex: index,
+            chapterCount: chapterCount,
+            perChapterMin: perChapterMin,
+          ),
           maxWords: perChapterMax,
           planTitles: working.plan.chapters
               .map((c) => c.title)
@@ -1424,7 +1424,7 @@ class ResearchService {
             emitChapters();
           },
         );
-        if (isAcademicHigh && index == 5) {
+        if (isAcademicHigh && index == (chapterCount >= 11 ? 9 : 5)) {
           final equationAudit = const AcademicIntegrityValidator()
               .auditEquationCode(
                 sectionTwo: drafts[1] ?? '',
@@ -1434,8 +1434,8 @@ class ResearchService {
           if (!equationAudit.passed) {
             progress(
               isEnglishReport
-                  ? 'Section 6 failed the deterministic equation↔code audit — regenerating once with the error feedback...'
-                  : 'فشل القسم السادس في تدقيق المعادلات↔الشفرة — إعادة التوليد مرة واحدة مع تمرير الخطأ...',
+                  ? 'Section 10 failed the deterministic equation↔code audit — regenerating once with the error feedback...'
+                  : 'فشل القسم العاشر في تدقيق المعادلات↔الشفرة — إعادة التوليد مرة واحدة مع تمرير الخطأ...',
             );
             healedChapters.add(index);
             text = await _writeChapter(
@@ -1448,7 +1448,11 @@ class ResearchService {
               path: path,
               depth: depth,
               match: working.curriculum,
-              minWords: perChapterMin,
+              minWords: minWordsForChapter(
+                chapterIndex: index,
+                chapterCount: chapterCount,
+                perChapterMin: perChapterMin,
+              ),
               maxWords: perChapterMax,
               planTitles: working.plan.chapters
                   .map((c) => c.title)
@@ -1549,7 +1553,7 @@ class ResearchService {
           );
         }
       }
-      // Phase 2: write remaining chapters (Sections 3–7) in parallel batches of up to 3.
+      // Phase 2: write remaining chapters (Sections 3–11) in parallel batches of up to 3.
       const batchSize = 3;
       for (var start = 2; start < chapterCount; start += batchSize) {
         final end = (start + batchSize).clamp(0, chapterCount);
@@ -1634,6 +1638,7 @@ class ResearchService {
               chapterCount: chapterCount,
               availableSources: cards.length,
             ),
+            chapterCount: chapterCount,
           );
       for (var index = 0; index < chapterCount; index++) {
         if (DateTime.now().difference(healingStarted) >= selfHealingBudget) {
@@ -1692,7 +1697,7 @@ class ResearchService {
               : '🩹 إصلاح ذاتي قبل التصدير للقسم ${index + 1}: '
                     '${defects.join('؛ ')}',
         );
-        final structuralEquation = index == 5
+        final structuralEquation = index == (chapterCount >= 11 ? 9 : 5)
             ? (canonicalContract.isComplete
                   ? [
                       canonicalContract.observationEquation,
@@ -1715,7 +1720,11 @@ class ResearchService {
             path: path,
             depth: depth,
             match: working.curriculum,
-            minWords: perChapterMin,
+            minWords: minWordsForChapter(
+              chapterIndex: index,
+              chapterCount: chapterCount,
+              perChapterMin: perChapterMin,
+            ),
             maxWords: perChapterMax,
             planTitles: working.plan.chapters
                 .map((c) => c.title)
@@ -1756,10 +1765,8 @@ class ResearchService {
               );
             }
           }
-          chapterStates[index]['status'] = unresolvedChapterDefects
-                  .containsKey(index)
-              ? 'review'
-              : 'done';
+          chapterStates[index]['status'] =
+              unresolvedChapterDefects.containsKey(index) ? 'review' : 'done';
           chapterStates[index].remove('error');
           emitChapters();
         } on Object catch (error) {
@@ -1841,7 +1848,7 @@ class ResearchService {
     if (isAcademicHigh) {
       text =
           '${text.trimRight()}\n\n---\n\n'
-          '${const AcademicHighAppendix().build(topic: prompt, cards: cards, queries: working.queries, isEnglish: isEnglishReport, sectionSix: drafts[5] ?? '', protocolStats: working.protocolStats, sourceQuality: const SourceQualityAudit().audit(cards))}';
+          '${const AcademicHighAppendix().build(topic: prompt, cards: cards, queries: working.queries, isEnglish: isEnglishReport, sectionSix: drafts.length > 9 ? (drafts[9] ?? '') : (drafts.length > 5 ? (drafts[5] ?? '') : (drafts.isEmpty ? '' : (drafts.last ?? ''))), protocolStats: working.protocolStats, sourceQuality: const SourceQualityAudit().audit(cards))}';
     }
     // Pinned bibliography: always the very last section, after Appendix C.
     text = drawer.appendReferences(text, stripExisting: false);
@@ -1962,6 +1969,7 @@ class ResearchService {
     bool requireArtifact = false,
     int minWords = 0,
     int minCitations = 0,
+    int chapterCount = 0,
   }) {
     final trimmed = chapterText.trim();
     if (trimmed.isEmpty) return const ['chapter is empty'];
@@ -1983,7 +1991,10 @@ class ResearchService {
         defects.add('chapter has $words words; the minimum is $minWords');
       }
     }
-    if (chapterIndex == 5) {
+    final isCodeSection = chapterCount > 0
+        ? chapterIndex == (chapterCount >= 11 ? 9 : 5)
+        : (chapterIndex == 5 || chapterIndex == 9);
+    if (isCodeSection) {
       defects.addAll(
         validator
             .auditEquationCode(
@@ -2000,6 +2011,7 @@ class ResearchService {
       if (!notation.passed) {
         defects.addAll(notation.issues.map((issue) => 'notation↔code: $issue'));
       }
+      defects.addAll(validator.auditPythonQuality(chapterText));
     }
     if (RegExp(
       r'\b(?:TBD|TODO|FIXME)\b|\[\[\s*(?:citation|ref|source|مصدر)',
@@ -2039,14 +2051,15 @@ class ResearchService {
   }
 
   /// Word floor per chapter: 350 words normally, 500 for the methodology and
-  /// results chapters, unless the report budget already demands more.
+  /// results chapters. The previous 857-word floor was unreachable under the
+  /// provider timeouts and produced truncated chapters.
   static int minWordsForChapter({
     required int chapterIndex,
     required int chapterCount,
     required int perChapterMin,
   }) {
     final isCoreChapter = chapterIndex >= 1 && chapterIndex <= chapterCount - 2;
-    return math.max(perChapterMin, isCoreChapter ? 500 : 350);
+    return isCoreChapter ? 500 : 350;
   }
 
   /// Citation floor per chapter: 2 distinct sources for the introduction and
@@ -2181,6 +2194,7 @@ class ResearchService {
     final effectiveMatch = path == ResearchPath.school ? match : null;
     final isAcademic = path == ResearchPath.academic;
     final isAcademicHigh = isAcademic && depth == ResearchDepth.high;
+    final codeIndex = total >= 11 ? 9 : 5;
     final roleMandate = isAcademic
         ? (isAcademicHigh
               ? _academicHighChapterMandate(index, total, isEnglish)
@@ -2212,7 +2226,7 @@ class ResearchService {
             ? 'EVIDENCE & VERIFICATION MATRIX (map claims to these exact [k] only):\n$evidenceMatrix'
             : 'مصفوفة الأدلة والتحقق (اربط الادعاءات بهذه الأرقام [k] فقط):\n$evidenceMatrix',
       if (isAcademicHigh && index >= 2)
-        (index == 2 || index == 4 || index == 5)
+        (index == 2 || index == 4 || index == codeIndex)
             ? canonicalContract.toPromptBlock(isEnglish: isEnglish)
             : canonicalContract.toStructureLock(isEnglish: isEnglish),
       if (isAcademicHigh)
@@ -2233,13 +2247,13 @@ class ResearchService {
         isEnglish
             ? 'MINIMUM CITATION DENSITY: include at least $minCitations distinct verified citations [k] in this chapter.'
             : 'الحد الأدنى لكثافة الاستشهاد: أدرج $minCitations استشهادًا موثقًا مختلفًا على الأقل [k] داخل هذا الفصل.',
-      if (isAcademicHigh && (index == 4 || index == 5))
+      if (isAcademicHigh && (index == 6 || index == 7 || index == 8))
         isEnglish
             ? 'STATISTICAL VALIDITY GATE: for every metric, state its estimator, uncertainty interval, and assumptions; distinguish in-sample from out-of-sample evaluation; report R̂, ESS, and posterior predictive checks for any Bayesian fit; never compare models on a single point estimate without a proper scoring rule.'
             : 'بوابة الصلاحية الإحصائية: لكل مقياس، اذكر مقدّره وفترة عدم اليقين وافتراضاته، وميّز التقييم داخل العينة عن خارجه، وأبلغ عن R̂ وESS وفحوص التنبؤ اللاحق لأي ملاءمة بايزية، ولا تقارن النماذج بتقدير نقطي واحد دون قاعدة تسجيل سليمة.',
-      if (isAcademicHigh && index >= 3 && index <= 5)
+      if (isAcademicHigh && index >= 5 && index <= 9)
         _antiFabricationProtocol(isEnglish),
-      if (isAcademicHigh && index == 5)
+      if (isAcademicHigh && index == codeIndex)
         _equationCodeLock(structuralEquation, isEnglish),
       if (isAcademicHigh &&
           revisionFeedback != null &&
@@ -2247,7 +2261,7 @@ class ResearchService {
         isEnglish
             ? 'DETERMINISTIC INTEGRITY FAILURE FROM THE PREVIOUS ATTEMPT — FIX IT:\n$revisionFeedback\nRegenerate the section and correct every listed violation.'
             : 'فشل تدقيق النزاهة الحتمي في المحاولة السابقة — أصلحه:\n$revisionFeedback\nأعد توليد الفصل وصحّح كل مخالفة مذكورة.',
-      if (isAcademicHigh && index == 5)
+      if (isAcademicHigh && index == codeIndex)
         isEnglish
             ? 'OUTPUT FORMAT (MANDATORY): put the ENTIRE Python/PyMC script in ONE fenced code block. It must open with ```python on its own line and close with ``` on its own line. Never emit raw `#` comment lines outside the fence and never split the script across several fences.'
             : 'صيغة الإخراج (إلزامية): ضع سكربت Python/PyMC بالكامل داخل كتلة شيفرة واحدة، تُفتح بـ ```python في سطر مستقل وتُغلق بـ ``` في سطر مستقل. يُمنع إخراج أسطر تعليق `#` خارج السور، ويُمنع تقسيم السكربت على عدة كتل.',
@@ -2293,10 +2307,12 @@ class ResearchService {
     final text = await (effectiveTimeout == null
         ? generation
         : generation.timeout(effectiveTimeout));
-    return isAcademicHigh && index == 5 ? ensureFencedPython(text) : text;
+    return isAcademicHigh && index == codeIndex
+        ? ensureFencedPython(text)
+        : text;
   }
 
-  /// Guarantees Section 6 ships one fenced Python block; see
+  /// Guarantees Section 10 ships one fenced Python block; see
   /// [ResearchText.fenceUnfencedPython].
   static String ensureFencedPython(String text) =>
       ResearchText.fenceUnfencedPython(text);
@@ -2323,21 +2339,6 @@ class ResearchService {
     } on Object {
       return '';
     }
-  }
-
-  /// De-duplicates and concatenates query lists while preserving order.
-  static List<String> _mergeQueries(
-    Iterable<String> first,
-    Iterable<String> second,
-  ) {
-    final seen = <String>{};
-    final merged = <String>[];
-    for (final query in [...first, ...second]) {
-      final clean = query.replaceAll(RegExp(r'\s+'), ' ').trim();
-      if (clean.isEmpty || !seen.add(clean.toLowerCase())) continue;
-      merged.add(clean);
-    }
-    return merged;
   }
 
   static List<ResearchEvidenceCard> filterAcademicHighCards(
@@ -2469,7 +2470,7 @@ class ResearchService {
   }
 
   /// Pulls the main structural equation (observation/state equation) out of
-  /// Section 2 so Section 6 can be forced to copy it verbatim.
+  /// Section 2 so Section 10 can be forced to copy it verbatim.
   static String extractStructuralEquation(
     String sectionTwo, {
     bool isEnglish = false,
@@ -2515,26 +2516,42 @@ class ResearchService {
   ) {
     if (isEnglish) {
       final roles = <String>[
-        'EXCLUSIVE ROLE (Section 1 — Problem Formulation, Literature Gap & Unified Notation): Open with a concise 150-220 word Structured Academic Abstract, formalize core research questions, identify unresolved methodological/empirical gaps, and define the canonical mathematical notation. End with a compact dimensionality-contract table (Symbol | Dimension/Type | Meaning) that locks notation for all 7 sections.',
-        'EXCLUSIVE ROLE (Section 2 — Mathematical & Hierarchical Model Specification): Specify exact observation and state equations, parameter spaces, prior specifications, and structural assumptions using clean Unicode math. State the NECESSARY AND SUFFICIENT IDENTIFIABILITY CONDITIONS explicitly for every model component as Assumptions A1–A3: (A1) sum-to-zero seasonal constraints ∑_{j} γ_{j,s} = 0 for every seasonal layer; (A2) harmonic frequency separation 2π k₁/S₁ ≠ 2π k₂/S₂ for all admissible integer harmonics, so no two seasonal components alias linearly; (A3) full column rank of the design matrix X, rank(X) = p. Then prove identifiability with a FULL PROOF (not a proof sketch): link each of A1–A3 to the information matrix, show the constrained Fisher/design information matrix is non-singular (no flat directions), show the constrained parameter space is non-singular, and verify the resulting posterior is proper. Include at least one numbered Proposition/Lemma with explicit assumptions and a dimensional check, then lock the global notation and dimensionality contract that Sections 3–7 must reuse verbatim.',
-        'EXCLUSIVE ROLE (Section 3 — Posterior Inference & Computational Algorithms): Derive conditional distributions and MCMC/HMC or variational inference algorithms (with step-by-step pseudocode), convergence properties, and exact computational complexity O(·). For convergence, state the geometric-ergodicity argument with exact conditions: a compactness/small-set condition and a Foster–Lyapunov drift condition (write the drift function and the drift inequality explicitly). If the complete analytic proof is not obtained, title the result exactly “Conditional Proof Sketch (Under Regularity Assumptions)” and never present it as an unconditional theorem. Present derivations as numbered Propositions/Lemmas with proof sketches and dimensional checks. Do not repeat Section 1–2 definitions.',
-        'EXCLUSIVE ROLE (Section 4 — Methodological Comparison & Trade-Off Matrix): Build a rigorous comparison matrix against competing baseline models across uncertainty quantification, missing data handling, scalability, robustness, and interpretability. Every comparative claim MUST carry a direct [N] citation and state the comparison conditions (dataset, forecast horizon, model specification, evaluation metric) in the same sentence or table cell. If no verified source supports a comparison, label it “Theoretical — Not Empirically Compared” and cite nothing. Explicitly address contradictory evidence and trade-offs from the Evidence Matrix rather than only confirming evidence.',
-        'EXCLUSIVE ROLE (Section 5 — Simulation Design & Empirical Validation Protocol): Present synthetic data stress-test scenarios as a formal protocol (data-generating process, priors, fixed seeds, evaluation metrics CRPS, ELPD-LOO, MASE, interval coverage, R̂, ESS). Every model-comparison claim MUST carry a direct [N] citation with its comparison conditions. Never report invented numbers as executed results; report diagnostics only as Target Acceptance Criteria unless the value is quoted verbatim from a verified [k] with dataset attribution.',
-        'EXCLUSIVE ROLE (Section 6 — Reproducible Implementation Pipeline): BEGIN DIRECTLY with self-contained probabilistic programming code (PyMC preferred; Stan acceptable) — do NOT open with a bulleted recap of Sections 1–5. The code MUST start with `# Requirements: pymc>=5.10, pytensor>=2.18, numpy>=1.26, arviz>=0.17`, set `RANDOM_SEED = 42`, and define `generate_synthetic_multiseasonal_data(seed=42)` so no external file is needed. Implement the actual state transition with `pytensor.scan` (or an equivalent scan), and make every declared matrix/variable (`R_mat`, `Q_cov`, `sigma_e`, `step`, and the seasonal components) enter the expectation/variance construction and the final likelihood `pm.Normal("y_obs", mu=mu, sigma=sigma_e, observed=y)`. Leave no defined variable unused and use standard 4-space Python indentation. Use the exact mathematical symbols locked in Section 2, explicit priors, and complete hyperparameter/data-preprocessing specifications. Add short inline comments mapping each equation to its code line, followed by a brief equation↔code consistency note.',
-        'EXCLUSIVE ROLE (Section 7 — Critical Limitations & Open Research Frontiers): Explicitly diagnose methodological weaknesses, approximation biases, identifiability bottlenecks, and reproducibility limits, then present concrete future research directions in a structured table. Keep claims within the verified [1]..[N] bibliography.',
+        'EXCLUSIVE ROLE (Section 1 — Problem Formulation, Literature Gap & Unified Notation): Open with a concise 150-220 word Structured Academic Abstract, formalize core research questions, identify unresolved methodological/empirical gaps, and define the canonical mathematical notation. End with a compact dimensionality-contract table (Symbol | Dimension/Type | Meaning) that locks notation for all 11 sections.',
+        'EXCLUSIVE ROLE (Section 2 — Mathematical & Hierarchical Model Specification): Specify exact observation and state equations, parameter spaces, prior specifications, and structural assumptions using clean Unicode math. State the NECESSARY AND SUFFICIENT IDENTIFIABILITY CONDITIONS explicitly for every model component as Assumptions A1–A3: (A1) sum-to-zero seasonal constraints ∑_{j} γ_{j,s} = 0 for every seasonal layer; (A2) harmonic frequency separation 2π k₁/S₁ ≠ 2π k₂/S₂ for all admissible integer harmonics, so no two seasonal components alias linearly; (A3) full column rank of the design matrix X, rank(X) = p. Then prove identifiability with a FULL PROOF (not a proof sketch): link each of A1–A3 to the information matrix, show the constrained Fisher/design information matrix is non-singular (no flat directions), show the constrained parameter space is non-singular, and verify the resulting posterior is proper. Include at least one numbered Proposition/Lemma with explicit assumptions and a dimensional check, then lock the global notation and dimensionality contract that Sections 3–11 must reuse verbatim.',
+        'EXCLUSIVE ROLE (Section 3 — Identifiability, Prior Specification & Sensitivity Analysis): Prove posterior propriety and identifiability under the Section 2 constraints, distinguish weak from strong identification, and quantify prior sensitivity with explicit perturbation experiments and divergence/KL diagnostics. Do not repeat Section 2 definitions; connect every claim to the information matrix and to verified [N] sources.',
+        'EXCLUSIVE ROLE (Section 4 — Posterior Inference & Computational Algorithms): Derive conditional distributions and MCMC/HMC or variational inference algorithms (with step-by-step pseudocode), convergence properties, and exact computational complexity O(·). For convergence, state the geometric-ergodicity argument with exact conditions: a compactness/small-set condition and a Foster–Lyapunov drift condition (write the drift function and the drift inequality explicitly). If the complete analytic proof is not obtained, title the result exactly “Conditional Proof Sketch (Under Regularity Assumptions)” and never present it as an unconditional theorem. Present derivations as numbered Propositions/Lemmas with proof sketches and dimensional checks. Do not repeat Sections 1–3 definitions.',
+        'EXCLUSIVE ROLE (Section 5 — Computational Complexity & Scalability Analysis): Derive time and memory complexity as a function of series length T, state dimension p, and seasonal periods; compare exact MCMC/HMC with variational and approximate methods; state the practical scaling limits and the conditions under which each method is preferable.',
+        'EXCLUSIVE ROLE (Section 6 — Methodological Comparison & Trade-Off Matrix): Build a rigorous comparison matrix against competing baseline models across uncertainty quantification, missing data handling, scalability, robustness, and interpretability. Every comparative claim MUST carry a direct [N] citation and state the comparison conditions (dataset, forecast horizon, model specification, evaluation metric) in the same sentence or table cell. If no verified source supports a comparison, label it “Theoretical — Not Empirically Compared” and cite nothing. Explicitly address contradictory evidence and trade-offs from the Evidence Matrix rather than only confirming evidence.',
+        'EXCLUSIVE ROLE (Section 7 — Simulation Design & Empirical Validation Protocol): Present synthetic data stress-test scenarios as a formal protocol (data-generating process, priors, fixed seeds, evaluation metrics CRPS, ELPD-LOO, MASE, interval coverage, R̂, ESS). Every model-comparison claim MUST carry a direct [N] citation with its comparison conditions. Never report invented numbers as executed results; report diagnostics only as Target Acceptance Criteria unless the value is quoted verbatim from a verified [k] with dataset attribution.',
+        'EXCLUSIVE ROLE (Section 8 — Benchmark Datasets & Evaluation Metrics): Document benchmark datasets, preprocessing, train/validation/test splits, leakage controls, proper scoring rules, and the exact estimator and uncertainty interval for every reported metric. Every dataset claim MUST carry a direct [N] citation or be labelled as a proposed protocol.',
+        'EXCLUSIVE ROLE (Section 9 — Robustness, Ablation & Sensitivity Experiments): Specify ablation studies, prior and hyperparameter sensitivity, missing-data stress tests, structural-misspecification checks, and out-of-distribution robustness. Every experiment must be framed as a formal protocol with seeds, metrics, and acceptance criteria; never present invented outcomes as executed results.',
+        'EXCLUSIVE ROLE (Section 10 — Reproducible Implementation Pipeline): BEGIN DIRECTLY with self-contained probabilistic programming code (PyMC preferred; Stan acceptable) — do NOT open with a bulleted recap of Sections 1–9. The code MUST start with `# Requirements: pymc>=5.10, pytensor>=2.18, numpy>=1.26, arviz>=0.17`, set `RANDOM_SEED = 42`, and define `generate_synthetic_multiseasonal_data(seed=42)` so no external file is needed. Implement the actual state transition with `pytensor.scan` (or an equivalent scan), and make every declared matrix/variable (`R_mat`, `Q_cov`, `sigma_e`, `step`, and the seasonal components) enter the expectation/variance construction and the final likelihood `pm.Normal("y_obs", mu=mu, sigma=sigma_e, observed=y)`. Leave no defined variable unused and use standard 4-space Python indentation. Use the exact mathematical symbols locked in Section 2, explicit priors, and complete hyperparameter/data-preprocessing specifications. Add short inline comments mapping each equation to its code line, followed by a brief equation↔code consistency note. Inside Python comments, write math in Unicode (`Θ_t`, `ε_t`, `βᵀ`), never raw LaTeX (`\theta`, `\begin{bmatrix}`). PYTHON QUALITY RULES: (1) never rebind a matrix/array variable to a scalar — `mu_true = np.zeros(T)` followed by `mu_true = 10.0` is forbidden; assign the element instead (`mu_true[0] = 10.0`); (2) define the normal distribution function explicitly before use (`def normal_logpdf(...)`, or use `pm.Normal` / `scipy.stats.norm.logpdf`) and never call an undefined `normal(...)` helper; (3) define every helper function before its first call.',
+        'EXCLUSIVE ROLE (Section 11 — Critical Limitations & Open Research Frontiers): Explicitly diagnose methodological weaknesses, approximation biases, identifiability bottlenecks, and reproducibility limits, then present concrete future research directions in a structured table. Keep claims within the verified [1]..[N] bibliography.',
       ];
-      return roles[index % roles.length];
+      const sevenSectionMap = [0, 1, 3, 5, 6, 9, 10];
+      final roleIndex = total >= 11
+          ? index
+          : (index < sevenSectionMap.length ? sevenSectionMap[index] : index);
+      return roles[roleIndex % roles.length];
     }
     final rolesAr = <String>[
-      'الدور الحصري (القسم 1 — صياغة الإشكالية والفجوة البحثية وميثاق الرموز الموحّد): ابدأ بملخص أكاديمي مهيكل (150-220 كلمة)، ثم حدّد الأسئلة البحثية والفجوات المنهجية والتجريبية غير المحلولة، وثبّت الرموز الموحّدة. اختم بجدول عقد الأبعاد (الرمز | البعد/النوع | المعنى) الذي يقفل الرموز لجميع الأقسام السبعة.',
-      'الدور الحصري (القسم 2 — التوصيف الرياضي والهرمي للنموذج): اعرض معادلات المشاهدة والحالة وفضاءات المعلمات والتوزيعات القبلية والافتراضات برموز واضحة. اذكر صراحةً شروط التحديد الضرورية والكافية على هيئة الافتراضات A1–A3: (A1) قيد المجموع الصفري للموسمية ∑_{j} γ_{j,s} = 0 لكل طبقة موسمية؛ (A2) فصل الترددات التوافقية 2π k₁/S₁ ≠ 2π k₂/S₂ لكل التوافقيات الصحيحة المسموحة لمنع التداخل الخطي بين المكونات الموسمية؛ (A3) الرتبة الكاملة لأعمدة مصفوفة التصميم X، أي rank(X) = p. ثم قدّم برهانًا رياضيًا متكاملًا (Full Proof) لا مسودة برهان: اربط كل قيد من A1–A3 بمصفوفة المعلومات، وأثبت أن مصفوفة المعلومات المقيّدة (Fisher/design) غير شاذة ولا تحتوي اتجاهات مسطحة، وأن فضاء المعلمات المقيّد غير شاذ، وأن التوزيع اللاحق سليم. أدرج عبارة مرقّمة واحدة على الأقل (Proposition/Lemma) بافتراضات صريحة وفحص أبعاد، وثبّت عقد الرموز والأبعاد الذي تلتزم به الأقسام 3–7 حرفيًا.',
-      'الدور الحصري (القسم 3 — الاستدلال اللاحق والخوارزميات الحسابية): اشتق التوزيعات الشرطية وخوارزميات MCMC/HMC/VI (مع pseudocode خطوة بخطوة) وحلّل التقارب والتعقيد الحسابي O(·). وفي تحليل التقارب، اذكر حجة التقارب الهندسي (Geometric Ergodicity) بشروطها الدقيقة: شرط الانضغاط/المجموعة الصغيرة (Compactness / Small Set)، وشرط الانجراف وفق Foster–Lyapunov (اكتب دالة الانجراف ومتباينة الانجراف صراحةً). وإذا لم يكتمل البرهان التحليلي الكامل، فعنوِن النتيجة حرفيًا «Conditional Proof Sketch (Under Regularity Assumptions)» ولا تقدّمها كبرهان مطلق. اعرض الاشتقاقات كعبارات مرقّمة مع مسودات برهان وفحوص أبعاد، دون تكرار تعريفات القسمين 1–2.',
-      'الدور الحصري (القسم 4 — المقارنة المنهجية ومصفوفة المفاضلات): قدّم مصفوفة مقارنة صارمة مع النماذج المرجعية عبر تكميم عدم اليقين والبيانات المفقودة وقابلية التوسع والمتانة وقابلية التفسير. كل ادعاء مقارنة يجب أن يحمل إحالة مباشرة [N] وأن يوضّح شروط المقارنة (مجموعة البيانات، أفق التنبؤ، توصيف النموذج، مقياس التقييم) في الجملة أو الخلية نفسها. وإذا لم يدعم أي مصدر موثق المقارنة، فوسمها «Theoretical — Not Empirically Compared» ولا تستشهد بشيء. عالج الأدلة المتعارضة والمفاضلات من مصفوفة الأدلة صراحةً لا الأدلة المؤكدة فقط.',
-      'الدور الحصري (القسم 5 — تصميم المحاكاة وبروتوكول التحقق التجريبي): اعرض سيناريوهات بيانات اصطناعية كبروتوكول رسمي (عملية توليد البيانات، التوزيعات القبلية، بذور ثابتة، مقاييس CRPS وELPD-LOO وMASE وتغطية الفترات وR̂ وESS). كل ادعاء مقارنة بين النماذج يجب أن يحمل إحالة مباشرة [N] مع شروط المقارنة. يُحظر الإبلاغ عن أرقام مختلقة كأنها منفذة؛ وأدرج التشخيصات فقط كمعايير قبول مستهدفة (Target Acceptance Criteria) ما لم تُنقل القيمة حرفيًا من مصدر موثق [k] مع نسبة البيانات.',
-      'الدور الحصري (القسم 6 — مسار التنفيذ البرمجي القابل لإعادة الإنتاج): ابدأ مباشرة بشفرة PyMC مكتفية بذاتها وقابلة للتشغيل الفوري — دون تمهيد بنقاط تلخّص الأقسام 1–5. يجب أن تبدأ الشفرة بـ `# Requirements: pymc>=5.10, pytensor>=2.18, numpy>=1.26, arviz>=0.17`، وتضبط `RANDOM_SEED = 42`، وتعريف الدالة `generate_synthetic_multiseasonal_data(seed=42)` كي تعمل دون أي ملف خارجي. نفّذ معادلة انتقال الحالة فعليًا بـ `pytensor.scan` (أو ما يكافئها)، واجعل كل مصفوفة/متغير معرّف (`R_mat` و`Q_cov` و`sigma_e` و`step` والمكونات الموسمية) يدخل في بناء التوقع/التباين وفي دالة الاحتمالية الختامية `pm.Normal("y_obs", mu=mu, sigma=sigma_e, observed=y)`. لا تترك أي متغير معرّف دون استخدام، والتزم بمسافات بادئة قياسية 4 مسافات في Python. استخدم الرموز الرياضية المثبّتة حرفيًا في القسم الثاني، وتوزيعات قبلية صريحة، ومواصفات كاملة للمعالجة المسبقة والهايبربارامترات. أضف تعليقات قصيرة تربط كل معادلة بسطر الشفرة، ثم ملاحظة موجزة عن اتساق المعادلات مع الشفرة.',
-      'الدور الحصري (القسم 7 — القيود النقدية والآفاق البحثية المفتوحة): شخّص نقاط الضعف المنهجية وتحيزات التقريب وقيود التحديد وإعادة الإنتاج، ثم اعرض اتجاهات بحثية مستقبلية ملموسة في جدول منظم. والتزم بحدود المراجع الموثقة [1]..[N].',
+      'الدور الحصري (القسم 1 — صياغة الإشكالية والفجوة البحثية وميثاق الرموز الموحّد): ابدأ بملخص أكاديمي مهيكل (150-220 كلمة)، ثم حدّد الأسئلة البحثية والفجوات المنهجية والتجريبية غير المحلولة، وثبّت الرموز الموحّدة. اختم بجدول عقد الأبعاد (الرمز | البعد/النوع | المعنى) الذي يقفل الرموز لجميع الأقسام الأحد عشر.',
+      'الدور الحصري (القسم 2 — التوصيف الرياضي والهرمي للنموذج): اعرض معادلات المشاهدة والحالة وفضاءات المعلمات والتوزيعات القبلية والافتراضات برموز واضحة. اذكر صراحةً شروط التحديد الضرورية والكافية على هيئة الافتراضات A1–A3: (A1) قيد المجموع الصفري للموسمية ∑_{j} γ_{j,s} = 0 لكل طبقة موسمية؛ (A2) فصل الترددات التوافقية 2π k₁/S₁ ≠ 2π k₂/S₂ لكل التوافقيات الصحيحة المسموحة لمنع التداخل الخطي بين المكونات الموسمية؛ (A3) الرتبة الكاملة لأعمدة مصفوفة التصميم X، أي rank(X) = p. ثم قدّم برهانًا رياضيًا متكاملًا (Full Proof) لا مسودة برهان: اربط كل قيد من A1–A3 بمصفوفة المعلومات، وأثبت أن مصفوفة المعلومات المقيّدة (Fisher/design) غير شاذة ولا تحتوي اتجاهات مسطحة، وأن فضاء المعلمات المقيّد غير شاذ، وأن التوزيع اللاحق سليم. أدرج عبارة مرقّمة واحدة على الأقل (Proposition/Lemma) بافتراضات صريحة وفحص أبعاد، وثبّت عقد الرموز والأبعاد الذي تلتزم به الأقسام 3–11 حرفيًا.',
+      'الدور الحصري (القسم 3 — قابلية التحديد والتوزيعات القبلية وتحليل الحساسية): أثبت سلامة التوزيع اللاحق وقابلية التحديد في ضوء قيود القسم الثاني، وميّز بين التحديد القوي والضعيف، وقدّر حساسية النتائج للتوزيعات القبلية بتجارب اضطراب صريحة ومقاييس تباعد/KL. لا تكرر تعريفات القسم الثاني، واربط كل ادعاء بمصفوفة المعلومات وبمصادر موثقة [N].',
+      'الدور الحصري (القسم 4 — الاستدلال اللاحق والخوارزميات الحسابية): اشتق التوزيعات الشرطية وخوارزميات MCMC/HMC/VI (مع pseudocode خطوة بخطوة) وحلّل التقارب والتعقيد الحسابي O(·). وفي تحليل التقارب، اذكر حجة التقارب الهندسي (Geometric Ergodicity) بشروطها الدقيقة: شرط الانضغاط/المجموعة الصغيرة (Compactness / Small Set)، وشرط الانجراف وفق Foster–Lyapunov (اكتب دالة الانجراف ومتباينة الانجراف صراحةً). وإذا لم يكتمل البرهان التحليلي الكامل، فعنوِن النتيجة حرفيًا «Conditional Proof Sketch (Under Regularity Assumptions)» ولا تقدّمها كبرهان مطلق. اعرض الاشتقاقات كعبارات مرقّمة مع مسودات برهان وفحوص أبعاد، دون تكرار تعريفات الأقسام 1–3.',
+      'الدور الحصري (القسم 5 — التعقيد الحسابي وقابلية التوسع): اشتق تعقيد الزمن والذاكرة بدلالة طول السلسلة T وأبعاد الحالة p والفترات الموسمية، وقارن MCMC/HMC الدقيق بالطرق التباينية والتقريبية، وحدّد حدود التوسع العملية وشروط تفضيل كل طريقة.',
+      'الدور الحصري (القسم 6 — المقارنة المنهجية ومصفوفة المفاضلات): قدّم مصفوفة مقارنة صارمة مع النماذج المرجعية عبر تكميم عدم اليقين والبيانات المفقودة وقابلية التوسع والمتانة وقابلية التفسير. كل ادعاء مقارنة يجب أن يحمل إحالة مباشرة [N] وأن يوضّح شروط المقارنة (مجموعة البيانات، أفق التنبؤ، توصيف النموذج، مقياس التقييم) في الجملة أو الخلية نفسها. وإذا لم يدعم أي مصدر موثق المقارنة، فوسمها «Theoretical — Not Empirically Compared» ولا تستشهد بشيء. عالج الأدلة المتعارضة والمفاضلات من مصفوفة الأدلة صراحةً لا الأدلة المؤكدة فقط.',
+      'الدور الحصري (القسم 7 — تصميم المحاكاة وبروتوكول التحقق التجريبي): اعرض سيناريوهات بيانات اصطناعية كبروتوكول رسمي (عملية توليد البيانات، التوزيعات القبلية، بذور ثابتة، مقاييس CRPS وELPD-LOO وMASE وتغطية الفترات وR̂ وESS). كل ادعاء مقارنة بين النماذج يجب أن يحمل إحالة مباشرة [N] مع شروط المقارنة. يُحظر الإبلاغ عن أرقام مختلقة كأنها منفذة؛ وأدرج التشخيصات فقط كمعايير قبول مستهدفة (Target Acceptance Criteria) ما لم تُنقل القيمة حرفيًا من مصدر موثق [k] مع نسبة البيانات.',
+      'الدور الحصري (القسم 8 — مجموعات البيانات المعيارية ومقاييس التقييم): وثّق مجموعات البيانات المعيارية والمعالجة المسبقة وتقسيمات التدريب والتحقق والاختبار وضوابط التسرب وقواعد التسجيل السليمة والمقدّر وفترة عدم اليقين لكل مقياس. كل ادعاء عن مجموعة بيانات يجب أن يحمل إحالة مباشرة [N] أو يُوسم كبروتوكول مقترح.',
+      'الدور الحصري (القسم 9 — فحوص المتانة والاستبعاد وتحليل الحساسية): حدّد تجارب الاستبعاد وحساسية التوزيعات القبلية والهايبربارامترات واختبارات البيانات المفقودة وفحوص سوء التوصيف الهيكلي والمتانة خارج التوزيع. كل تجربة تُصاغ كبروتوكول رسمي ببذور ومقاييس ومعايير قبول؛ ويُحظر تقديم نتائج مختلقة كأنها منفذة.',
+      'الدور الحصري (القسم 10 — مسار التنفيذ البرمجي القابل لإعادة الإنتاج): ابدأ مباشرة بشفرة PyMC مكتفية بذاتها وقابلة للتشغيل الفوري — دون تمهيد بنقاط تلخّص الأقسام 1–9. يجب أن تبدأ الشفرة بـ `# Requirements: pymc>=5.10, pytensor>=2.18, numpy>=1.26, arviz>=0.17`، وتضبط `RANDOM_SEED = 42`، وتعريف الدالة `generate_synthetic_multiseasonal_data(seed=42)` كي تعمل دون أي ملف خارجي. نفّذ معادلة انتقال الحالة فعليًا بـ `pytensor.scan` (أو ما يكافئها)، واجعل كل مصفوفة/متغير معرّف (`R_mat` و`Q_cov` و`sigma_e` و`step` والمكونات الموسمية) يدخل في بناء التوقع/التباين وفي دالة الاحتمالية الختامية `pm.Normal("y_obs", mu=mu, sigma=sigma_e, observed=y)`. لا تترك أي متغير معرّف دون استخدام، والتزم بمسافات بادئة قياسية 4 مسافات في Python. استخدم الرموز الرياضية المثبّتة حرفيًا في القسم الثاني، وتوزيعات قبلية صريحة، ومواصفات كاملة للمعالجة المسبقة والهايبربارامترات. أضف تعليقات قصيرة تربط كل معادلة بسطر الشفرة، ثم ملاحظة موجزة عن اتساق المعادلات مع الشفرة. واكتب الرياضيات داخل تعليقات Python برموز Unicode (`Θ_t` و`ε_t` و`βᵀ`) ولا تستخدم LaTeX خامًا (`\theta` أو `\begin{bmatrix}`). قواعد جودة Python: (1) يُمنع إعادة ربط متغير مصفوفة بقيمة قياسية — `mu_true = np.zeros(T)` ثم `mu_true = 10.0` ممنوع، والصحيح إسناد العنصر `mu_true[0] = 10.0`؛ (2) عرّف دالة التوزيع الطبيعي صراحةً قبل استخدامها (`def normal_logpdf(...)` أو استخدم `pm.Normal` / `scipy.stats.norm.logpdf`) ولا تستدعِ دالة `normal(...)` غير معرّفة؛ (3) عرّف كل دالة مساعدة قبل أول استدعاء لها.',
+      'الدور الحصري (القسم 11 — القيود النقدية والآفاق البحثية المفتوحة): شخّص نقاط الضعف المنهجية وتحيزات التقريب وقيود التحديد وإعادة الإنتاج، ثم اعرض اتجاهات بحثية مستقبلية ملموسة في جدول منظم. والتزم بحدود المراجع الموثقة [1]..[N].',
     ];
-    return rolesAr[index % rolesAr.length];
+    const sevenSectionMapAr = [0, 1, 3, 5, 6, 9, 10];
+    final roleIndexAr = total >= 11
+        ? index
+        : (index < sevenSectionMapAr.length ? sevenSectionMapAr[index] : index);
+    return rolesAr[roleIndexAr % rolesAr.length];
   }
 
   static String _academicTierChapterMandate(

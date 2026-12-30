@@ -1740,7 +1740,7 @@ class MessageBubble extends StatelessWidget {
                     children: [
                       Text(
                         isAcademicHigh
-                            ? 'بوابة اعتماد خطة البحث المحكّم (7 محاور)'
+                            ? 'بوابة اعتماد خطة البحث المحكّم (11 محاور)'
                             : 'بوابة اعتماد الخطة والأدلة',
                         style: TextStyle(
                           fontFamily: 'Cairo',

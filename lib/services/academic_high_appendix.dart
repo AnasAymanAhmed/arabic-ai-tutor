@@ -4,7 +4,7 @@ import 'research_search_providers.dart';
 
 /// Deterministic, code-generated appendices for Academic HIGH reports.
 ///
-/// These appendices turn the actual evidence drawer and Section 6 code into a
+/// These appendices turn the actual evidence drawer and Section 10 code into a
 /// PRISMA-style search protocol, a source provenance ledger, and a
 /// reproducibility checklist. They are generated from data, not written by the
 /// model, so they cannot be fabricated or omitted.
@@ -272,8 +272,8 @@ class AcademicHighAppendix {
       hasCode && hasProbabilistic ? 'PASS' : 'FAIL',
       hasCode && hasProbabilistic
           ? (isEnglish
-                ? 'Section 6 contains a PyMC/Stan block.'
-                : 'القسم 6 يتضمن كتلة PyMC/Stan.')
+                ? 'Section 10 contains a PyMC/Stan block.'
+                : 'القسم 10 يتضمن كتلة PyMC/Stan.')
           : (isEnglish
                 ? 'No runnable PyMC/Stan block detected.'
                 : 'لم تُرصد كتلة PyMC/Stan قابلة للتشغيل.'),
@@ -331,15 +331,27 @@ class AcademicHighAppendix {
     ));
     rows.add((
       isEnglish ? 'Venue diversity' : 'تنوع دور النشر',
-      stats.venues >= (stats.total < 5 ? stats.total : 5) ? 'PASS' : 'WARN',
-      isEnglish
+      stats.total == 0
+          ? 'FAIL'
+          : stats.venues >= (stats.total < 5 ? stats.total : 5)
+          ? 'PASS'
+          : 'WARN',
+      stats.total == 0
+          ? (isEnglish ? 'No sources were retrieved.' : 'لم تُستورد أي مصادر.')
+          : isEnglish
           ? '${stats.venues} distinct venues across ${stats.total} sources.'
           : '${stats.venues} دور نشر فريدة عبر ${stats.total} مصدرًا.',
     ));
     rows.add((
       isEnglish ? 'Metadata completeness' : 'اكتمال البيانات الببليوغرافية',
-      stats.complete == stats.total ? 'PASS' : 'WARN',
-      isEnglish
+      stats.total == 0
+          ? 'FAIL'
+          : stats.complete == stats.total
+          ? 'PASS'
+          : 'WARN',
+      stats.total == 0
+          ? (isEnglish ? 'No sources were retrieved.' : 'لم تُستورد أي مصادر.')
+          : isEnglish
           ? '${stats.complete}/${stats.total} sources have authors and a year.'
           : '${stats.complete}/${stats.total} مصدرًا له مؤلفون وسنة نشر.',
     ));
@@ -369,10 +381,10 @@ class AcademicHighAppendix {
     buffer.writeln();
     buffer.writeln(
       isEnglish
-          ? 'Deterministic checks computed from Section 6 and the evidence '
+          ? 'Deterministic checks computed from Section 10 and the evidence '
                 'drawer. `WARN` means the report is usable but the item needs '
                 'author attention before submission.'
-          : 'فحوص حتمية محسوبة من القسم 6 ودرج الأدلة. تعني `WARN` أن التقرير '
+          : 'فحوص حتمية محسوبة من القسم 10 ودرج الأدلة. تعني `WARN` أن التقرير '
                 'قابل للاستخدام لكن البند يحتاج مراجعة المؤلف قبل الإرسال.',
     );
     buffer.writeln();

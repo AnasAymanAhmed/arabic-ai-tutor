@@ -557,7 +557,7 @@ Ledger content.
     expect(html, contains('Appendix B'));
   });
 
-  test('golden: 7 chapters + 3 appendices + references yield 11 TOC items', () {
+  test('golden: appendices keep lettered headings while TOC stays numbered', () {
     final buffer = StringBuffer('# Academic Research Report\n\n');
     for (var i = 1; i <= 7; i++) {
       buffer.writeln(
@@ -578,10 +578,43 @@ Ledger content.
     final toc = RegExp(
       r'<ol class="toc">([\s\S]*?)</ol>',
     ).firstMatch(html)!.group(1)!;
-    expect(RegExp(r'<li dir="auto">').allMatches(toc).length, 11);
+    expect(RegExp(r'<li dir="auto">').allMatches(toc).length, 8);
     expect(
       toc.trimRight(),
       endsWith('<li dir="auto">References &amp; Verified Sources</li>'),
     );
+    expect(toc, contains('<li class="appendix" dir="auto">Appendix A'));
+    expect(html, contains('<h2 class="appendix-heading">Appendix A'));
+    expect(html, isNot(contains('8. Appendix A')));
+    expect(html, isNot(contains('9. Appendix B')));
+    expect(html, isNot(contains('10. Appendix C')));
+  });
+
+  test('preserves Greek symbols and converts leftover LaTeX to Unicode', () {
+    const markdown = r'''
+## 1. Mathematics
+
+Θ_t = θ_t + ω + β with a latent path.
+
+$$\mathcal{N}(0, 1), \varepsilon_t, \beta^\top, \quad \gamma^{j,k,t},
+\begin{bmatrix} 1 & 0 \\ 0 & 1 \end{bmatrix}$$
+''';
+    final html = ResearchExportService.buildDocumentHtml(
+      'Mathematics',
+      markdown,
+    );
+    for (final symbol in ['Θ', 'θ', 'ω', 'β']) {
+      expect(html, contains(symbol), reason: symbol);
+    }
+    for (final raw in [
+      r'\mathcal',
+      r'\varepsilon',
+      r'\beta',
+      r'\quad',
+      r'\gamma',
+      r'begin{bmatrix}',
+    ]) {
+      expect(html, isNot(contains(raw)), reason: raw);
+    }
   });
 }
