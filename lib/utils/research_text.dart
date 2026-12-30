@@ -108,6 +108,69 @@ class ResearchText {
     return uri.host.replaceFirst(RegExp(r'^www\.'), '');
   }
 
+  static final RegExp _arabicScript = RegExp(r'[\u0600-\u06FF]');
+  static final RegExp _latinScript = RegExp(r'[A-Za-z]');
+
+  static const Set<String> _queryStopWords = {
+    'a', 'an', 'the', 'of', 'for', 'and', 'or', 'in', 'on', 'with',
+    'using', 'based', 'via', 'to', 'from', 'by', 'as', 'at', 'is', 'are',
+    'be', 'this', 'that', 'these', 'those', 'about', 'into', 'over',
+    'under', 'between', 'through', 'study', 'studies', 'paper', 'article',
+    'approach', 'approaches', 'method', 'methods',
+  };
+
+  static bool hasArabic(String text) => _arabicScript.hasMatch(text);
+
+  static bool hasLatin(String text) => _latinScript.hasMatch(text);
+
+  /// Latin content words of [text], lower-cased and stripped of filler.
+  static List<String> englishKeywords(String text, {int maxWords = 5}) {
+    final seen = <String>{};
+    final words = <String>[];
+    for (final raw in text
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9\-\s]'), ' ')
+        .split(RegExp(r'\s+'))) {
+      final word = raw.trim();
+      if (word.length < 2 || _queryStopWords.contains(word)) continue;
+      if (seen.add(word)) words.add(word);
+      if (words.length >= maxWords) break;
+    }
+    return words;
+  }
+
+  /// Builds a focused English retrieval query of 3-5 words.
+  ///
+  /// Search engines AND every term, so long natural-language questions return
+  /// zero records. The topic supplies the content words, [suffix] adds a
+  /// methodological angle, and generic academic terms pad the query only when
+  /// the source text has no usable Latin keywords.
+  static String focusedEnglishQuery(
+    String text, {
+    List<String> suffix = const [],
+    int minWords = 3,
+    int maxWords = 5,
+  }) {
+    final extra = <String>[];
+    for (final part in suffix) {
+      for (final word in englishKeywords(part, maxWords: maxWords)) {
+        if (!extra.contains(word)) extra.add(word);
+      }
+    }
+    final baseBudget = (maxWords - extra.length).clamp(1, maxWords);
+    final result = <String>[
+      ...englishKeywords(text, maxWords: baseBudget),
+      ...extra,
+    ];
+    for (final filler in const ['Bayesian', 'time', 'series', 'analysis']) {
+      if (result.length >= minWords) break;
+      if (!result.any((word) => word.toLowerCase() == filler.toLowerCase())) {
+        result.add(filler);
+      }
+    }
+    return result.take(maxWords).join(' ').trim();
+  }
+
   /// Single-line friendly label: the decoded URL with its scheme removed.
   static String shortUrl(String url, {int maxLength = 120}) {
     var label = decodeUrl(url)

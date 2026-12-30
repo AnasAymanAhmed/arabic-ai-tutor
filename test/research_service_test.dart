@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:arabic_ai_tutor/models/research_evidence_drawer.dart';
+import 'package:arabic_ai_tutor/services/academic_high_appendix.dart';
 import 'package:arabic_ai_tutor/services/research_evidence_engine.dart';
 import 'package:arabic_ai_tutor/services/research_service.dart';
 
@@ -93,8 +94,8 @@ void main() {
         chapterCount: 7,
         perChapterMin: 857,
       ),
-      857,
-      reason: 'the report budget wins when it is stricter than 500',
+      500,
+      reason: 'methodology and results chapters use the 500-word floor',
     );
 
     expect(
@@ -396,7 +397,7 @@ void main() {
   );
 
   test(
-    'tiered planner builds distinct School, LOW, MID, and 7-section HIGH plans',
+    'tiered planner builds distinct School, LOW, MID, and 11-section HIGH plans',
     () {
       const planner = ResearchPlanner();
 
@@ -405,7 +406,7 @@ void main() {
         pathName: 'academic',
         depthName: 'high',
         curriculum: null,
-        chapterCount: 7,
+        chapterCount: 11,
         questions: planner.buildQuestions(
           topic: 'Bayesian Structural Time Series',
           pathName: 'academic',
@@ -413,7 +414,7 @@ void main() {
           curriculum: null,
         ),
       );
-      expect(highPlan.chapters, hasLength(7));
+      expect(highPlan.chapters, hasLength(11));
       expect(highPlan.notationContract, isNotEmpty);
       expect(highPlan.researchQuestions, hasLength(4));
       expect(
@@ -422,7 +423,7 @@ void main() {
       );
       expect(
         highPlan.toMarkdown(),
-        contains('## 7-Section Conference Paper Outline'),
+        contains('## 11-Section Conference Paper Outline'),
       );
       expect(highPlan.toMarkdown(), contains('Core Research Questions'));
 
@@ -1160,6 +1161,37 @@ Closing note about reproducibility.
     expect(appendixC, greaterThan(-1));
     expect(references, greaterThan(appendixC));
     expect(result.text, contains('doi.org/10.1000/bsts.2025.1'));
+  });
+
+  test('Academic HIGH queries stay short, English, and topic-focused', () {
+    final planner = ResearchPlanner();
+    final queries = planner.buildSearchQueries(
+      topic: 'السلاسل الزمنية الموسمية البايزية',
+      pathName: 'academic',
+      depthName: 'high',
+      curriculum: null,
+      forceEnglish: true,
+    );
+    expect(queries, contains('Bayesian multiple seasonal time series'));
+    expect(queries, contains('multi-seasonal state space Bayesian'));
+    for (final query in queries) {
+      expect(RegExp(r'[\u0600-\u06FF]').hasMatch(query), isFalse);
+      final words = query.split(' ').where((word) => word.isNotEmpty).length;
+      expect(words, inInclusiveRange(3, 5), reason: query);
+    }
+  });
+
+  test('Appendix C fails venue and metadata checks with zero sources', () {
+    final appendix = const AcademicHighAppendix().build(
+      topic: 'Bayesian Time Series',
+      cards: const [],
+      queries: const [],
+      isEnglish: true,
+      sectionSix: '',
+    );
+    expect(appendix, contains('| Venue diversity | FAIL |'));
+    expect(appendix, contains('| Metadata completeness | FAIL |'));
+    expect(appendix, isNot(contains('| Venue diversity | PASS |')));
   });
 }
 

@@ -207,16 +207,19 @@ void main() {
       expect(result.verdict, 'NEEDS REVISION');
     });
 
-    test('ignores markdown links and years when counting unmapped citations', () {
-      final result = validator.auditCitations(
-        text:
-            'See [1](https://example.com) and the [2024] report, '
-            'supported by [1] and [Verified].',
-        matrix: matrixWith(),
-        sourceCount: 1,
-      );
-      expect(result.unmappedCitations, 0);
-    });
+    test(
+      'ignores markdown links and years when counting unmapped citations',
+      () {
+        final result = validator.auditCitations(
+          text:
+              'See [1](https://example.com) and the [2024] report, '
+              'supported by [1] and [Verified].',
+          matrix: matrixWith(),
+          sourceCount: 1,
+        );
+        expect(result.unmappedCitations, 0);
+      },
+    );
 
     test('distinctCitations keeps in-range numbers only', () {
       final citations = AcademicIntegrityValidator.distinctCitations(
@@ -795,4 +798,31 @@ with pm.Model() as model:
       );
     });
   });
+
+  test(
+    'Python quality audit rejects scalar rebinding and undefined normal()',
+    () {
+      const validator = AcademicIntegrityValidator();
+      final issues = validator.auditPythonQuality(
+        '```python\n'
+        'mu_true = np.zeros(T)\n'
+        'mu_true = 10.0\n'
+        'eps = normal(0, 1)\n'
+        '```',
+      );
+      expect(issues.join(' '), contains('rebound to a scalar'));
+      expect(issues.join(' '), contains('normal(...)'));
+      expect(
+        validator.auditPythonQuality(
+          '```python\n'
+          'mu_true = np.zeros(T)\n'
+          'mu_true[0] = 10.0\n'
+          'from scipy.stats import norm\n'
+          'eps = norm.logpdf(0.0)\n'
+          '```',
+        ),
+        isEmpty,
+      );
+    },
+  );
 }

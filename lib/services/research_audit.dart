@@ -102,9 +102,9 @@ class EvidenceMatrix {
     buffer.writeln(
       isEnglish
           ? '**Contradictory evidence:** '
-              '${contradictions.isEmpty ? 'none detected among the retrieved sources.' : contradictions.join(' ')}'
+                '${contradictions.isEmpty ? 'none detected among the retrieved sources.' : contradictions.join(' ')}'
           : '**الأدلة المتعارضة:** '
-              '${contradictions.isEmpty ? 'لم يُرصد تعارض مباشر بين المصادر المسترجعة.' : contradictions.join(' ')}',
+                '${contradictions.isEmpty ? 'لم يُرصد تعارض مباشر بين المصادر المسترجعة.' : contradictions.join(' ')}',
     );
     buffer.writeln();
     buffer.writeln(
@@ -311,14 +311,11 @@ class EvidenceMatrixBuilder {
   static String _evidenceType(ResearchEvidenceCard? card) {
     if (card == null) return 'theoretical';
     final text = '${card.title} ${card.abstractText ?? ''}'.toLowerCase();
-    if (RegExp(
-      r'review|survey|meta[- ]analysis|systematic',
-    ).hasMatch(text)) {
+    if (RegExp(r'review|survey|meta[- ]analysis|systematic').hasMatch(text)) {
       return 'review';
     }
-    if (RegExp(
-      r'experiment|dataset|benchmark|empirical|evaluation|results',
-    ).hasMatch(text)) {
+    if (RegExp(r'experiment|dataset|benchmark|empirical|evaluation|results')
+        .hasMatch(text)) {
       return 'empirical';
     }
     return 'theoretical';
@@ -359,7 +356,8 @@ class EvidenceMatrixBuilder {
     var best = 0;
     for (final match in matches) {
       final card = match.card;
-      final peer = card.type == 'academic' && (card.hasFullText || card.hasAbstract);
+      final peer =
+          card.type == 'academic' && (card.hasFullText || card.hasAbstract);
       var rank = 0;
       if (peer && card.hasFullText && card.score >= 0.66) {
         rank = 3;
@@ -398,8 +396,24 @@ class EvidenceMatrixBuilder {
       if (a != null && b != null) addPair(a, b);
     }
 
-    const rise = ['increase', 'rise', 'growth', 'زيادة', 'ارتفاع', 'نمو', 'تحسن'];
-    const fall = ['decline', 'decrease', 'drop', 'انخفاض', 'تراجع', 'نقص', 'تدهور'];
+    const rise = [
+      'increase',
+      'rise',
+      'growth',
+      'زيادة',
+      'ارتفاع',
+      'نمو',
+      'تحسن',
+    ];
+    const fall = [
+      'decline',
+      'decrease',
+      'drop',
+      'انخفاض',
+      'تراجع',
+      'نقص',
+      'تدهور',
+    ];
     for (var i = 0; i < cards.length && pairs.length < 6; i++) {
       for (var j = i + 1; j < cards.length && pairs.length < 6; j++) {
         final first = cards[i].content.toLowerCase();
@@ -408,9 +422,8 @@ class EvidenceMatrixBuilder {
             (rise.any(first.contains) && fall.any(second.contains)) ||
             (fall.any(first.contains) && rise.any(second.contains));
         if (!opposes) continue;
-        final shared = _significantTokens(cards[i].title).intersection(
-          _significantTokens(cards[j].title),
-        );
+        final shared = _significantTokens(cards[i].title)
+            .intersection(_significantTokens(cards[j].title));
         if (shared.isEmpty) continue;
         addPair(cards[i].number, cards[j].number);
       }
@@ -484,28 +497,27 @@ class ResearchIntegrityAuditor {
     List<String> chapterFailures = const [],
   }) {
     var unmapped = 0;
-    final cleaned = text.replaceAllMapped(
-      RegExp(r'\[(\d+)\](?!\()'),
-      (match) {
-        final value = int.tryParse(match.group(1)!);
-        if (value == null || (value >= 1900 && value <= 2100)) {
-          // `[2024]` is a year, `[12]` is a citation.
-          return match.group(0)!;
-        }
-        if (value < 1 || value > sourceCount) {
-          unmapped++;
-          return '';
-        }
+    final cleaned = text.replaceAllMapped(RegExp(r'\[(\d+)\](?!\()'), (match) {
+      final value = int.tryParse(match.group(1)!);
+      if (value == null || (value >= 1900 && value <= 2100)) {
+        // `[2024]` is a year, `[12]` is a citation.
         return match.group(0)!;
-      },
-    );
+      }
+      if (value < 1 || value > sourceCount) {
+        unmapped++;
+        return '';
+      }
+      return match.group(0)!;
+    });
 
     final filler = _stripFiller(cleaned);
     final body = filler.text;
     const validator = AcademicIntegrityValidator();
     final sectionTwo = drafts.length > 1 ? drafts[1] : drafts.join('\n');
     final sectionThree = drafts.length > 2 ? drafts[2] : drafts.join('\n');
-    final sectionSix = drafts.length > 5 ? drafts[5] : drafts.join('\n');
+    final sectionSix = drafts.length > 9
+        ? drafts[9]
+        : (drafts.length > 5 ? drafts[5] : drafts.join('\n'));
     final equationAudit = validator.auditEquationCode(
       sectionTwo: sectionTwo,
       sectionThree: sectionThree,
@@ -703,9 +715,11 @@ class ResearchIntegrityAuditor {
         dimensionEn: 'Verified / Supported claims',
         dimensionAr: 'ادعاءات موثقة / مدعومة',
         result: '${citations.vouched}',
-        evidenceEn: 'Counted from inline [Verified]/[Supported] tags, falling '
+        evidenceEn:
+            'Counted from inline [Verified]/[Supported] tags, falling '
             'back to the Evidence Matrix when no tags were emitted.',
-        evidenceAr: 'معدودة من وسوم [Verified]/[Supported] داخل النص مع الرجوع '
+        evidenceAr:
+            'معدودة من وسوم [Verified]/[Supported] داخل النص مع الرجوع '
             'إلى مصفوفة الأدلة عند غياب الوسوم.',
       ),
       IntegritySummaryRow(
@@ -745,16 +759,19 @@ class ResearchIntegrityAuditor {
         dimensionEn: 'Unmapped citations removed',
         dimensionAr: 'إحالات غير مطابقة أُزيلت',
         result: '$unmapped',
-        evidenceEn: 'Citations outside [1]..[N] were removed deterministically.',
+        evidenceEn:
+            'Citations outside [1]..[N] were removed deterministically.',
         evidenceAr: 'أُزيلت الإحالات خارج [1]..[N] حتميًا.',
       ),
       IntegritySummaryRow(
         dimensionEn: 'Filler paragraphs removed',
         dimensionAr: 'فقرات حشو محذوفة',
         result: '$fillerRemoved',
-        evidenceEn: 'Generic openers (<45 words, no citation or equation) were '
+        evidenceEn:
+            'Generic openers (<45 words, no citation or equation) were '
             'stripped.',
-        evidenceAr: 'حُذفت الافتتاحيات العامة (أقل من 45 كلمة، بلا إحالة أو '
+        evidenceAr:
+            'حُذفت الافتتاحيات العامة (أقل من 45 كلمة، بلا إحالة أو '
             'معادلة).',
       ),
       IntegritySummaryRow(
@@ -802,28 +819,34 @@ class ResearchIntegrityAuditor {
         dimensionEn: 'Reproducibility',
         dimensionAr: 'إعادة الإنتاج',
         result: equationAudit.reproducibility,
-        evidenceEn: 'Static protocol inspection only: no Stan compilation, PyMC '
+        evidenceEn:
+            'Static protocol inspection only: no Stan compilation, PyMC '
             'execution, MCMC sampling or ArviZ run occurred.',
-        evidenceAr: 'فحص بروتوكول ساكن فقط: لم يحدث تجميع Stan ولا تنفيذ PyMC '
+        evidenceAr:
+            'فحص بروتوكول ساكن فقط: لم يحدث تجميع Stan ولا تنفيذ PyMC '
             'ولا أخذ عينات MCMC ولا تشغيل ArviZ.',
       ),
       IntegritySummaryRow(
         dimensionEn: 'Execution mode',
         dimensionAr: 'نمط التنفيذ',
         result: 'STATICALLY VERIFIED (No Live Runtime Execution)',
-        evidenceEn: 'No live runtime execution occurred; all results are static '
+        evidenceEn:
+            'No live runtime execution occurred; all results are static '
             'verification outcomes, not measured experiments.',
-        evidenceAr: 'لم يحدث تنفيذ فعلي؛ كل النتائج حصيلة تحقق ساكن وليست تجارب '
+        evidenceAr:
+            'لم يحدث تنفيذ فعلي؛ كل النتائج حصيلة تحقق ساكن وليست تجارب '
             'مقاسة.',
       ),
       IntegritySummaryRow(
         dimensionEn: 'Target acceptance criteria',
         dimensionAr: 'معايير القبول المستهدفة',
         result: 'TARGETS ONLY — NOT EXECUTED',
-        evidenceEn: 'R̂ < 1.01, ESS_bulk > 400, interval coverage ≈ 0.90 and '
+        evidenceEn:
+            'R̂ < 1.01, ESS_bulk > 400, interval coverage ≈ 0.90 and '
             'CRPS/ELPD-LOO/MASE are acceptance targets; numeric values are '
             'allowed only when quoted verbatim from a verified [N].',
-        evidenceAr: 'R̂ < 1.01 وESS_bulk > 400 وتغطية الفترة ≈ 0.90 و'
+        evidenceAr:
+            'R̂ < 1.01 وESS_bulk > 400 وتغطية الفترة ≈ 0.90 و'
             'CRPS/ELPD-LOO/MASE معايير قبول مستهدفة؛ ولا يُسمح بقيم رقمية إلا '
             'إذا نُقلت حرفيًا من مرجع موثق [N].',
       ),
@@ -866,7 +889,8 @@ class ResearchIntegrityAuditor {
           trimmed.contains('=') ||
           trimmed.contains('≈') ||
           trimmed.contains('≤');
-      final isFiller = !hasSubstance &&
+      final isFiller =
+          !hasSubstance &&
           words < 45 &&
           _fillerOpeners.any((opener) => lower.startsWith(opener));
       if (isFiller) {
@@ -880,10 +904,8 @@ class ResearchIntegrityAuditor {
 
   ({String result, String evidence}) _proofRigorCheck(List<String> drafts) {
     final joined = drafts.join('\n');
-    bool has(String pattern) => RegExp(
-      pattern,
-      caseSensitive: false,
-    ).hasMatch(joined);
+    bool has(String pattern) =>
+        RegExp(pattern, caseSensitive: false).hasMatch(joined);
     final checks = <String, bool>{
       'numbered statement (Proposition/Theorem/Lemma)': has(
         r'(Proposition|Theorem|Lemma|Corollary)\s*\d',
@@ -918,13 +940,15 @@ class ResearchIntegrityAuditor {
         .join('; ');
     if (missing.isEmpty) {
       return (
-        result: 'PASS — identifiability assumptions A1–A3, geometric '
+        result:
+            'PASS — identifiability assumptions A1–A3, geometric '
             'ergodicity conditions and honest proof labelling are present.',
         evidence: evidence,
       );
     }
     return (
-      result: 'WARN — ${checks.length - missing.length}/${checks.length} '
+      result:
+          'WARN — ${checks.length - missing.length}/${checks.length} '
           'rigor signals present; incomplete analytic proofs must be labelled '
           '“Conditional Proof Sketch (Under Regularity Assumptions)”.',
       evidence: evidence,
@@ -945,23 +969,25 @@ class ResearchIntegrityAuditor {
       'معايرة',
     ];
     final present = signals.where(lower.contains).toList(growable: false);
-    final evidence = 'Methodological signals found: '
+    final evidence =
+        'Methodological signals found: '
         '${present.isEmpty ? 'none' : present.join(', ')} '
         '(${present.length}/${signals.length}).';
     return present.length >= 3
         ? (
-            result: 'PASS — assumptions, identifiability, priors and '
+            result:
+                'PASS — assumptions, identifiability, priors and '
                 'calibration are addressed.',
             evidence: evidence,
           )
         : (
-            result: 'WARN — only ${present.length}/${signals.length} '
+            result:
+                'WARN — only ${present.length}/${signals.length} '
                 'methodological signals found.',
             evidence: evidence,
           );
   }
 }
-
 
 /// Deterministic source-quality gate for Academic HIGH.
 class SourceQualityResult {
@@ -1002,7 +1028,9 @@ class SourceQualityAudit {
         peerRatio: 0,
         recentRatio: 0,
         maxVenueShare: 0,
-        reasonsEn: ['No sources were retrieved, so no evidence can be audited.'],
+        reasonsEn: [
+          'No sources were retrieved, so no evidence can be audited.',
+        ],
         reasonsAr: ['لم يُستورد أي مصدر، فلا يمكن تدقيق أي دليل.'],
       );
     }
@@ -1043,32 +1071,32 @@ class SourceQualityAudit {
     if (peerRatio < 0.4) {
       fail(
         'Peer-reviewed/official share is ${(peerRatio * 100).round()}% '
-        '(below the 40% hard floor).',
+            '(below the 40% hard floor).',
         'نسبة المصادر المحكّمة/الرسمية ${(peerRatio * 100).round()}% '
-        '(أقل من الحد الأدنى الصارم 40%).',
+            '(أقل من الحد الأدنى الصارم 40%).',
       );
     } else if (peerRatio < 0.6) {
       warn(
         'Peer-reviewed/official share is ${(peerRatio * 100).round()}% '
-        '(target: at least 60%).',
+            '(target: at least 60%).',
         'نسبة المصادر المحكّمة/الرسمية ${(peerRatio * 100).round()}% '
-        '(المستهدف: 60% على الأقل).',
+            '(المستهدف: 60% على الأقل).',
       );
     }
     if (recentRatio < 0.4) {
       warn(
         'Only ${(recentRatio * 100).round()}% of sources were published in '
-        'the last five years (target: at least 40%).',
+            'the last five years (target: at least 40%).',
         'فقط ${(recentRatio * 100).round()}% من المصادر نُشرت خلال آخر خمس '
-        'سنوات (المستهدف: 40% على الأقل).',
+            'سنوات (المستهدف: 40% على الأقل).',
       );
     }
     if (maxVenueShare > 0.4) {
       warn(
         'A single venue/publisher accounts for '
-        '${(maxVenueShare * 100).round()}% of sources (limit: 40%).',
+            '${(maxVenueShare * 100).round()}% of sources (limit: 40%).',
         'دور نشر/ناشر واحد يمثل ${(maxVenueShare * 100).round()}% من المصادر '
-        '(الحد: 40%).',
+            '(الحد: 40%).',
       );
     }
     if (reasonsEn.isEmpty) {

@@ -591,6 +591,18 @@ class ResearchExportService {
         .replaceAll(r'\operatorname{Var}', 'Var')
         .replaceAll(r'\operatorname{Cov}', 'Cov');
 
+    // Mathematical alphabets that have direct Unicode code points. These are
+    // handled before the generic macro unwrapping so `\mathcal{N}` does not
+    // collapse to a plain ASCII `N`.
+    out = out
+        .replaceAll(r'\mathcal{N}', '𝒩')
+        .replaceAll(r'\mathcal{O}', '𝒪')
+        .replaceAll(r'\mathbb{R}', 'ℝ')
+        .replaceAll(r'\mathbb{E}', '𝔼')
+        .replaceAll(r'\mathbb{P}', 'ℙ')
+        .replaceAll(r'\mathbb{N}', 'ℕ')
+        .replaceAll(r'\mathbb{Z}', 'ℤ');
+
     // Unwrap common LaTeX formatting macros to their inner text
     for (var pass = 0; pass < 2; pass++) {
       out = out.replaceAllMapped(
@@ -772,6 +784,15 @@ class ResearchExportService {
           }[m.group(1)!] ??
           '',
     );
+    // `\gamma^j,k,t` leaves a raw caret after the command replacement. Fold
+    // comma-separated scripts into one readable exponent so no `^j,k,t`
+    // fragment leaks into the PDF.
+    out = out.replaceAllMapped(
+      RegExp(
+        r'([A-Za-z\u0370-\u03FF])\^([A-Za-z0-9\u0370-\u03FF]+(?:,[A-Za-z0-9\u0370-\u03FF]+)+)',
+      ),
+      (m) => '${m.group(1)}^(${m.group(2)})',
+    );
     // Alignment markers and explicit LaTeX line breaks inside aligned/align
     // environments become clean visual line breaks after the delimiters are
     // stripped.
@@ -797,8 +818,8 @@ class ResearchExportService {
       caseSensitive: false,
       multiLine: true,
     );
-    for (final match in _referencesHeadingPattern.allMatches(masked).toList()
-        .reversed) {
+    for (final match
+        in _referencesHeadingPattern.allMatches(masked).toList().reversed) {
       if (appendixHeading.hasMatch(masked.substring(match.start))) continue;
       return match;
     }
@@ -937,7 +958,6 @@ class ResearchExportService {
       } else {
         entries.add('[$num] $joined');
       }
-  
     }
     return entries;
   }
@@ -984,6 +1004,15 @@ class ResearchExportService {
     r'\s*$',
     caseSensitive: false,
   );
+
+  /// Appendix headings carry their own letter (Appendix A, الملحق أ) and must
+  /// not receive a numeric chapter prefix in the TOC or the PDF body.
+  static final RegExp _appendixTitle = RegExp(
+    r'^\s*(?:Appendix\s+[A-Z]\b|الملحق\s+[أ-ي]\b)',
+    caseSensitive: false,
+  );
+
+  static bool _isAppendixTitle(String title) => _appendixTitle.hasMatch(title);
 
   /// Pins the bibliography to the very end of the document, merging any
   /// duplicate reference chapters. Guarantees references never disappear from
@@ -1066,11 +1095,16 @@ class ResearchExportService {
     final chapters = splitChapters(cleanMarkdown);
     _pinReferencesLast(chapters);
     final body = StringBuffer();
-    for (var index = 0; index < chapters.length; index++) {
-      final chapter = chapters[index];
+    var chapterNumber = 0;
+    for (final chapter in chapters) {
+      final isAppendix = _isAppendixTitle(chapter.title);
+      if (!isAppendix) chapterNumber++;
       body
         ..writeln('<div class="chapter-break"></div>')
-        ..writeln('<h2>${index + 1}. ${_escapeHtml(chapter.title)}</h2>')
+        ..writeln(
+          '<h2${isAppendix ? ' class="appendix-heading"' : ''}>'
+          '${isAppendix ? _escapeHtml(chapter.title) : '$chapterNumber. ${_escapeHtml(chapter.title)}'}</h2>',
+        )
         ..writeln(
           _postProcessHtml(_sanitizeHtml(_markdownToHtml(chapter.body))),
         );
@@ -1083,7 +1117,11 @@ class ResearchExportService {
         ..writeln('<h1>${isEn ? 'Table of Contents' : 'فهرس المحتويات'}</h1>')
         ..writeln('<ol class="toc">');
       for (final chapter in chapters) {
-        contents.writeln('<li dir="auto">${_escapeHtml(chapter.title)}</li>');
+        final isAppendix = _isAppendixTitle(chapter.title);
+        contents.writeln(
+          '<li${isAppendix ? ' class="appendix"' : ''} dir="auto">'
+          '${_escapeHtml(chapter.title)}</li>',
+        );
       }
       contents
         ..writeln('</ol>')
@@ -1134,7 +1172,7 @@ class ResearchExportService {
   <title>${_escapeHtml(title)}</title>
   <style>
     @page { size: $pageSize; margin: 18mm 16mm; mso-page-orientation: ${pageSize.contains('landscape') ? 'landscape' : 'portrait'}; }
-    body { direction: $dir; text-align: $align; font-family: Cairo, 'Segoe UI', Arial, sans-serif; line-height: 1.75; font-size: 10.5pt; color: #1e293b; }
+    body { direction: $dir; text-align: $align; font-family: Cairo, 'Segoe UI', 'Noto Sans', 'DejaVu Sans', 'Arial Unicode MS', Arial, sans-serif; line-height: 1.75; font-size: 10.5pt; color: #1e293b; }
     .cover { text-align: center; padding-top: 2.4cm; page-break-after: auto; }
     .cover-card { border: 1.5pt solid #1e3a5f; border-radius: 10pt; padding: 28pt 24pt; margin: 0 auto; max-width: 85%; background: #f8fafc; }
     .cover h1 { font-size: 24pt; color: #143252; margin: 0 0 14pt 0; line-height: 1.35; }
@@ -1152,7 +1190,7 @@ class ResearchExportService {
     tr { page-break-inside: avoid; page-break-after: auto; }
     th, td { border: 0.75pt solid #94a3b8; padding: 6px 8px; vertical-align: top; }
     th { background: #e8eef5; font-weight: 700; color: #0f2942; }
-    pre { font-family: Consolas, 'Courier New', monospace; direction: ltr; text-align: left; background: #f1f5f9; border: 0.75pt solid #cbd5e1; border-radius: 4pt; padding: 8pt 10pt; font-size: 8.5pt; line-height: 1.45; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
+    pre { font-family: Consolas, 'DejaVu Sans Mono', 'Noto Sans Mono', 'Courier New', monospace; direction: ltr; text-align: left; background: #f1f5f9; border: 0.75pt solid #cbd5e1; border-radius: 4pt; padding: 8pt 10pt; font-size: 8.5pt; line-height: 1.45; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
     code { font-family: Consolas, 'Courier New', monospace; direction: ltr; unicode-bidi: embed; background: #f1f5f9; padding: 1px 3px; border-radius: 2pt; font-size: 9pt; white-space: pre-wrap; }
     pre code { background: transparent; padding: 0; }
     .code-block { break-inside: avoid; page-break-inside: avoid; }
@@ -1160,6 +1198,8 @@ class ResearchExportService {
     blockquote { $borderSide: 3pt solid #3b6ea5; $marginSide: 0; padding: 6pt 12pt; color: #334155; background: #f8fafc; margin-top: 8pt; margin-bottom: 8pt; }
     a { color: #0b5cad; text-decoration: none; word-break: break-all; }
     ol.toc li { margin-bottom: 6pt; font-size: 11pt; }
+    ol.toc li.appendix { list-style: none; }
+    h2.appendix-heading { border-bottom-style: dashed; }
     .toc-block { margin-top: 18pt; page-break-inside: auto; }
     .toc-block h1 { page-break-after: avoid; }
     li { margin-bottom: 3pt; }
@@ -1437,7 +1477,8 @@ $bodyContent
   }
 
   static bool _isScriptBase(String ch) =>
-      ch.isNotEmpty && RegExp(r'[A-Za-z0-9\u0370-\u03FF)\]∑∏∫√∂∇′″]').hasMatch(ch);
+      ch.isNotEmpty &&
+      RegExp(r'[A-Za-z0-9\u0370-\u03FF)\]∑∏∫√∂∇′″]').hasMatch(ch);
 
   static bool _isWordChar(String ch) =>
       ch.isNotEmpty && RegExp(r'[A-Za-z0-9\u0370-\u03FF]').hasMatch(ch);
@@ -1465,8 +1506,20 @@ $bodyContent
           final tag = text[cursor] == '_' ? 'sub' : 'sup';
           final group = _readScriptGroup(text, cursor + 1);
           if (group == null) break;
-          scripts.write('<$tag>${group.value}</$tag>');
-          cursor = group.end;
+          var value = group.value;
+          var groupEnd = group.end;
+          // `γ^j,k,t` is a comma-separated multi-index; keep the whole index
+          // inside one superscript instead of leaving `,k,t` in the prose.
+          if (!value.contains(',')) {
+            while (groupEnd < text.length && text[groupEnd] == ',') {
+              final next = _readScriptGroup(text, groupEnd + 1);
+              if (next == null || next.value.contains(',')) break;
+              value = '$value,${next.value}';
+              groupEnd = next.end;
+            }
+          }
+          scripts.write('<$tag>$value</$tag>');
+          cursor = groupEnd;
         }
         if (cursor > i) {
           out.write(scripts);

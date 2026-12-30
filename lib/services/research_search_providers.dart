@@ -448,10 +448,16 @@ class ResearchSearchProviders {
     bool academicHigh = false,
     void Function(String stage)? onProgress,
   }) async {
-    final queries = _uniqueQueries(
-      topic,
+    final rawQueries = _uniqueQueries(
+      searchQueries.isNotEmpty ? '' : topic,
       searchQueries.isNotEmpty ? searchQueries : questions,
     );
+    final queries = academicHigh ? _focusedQueries(rawQueries) : rawQueries;
+    if (queries.isEmpty) {
+      queries.add(
+        academicHigh ? 'Bayesian time series analysis' : topic.trim(),
+      );
+    }
     final sources = <ResearchEvidenceCard>[];
     final errors = <String>[];
     final queryStats = <SearchQueryStat>[];
@@ -478,7 +484,10 @@ class ResearchSearchProviders {
       for (var index = 0; index < requestCount; index++) {
         final profile = _tavilyProfiles[index % _tavilyProfiles.length];
         final query = queries[index % queries.length];
-        final fullQuery = profile.querySuffix == null
+        // Academic HIGH never appends the Arabic "latest studies" suffix: it
+        // lengthens the query and mixes scripts inside an English AND search.
+        final fullQuery =
+            academicHigh || profile.querySuffix == null
             ? query
             : '$query ${profile.querySuffix}';
         tasks.add((
@@ -502,16 +511,19 @@ class ResearchSearchProviders {
       // nothing. Dedicated English queries are supplied by the caller and are
       // merged in front of the general ones.
       final openAlexQueries = _uniqueQueries(
-        topic,
-        [
-          ...openAlexQueriesOverride,
-          ...queries,
-        ],
-      ).take(academicHigh ? 6 : (deep ? 3 : 2)).toList();
-      onProgress?.call(
-        '🏛️ OpenAlex: ${openAlexQueries.length} استعلامات أكاديمية',
+        openAlexQueriesOverride.isNotEmpty ? '' : topic,
+        [...openAlexQueriesOverride, ...queries],
       );
-      for (final query in openAlexQueries) {
+      final effectiveOpenAlexQueries = academicHigh
+          ? _focusedQueries(openAlexQueries)
+          : openAlexQueries;
+      final limitedOpenAlexQueries = effectiveOpenAlexQueries
+          .take(academicHigh ? 6 : (deep ? 3 : 2))
+          .toList();
+      onProgress?.call(
+        '🏛️ OpenAlex: ${limitedOpenAlexQueries.length} استعلامات أكاديمية',
+      );
+      for (final query in limitedOpenAlexQueries) {
         tasks.add((
           query: query,
           channel: 'openalex',
@@ -520,7 +532,9 @@ class ResearchSearchProviders {
             (
               perPage: academicHigh
                   ? 10
-                  : (targetCards / openAlexQueries.length).ceil().clamp(4, 8),
+                  : (targetCards / limitedOpenAlexQueries.length)
+                        .ceil()
+                        .clamp(4, 8),
             ),
             errors,
             topicProfile,
@@ -530,9 +544,12 @@ class ResearchSearchProviders {
     }
 
     if (includeGoogle && googleKeys.isNotEmpty) {
-      final groundingQueries = googleQueries.isEmpty
+      final rawGroundingQueries = googleQueries.isEmpty
           ? <String>[queries.first]
           : googleQueries;
+      final groundingQueries = academicHigh
+          ? _focusedQueries(rawGroundingQueries)
+          : rawGroundingQueries;
       onProgress?.call(
         '🌐 Google Search Grounding: ${groundingQueries.length} استعلامات',
       );
@@ -1017,8 +1034,25 @@ class ResearchSearchProviders {
       }
       queries.add(query);
     }
-    if (queries.isEmpty) queries.add(topic);
+    if (queries.isEmpty && topic.trim().isNotEmpty) queries.add(topic);
     return queries.take(6).toList(growable: false);
+  }
+
+  /// Academic HIGH sends only short English keyword queries to the providers.
+  /// Long questions (and Arabic filler) make OpenAlex's AND search return 0.
+  static List<String> _focusedQueries(Iterable<String> values) {
+    final queries = <String>[];
+    for (final value in values) {
+      if (!ResearchText.hasLatin(value)) continue;
+      final query = ResearchText.focusedEnglishQuery(value);
+      final words = query.split(' ').where((word) => word.isNotEmpty).length;
+      if (words < 3) continue;
+      if (queries.any((item) => item.toLowerCase() == query.toLowerCase())) {
+        continue;
+      }
+      queries.add(query);
+    }
+    return queries;
   }
 
   String? _validUri(String? value) {

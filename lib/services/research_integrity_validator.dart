@@ -40,7 +40,7 @@ class CitationAuditResult {
   }
 }
 
-/// Deterministic data-flow audit for the PyMC pipeline in Section 6.
+/// Deterministic data-flow audit for the PyMC pipeline in Section 10.
 class DataFlowAuditResult {
   final bool applicable;
   final List<String> issues;
@@ -120,7 +120,7 @@ class ExecutedMetricsAuditResult {
   }
 }
 
-/// Deterministic state-space matrix audit for Section 6 (`F_mat`).
+/// Deterministic state-space matrix audit for Section 10 (`F_mat`).
 ///
 /// The transition matrix must be block-diagonal: the trend block (level/slope)
 /// and the seasonal block must never share rows or columns. This catches the
@@ -142,7 +142,7 @@ class StateSpaceMatrixAuditResult {
 
   String get statusLine {
     if (!applicable) {
-      return 'N/A — no `F_mat` state-transition matrix declared in Section 6.';
+      return 'N/A — no `F_mat` state-transition matrix declared in Section 10.';
     }
     if (passed) {
       return 'PASS — `F_mat` is block-diagonal (trend separated from seasonal) '
@@ -159,7 +159,7 @@ class StateSpaceMatrixAuditResult {
 
 /// Deterministic notation↔code consistency audit.
 ///
-/// Greek symbols declared in Section 2 must surface in Section 6 under their
+/// Greek symbols declared in Section 2 must surface in Section 10 under their
 /// canonical Latin names (`σ`→`sigma`, `γ`→`gamma`, ...). This catches the
 /// cross-field drift where the mathematics and the implementation silently use
 /// different symbols.
@@ -180,9 +180,10 @@ class NotationConsistencyAuditResult {
 
   String get statusLine {
     if (!applicable) {
-      return 'N/A — Section 2 notation or Section 6 code is missing.';
+      return 'N/A — Section 2 notation or Section 10 code is missing.';
     }
-    if (passed) return 'PASS — Section 2 symbols map to Section 6 identifiers.';
+    if (passed)
+      return 'PASS — Section 2 symbols map to Section 10 identifiers.';
     return 'FAIL — ${issues.join('; ')}';
   }
 
@@ -192,7 +193,7 @@ class NotationConsistencyAuditResult {
   }
 }
 
-/// Deterministic equation↔code audit for Section 6 (Stan/PyMC).
+/// Deterministic equation↔code audit for Section 10 (Stan/PyMC).
 class EquationCodeAuditResult {
   final List<String> issues;
   final DataFlowAuditResult dataFlow;
@@ -368,7 +369,7 @@ class AcademicIntegrityValidator {
     final code = _extractCode(sectionSix);
     if (code.trim().isEmpty) {
       return const EquationCodeAuditResult(
-        issues: ['no Stan/PyMC code block found in Section 6'],
+        issues: ['no Stan/PyMC code block found in Section 10'],
       );
     }
     final lowerCode = code.toLowerCase();
@@ -426,7 +427,7 @@ class AcademicIntegrityValidator {
     final structureNotes = <String>[
       'Section 2=$structureTwo',
       if (sectionThree.trim().isNotEmpty) 'Section 3=$structureThree',
-      'Section 6=$structureSix',
+      'Section 10=$structureSix',
     ];
     final explicitTransform = _hasExplicitLogTransform(
       '$sectionTwo\n$sectionThree\n$sectionSix',
@@ -452,7 +453,7 @@ class AcademicIntegrityValidator {
         structureStatus = 'FAIL';
         issues.add(
           'model structure changed from Section 2 ($structureTwo) to the '
-          'Section 6 code ($structureSix$sixDetail) without an explicit, '
+          'Section 10 code ($structureSix$sixDetail) without an explicit, '
           'proven log/link transform',
         );
       }
@@ -608,6 +609,42 @@ class AcademicIntegrityValidator {
     return issues;
   }
 
+  /// Deterministic checks for the Section 10 generated Python:
+  /// - a matrix/array variable must not be rebound to a scalar literal;
+  /// - a lowercase `normal(...)` helper must be defined before it is called.
+  List<String> auditPythonQuality(String text) {
+    final code = _extractCode(text);
+    if (code.trim().isEmpty) return const [];
+    final issues = <String>[];
+    final arrayVariables = <String>{};
+    for (final match in RegExp(
+      r'^\s*([A-Za-z_]\w*)\s*=\s*(?:np\.(?:zeros|ones|full|array|empty)\s*\(|\[)',
+      multiLine: true,
+    ).allMatches(code)) {
+      arrayVariables.add(match.group(1)!);
+    }
+    for (final name in arrayVariables) {
+      final scalarRebind = RegExp(
+        '^\\s*$name\\s*=\\s*(?:-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?|True|False|None)\\s*(?:#.*)?\$',
+        multiLine: true,
+      );
+      if (scalarRebind.hasMatch(code)) {
+        issues.add(
+          '`$name` is first defined as a matrix/array but later rebound to a '
+          'scalar; assign an element (`$name[0] = ...`) instead',
+        );
+      }
+    }
+    if (RegExp(r'(?:^|[^\w.])normal\s*\(').hasMatch(code) &&
+        !RegExp(r'def\s+normal\s*\(').hasMatch(code)) {
+      issues.add(
+        '`normal(...)` is called without an explicit definition; define '
+        '`def normal_logpdf(...)` or use `pm.Normal`/`scipy.stats.norm`.',
+      );
+    }
+    return issues;
+  }
+
   static String _stripCode(String text) =>
       text.replaceAll(RegExp(r'```[\s\S]*?```'), ' ');
 
@@ -654,7 +691,7 @@ class AcademicIntegrityValidator {
       } else {
         issues.add(
           'symbol `${entry.key}` (${entry.value}) is declared in Section 2 '
-          'but never appears in the Section 6 code',
+          'but never appears in the Section 10 code',
         );
       }
     }
@@ -665,7 +702,7 @@ class AcademicIntegrityValidator {
       if (!declared) continue;
       if (!code.contains(name)) {
         issues.add(
-          '`$name` is declared in Section 2 but missing from the Section 6 '
+          '`$name` is declared in Section 2 but missing from the Section 10 '
           'implementation',
         );
       } else {
@@ -1285,7 +1322,7 @@ class AcademicIntegrityValidator {
     );
   }
 
-  /// Signals that un-fenced Section 6 text is a script rather than prose, so
+  /// Signals that un-fenced Section 10 text is a script rather than prose, so
   /// that prose is reported as "no Stan/PyMC code block found" instead of
   /// being audited as if it were code.
   static final RegExp _unfencedCodeSignal = RegExp(
@@ -1297,15 +1334,15 @@ class AcademicIntegrityValidator {
     multiLine: true,
   );
 
-  /// Extracts the probabilistic-programming code from Section 6. A section may
+  /// Extracts the probabilistic-programming code from Section 10. A section may
   /// contain several fences (requirements, shell, YAML, …), so the audit must
   /// look at every block instead of assuming the first one is the model code.
   /// Un-fenced code is returned as-is so a missing fence is reported as a code
   /// defect rather than as "no code block found".
   static String _extractCode(String sectionSix) {
-    final blocks = RegExp(
-      r'```([a-zA-Z0-9]*)[ \t]*\n([\s\S]*?)```',
-    ).allMatches(sectionSix).toList();
+    final blocks = RegExp(r'```([a-zA-Z0-9]*)[ \t]*\n([\s\S]*?)```')
+        .allMatches(sectionSix)
+        .toList();
     if (blocks.isEmpty) {
       return _unfencedCodeSignal.hasMatch(sectionSix) ? sectionSix : '';
     }
@@ -1505,16 +1542,16 @@ class AcademicIntegrityValidator {
       IntegritySummaryRow(
         dimensionEn: 'Equation ↔ code consistency',
         dimensionAr: 'اتساق المعادلات مع الشفرة',
-        result: eq?.statusLine ?? 'NOT AUDITED — Section 6 code missing.',
+        result: eq?.statusLine ?? 'NOT AUDITED — Section 10 code missing.',
         evidenceEn: eq == null
-            ? 'No extractable Section 6 code block.'
+            ? 'No extractable Section 10 code block.'
             : eq.issues.isEmpty
             ? 'All distribution names are standard, every declared seasonal '
                   'parameter enters the likelihood, and no unproven '
                   'multiplicative link was found.'
             : 'Issues: ${eq.issues.join('; ')}.',
         evidenceAr: eq == null
-            ? 'لا توجد كتلة شفرة قابلة للاستخراج في القسم السادس.'
+            ? 'لا توجد كتلة شفرة قابلة للاستخراج في القسم العاشر.'
             : 'النتيجة: ${eq.status}. التفاصيل: ${eq.issues.isEmpty ? 'لا مشكلات' : eq.issues.join('؛ ')}.',
       ),
       IntegritySummaryRow(

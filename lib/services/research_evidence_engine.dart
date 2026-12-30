@@ -3,11 +3,15 @@ import 'dart:math' as math;
 import '../models/chat_attachment.dart';
 import '../models/research_evidence_drawer.dart';
 import '../models/research_topic_profile.dart';
+import '../utils/research_text.dart';
 import 'curriculum_context_service.dart';
 import 'research_search_providers.dart';
 
-typedef ResearchCompletion =
-    Future<String> Function(String system, String user, int keyOffset);
+typedef ResearchCompletion = Future<String> Function(
+  String system,
+  String user,
+  int keyOffset,
+);
 
 class ResearchQuestion {
   final String id;
@@ -136,8 +140,8 @@ class ResearchPlan {
     if (isAcademicHigh) {
       buffer.writeln(
         isEn
-            ? '## 7-Section Conference Paper Outline'
-            : '## هيكل البحث المحكّم (7 محاور)',
+            ? '## 11-Section Conference Paper Outline'
+            : '## هيكل البحث المحكّم (11 محاور)',
       );
     }
     for (var index = 0; index < chapters.length; index++) {
@@ -274,8 +278,14 @@ class ResearchPlan {
           caseSensitive: false,
         ).firstMatch(line);
         if (rqMatch != null) {
-          final id = rqMatch.group(1)!.replaceAll(RegExp(r'\s+'), '').toLowerCase();
-          final text = rqMatch.group(2)!.replaceAll(RegExp(r'\*\*|__|`'), '').trim();
+          final id = rqMatch
+              .group(1)!
+              .replaceAll(RegExp(r'\s+'), '')
+              .toLowerCase();
+          final text = rqMatch
+              .group(2)!
+              .replaceAll(RegExp(r'\*\*|__|`'), '')
+              .trim();
           if (text.isNotEmpty) {
             extractedQuestions.add(
               ResearchQuestion(id: id, text: text, focus: ''),
@@ -338,7 +348,10 @@ class ResearchPlan {
     final cleanedTitle = heading
         ?.replaceAll(RegExp(r'\*\*|__|`'), '')
         .replaceFirst(
-          RegExp(r'^(?:خطة البحث|Research Plan)\s*[:：]\s*', caseSensitive: false),
+          RegExp(
+            r'^(?:خطة البحث|Research Plan)\s*[:：]\s*',
+            caseSensitive: false,
+          ),
           '',
         )
         .trim();
@@ -437,7 +450,9 @@ class ResearchPackage {
     ];
     if (selected.isNotEmpty) return selected;
     final count = _cardsPerChapter(plan.depthName);
-    final index = plan.chapters.indexWhere((item) => item.title == chapter.title);
+    final index = plan.chapters.indexWhere(
+      (item) => item.title == chapter.title,
+    );
     return [
       for (var offset = 0; offset < count; offset++)
         cards[((index < 0 ? 0 : index) * count + offset) % cards.length],
@@ -495,8 +510,10 @@ class ResearchPackage {
         ? CurriculumMatch.fromJson(value['curriculum'] as Map)
         : null,
     round: value['round'] as int? ?? 1,
-    queries: (value['queries'] as List?)?.whereType<String>().toList() ?? const [],
-    errors: (value['errors'] as List?)?.whereType<String>().toList() ?? const [],
+    queries:
+        (value['queries'] as List?)?.whereType<String>().toList() ?? const [],
+    errors:
+        (value['errors'] as List?)?.whereType<String>().toList() ?? const [],
     protocolStats: value['protocolStats'] is Map
         ? SearchProtocolStats.fromJson(
             (value['protocolStats'] as Map).cast<String, dynamic>(),
@@ -614,9 +631,8 @@ class SourceEvaluator {
   /// peer-reviewed journals, conferences, and official bodies.
   static double _venueQuality(ResearchEvidenceCard card) {
     final host = Uri.tryParse(card.uri ?? '')?.host.toLowerCase() ?? '';
-    bool matches(Set<String> hosts) => hosts.any(
-      (domain) => host == domain || host.endsWith('.$domain'),
-    );
+    bool matches(Set<String> hosts) =>
+        hosts.any((domain) => host == domain || host.endsWith('.$domain'));
     if (matches(_nonAcademicHosts)) return 0.1;
     final venue = (card.venue ?? '').toLowerCase();
     final claimsJournal =
@@ -757,7 +773,7 @@ class SourceEvaluator {
         final content = card.content;
         final haystack =
             '${card.title} ${card.query ?? ''} '
-            '${content.length > 500 ? content.substring(0, 500) : content}'
+                    '${content.length > 500 ? content.substring(0, 500) : content}'
                 .toLowerCase();
         return tokens.any((token) => haystack.contains(token));
       });
@@ -800,7 +816,10 @@ class SourceEvaluator {
         }
         final firstTokens = _significantTokens(cards[i].title);
         final secondTokens = _significantTokens(cards[j].title);
-        final shared = firstTokens.where(secondTokens.contains).take(2).toList();
+        final shared = firstTokens
+            .where(secondTokens.contains)
+            .take(2)
+            .toList();
         if (shared.isEmpty) continue;
         conflicts.add(
           '⚖️ تعارض محتمل بين [${cards[i].number}] و[${cards[j].number}] '
@@ -943,7 +962,9 @@ class EvidenceCollector {
       final key = ResearchSearchProviders.canonicalKey(card);
       if (key.isEmpty) continue;
       final isExisting = existingKeys.contains(key);
-      if (!isExisting && card.type != 'file' && !ReferenceCurator.isUsableTitle(card.title)) {
+      if (!isExisting &&
+          card.type != 'file' &&
+          !ReferenceCurator.isUsableTitle(card.title)) {
         continue;
       }
       if (unique.any((kept) => curator.isDuplicate(kept, card))) continue;
@@ -996,8 +1017,7 @@ class EvidenceCollector {
     for (final attachment in attachments.where(
       (item) => item.isPdfText && (item.textContent ?? '').trim().isNotEmpty,
     )) {
-      final name =
-          attachment.fileName ?? attachment.pdfName ?? 'ملف PDF مرفق';
+      final name = attachment.fileName ?? attachment.pdfName ?? 'ملف PDF مرفق';
       final text = attachment.textContent!
           .replaceAll(RegExp(r'\s+'), ' ')
           .trim();
@@ -1042,7 +1062,6 @@ class EvidenceCollector {
     return '${text.substring(0, limit).trimRight()}…';
   }
 }
-
 
 class AdaptiveResearcher {
   const AdaptiveResearcher({required this.collector});
@@ -1253,7 +1272,8 @@ class ResearchPlanner {
           : [
               ResearchQuestion(
                 id: 'q1',
-                text: 'الأساس النظري والمسوحات المرجعية والتعريفات الرسمية لـ«$topic»',
+                text:
+                    'الأساس النظري والمسوحات المرجعية والتعريفات الرسمية لـ«$topic»',
                 focus: 'الأساس النظري والمسوحات المرجعية',
               ),
               ResearchQuestion(
@@ -1264,7 +1284,8 @@ class ResearchPlanner {
               ),
               ResearchQuestion(
                 id: 'q3',
-                text: 'المقارنات المعيارية والتجريبية ومقاييس التقييم في «$topic»',
+                text:
+                    'المقارنات المعيارية والتجريبية ومقاييس التقييم في «$topic»',
                 focus: 'المقارنات المعيارية والدراسات التطبيقية',
               ),
               ResearchQuestion(
@@ -1312,7 +1333,12 @@ class ResearchPlanner {
   /// Expanded retrieval strings for Academic HIGH.
   ///
   /// Research questions stay at four; this method turns the topic into the
-  /// 10 specialised queries that a systematic review would actually run.
+  /// short keyword queries that a systematic review would actually run.
+  ///
+  /// OpenAlex (and most academic APIs) AND every term, so a 9-11 word natural
+  /// language question returns zero records. Every query below is English-only
+  /// and 3-5 words. [englishSeeds] lets the caller inject the normalizer's
+  /// English phrases without leaking Arabic filler into the providers.
   List<String> buildSearchQueries({
     required String topic,
     required String pathName,
@@ -1320,34 +1346,66 @@ class ResearchPlanner {
     required CurriculumMatch? curriculum,
     List<ResearchQuestion> questions = const [],
     bool forceEnglish = false,
+    List<String> englishSeeds = const [],
   }) {
     if (pathName == 'academic' && depthName == 'high') {
-      if (forceEnglish || isEnglishText(topic)) {
-        return [
-          '$topic systematic review meta-analysis',
-          '$topic foundational classical papers seminal works',
-          '$topic mathematical formulation state-space equations',
-          '$topic Bayesian inference MCMC HMC variational inference',
-          '$topic identifiability prior sensitivity analysis',
-          '$topic benchmark datasets time series forecasting',
-          '$topic evaluation metrics CRPS ELPD-LOO MASE coverage',
-          '$topic negative results replication failure limitations',
-          '$topic recent advances 2024 2025 2026',
-          '$topic reproducible code software implementation',
-        ];
+      final lower = topic.toLowerCase();
+      final queries = <String>[];
+      void add(String value) {
+        final query = ResearchText.focusedEnglishQuery(value);
+        if (query.split(' ').length < 3) return;
+        if (!queries.any((item) => item.toLowerCase() == query.toLowerCase())) {
+          queries.add(query);
+        }
       }
-      return [
-        'مراجعة منهجية وتحليل بعدي (meta-analysis) لـ«$topic»',
-        'الأعمال التأسيسية والكلاسيكية والمراجع الأساسية في «$topic»',
-        'الصياغة الرياضية ومعادلات فضاء الحالة في «$topic»',
-        'الاستدلال البايزي MCMC وHMC والاستدلال التبايني في «$topic»',
-        'قابلية التحديد وحساسية التوزيعات القبلية في «$topic»',
-        'مجموعات البيانات المعيارية وبيانات السلاسل الزمنية في «$topic»',
-        'مقاييس التقييم CRPS وELPD-LOO وMASE وتغطية الفترات في «$topic»',
-        'النتائج السلبية وفشل التكرار والقيود المنهجية في «$topic»',
-        'أحدث التطورات 2024 2025 2026 في «$topic»',
-        'الكود والبرمجيات القابلة لإعادة الإنتاج في «$topic»',
-      ];
+
+      final seasonalTopic =
+          lower.contains('seasonal') ||
+          lower.contains('time series') ||
+          topic.contains('موسم') ||
+          topic.contains('زمني') ||
+          topic.contains('سلاسل');
+      if (seasonalTopic) {
+        queries.add('Bayesian multiple seasonal time series');
+        queries.add('multi-seasonal state space Bayesian');
+      }
+      for (final seed in englishSeeds) {
+        if (ResearchText.hasLatin(seed)) add(seed);
+      }
+      add(topic);
+      add(
+        '${ResearchText.englishKeywords(topic, maxWords: 3).join(' ')} '
+        'systematic review',
+      );
+      add(
+        '${ResearchText.englishKeywords(topic, maxWords: 3).join(' ')} '
+        'state space',
+      );
+      add(
+        '${ResearchText.englishKeywords(topic, maxWords: 3).join(' ')} '
+        'posterior inference MCMC',
+      );
+      add(
+        '${ResearchText.englishKeywords(topic, maxWords: 3).join(' ')} '
+        'identifiability priors',
+      );
+      add(
+        '${ResearchText.englishKeywords(topic, maxWords: 3).join(' ')} '
+        'forecasting benchmark',
+      );
+      for (final query in const [
+        'hierarchical Bayesian time series',
+        'state space seasonal models',
+        'posterior inference MCMC HMC',
+        'identifiability prior sensitivity analysis',
+        'forecasting benchmark evaluation metrics',
+        'CRPS ELPD MASE coverage',
+        'reproducible Bayesian software pipeline',
+        'recent Bayesian forecasting advances',
+      ]) {
+        add(query);
+      }
+      return queries.take(12).toList(growable: false);
     }
     final source = questions.isNotEmpty
         ? questions
@@ -1382,7 +1440,7 @@ class ResearchPlanner {
     final isEnglish =
         isEnglishOverride ?? (isEnglishText(topic) || isEnglishText(subject));
     final effectiveChapterCount = isHigh
-        ? 7
+        ? 11
         : isLow
         ? chapterCount.clamp(3, 4)
         : isMid
@@ -1418,8 +1476,8 @@ class ResearchPlanner {
         ? 'أنت مخطط أبحاث مدرسية للصف الأول الثانوي. تكتب عناوين جذابة ومختصرة بالعربية دون مصطلحات جامعية معقدة.'
         : isHigh
         ? (isEnglish
-              ? 'You are a senior area chair and peer-reviewed conference paper planner (JASA, IEEE, NeurIPS, Journal of Forecasting). Produce a rigorous 7-section academic outline in formal English.'
-              : 'أنت رئيس لجنة علمية ومخطط أبحاث محكّمة للمؤتمرات والمجلات المرموقة (JASA، IEEE، NeurIPS، Journal of Forecasting). ابنِ خطة صارمة من 7 محاور أكاديمية.')
+              ? 'You are a senior area chair and peer-reviewed conference paper planner (JASA, IEEE, NeurIPS, Journal of Forecasting). Produce a rigorous 11-section academic outline in formal English.'
+              : 'أنت رئيس لجنة علمية ومخطط أبحاث محكّمة للمؤتمرات والمجلات المرموقة (JASA، IEEE، NeurIPS، Journal of Forecasting). ابنِ خطة صارمة من 11 محاور أكاديمية.')
         : isMid
         ? (isEnglish
               ? 'You are an academic research planner. Build a balanced 5-6 section analytical paper outline in formal English with 12-18 word analytical directives per section.'
@@ -1432,23 +1490,31 @@ class ResearchPlanner {
         ? 'اجعل العناوين شيقة ومناسبة لطالب في الصف الأول الثانوي دون مصطلحات جامعية معقدة، وآخر فصل خاتمة قوية.'
         : isHigh
         ? (isEnglish
-              ? 'Output EXACTLY 7 numbered sections tailored for peer-reviewed venues:\n'
+              ? 'Output EXACTLY 11 numbered sections tailored for peer-reviewed venues:\n'
                     '1. Problem Formulation, Literature Gap & Unified Notation\n'
                     '2. Mathematical & Hierarchical Model Specification\n'
-                    '3. Posterior Inference & Computational Algorithms\n'
-                    '4. Methodological Comparison & Trade-Off Matrix\n'
-                    '5. Simulation Design & Empirical Validation Protocol\n'
-                    '6. Reproducible Implementation Pipeline\n'
-                    '7. Critical Limitations & Open Research Frontiers\n'
+                    '3. Identifiability, Prior Specification & Sensitivity Analysis\n'
+                    '4. Posterior Inference & Computational Algorithms\n'
+                    '5. Computational Complexity & Scalability Analysis\n'
+                    '6. Methodological Comparison & Trade-Off Matrix\n'
+                    '7. Simulation Design & Empirical Validation Protocol\n'
+                    '8. Benchmark Datasets & Evaluation Metrics\n'
+                    '9. Robustness, Ablation & Sensitivity Experiments\n'
+                    '10. Reproducible Implementation Pipeline\n'
+                    '11. Critical Limitations & Open Research Frontiers\n'
                     'Each line format: N. Section Title — 14-20 word rigorous analytical directive specifying deliverables (equations, complexity O(·), metrics such as CRPS/ELPD-LOO/MASE, diagnostics R_hat/ESS, or code).'
-              : 'أخرج 7 محاور مرقمة بالضبط مطابقة لمعايير النشر المحكّم:\n'
+              : 'أخرج 11 محاور مرقمة بالضبط مطابقة لمعايير النشر المحكّم:\n'
                     '1. صياغة الإشكالية والفجوة البحثية وميثاق الرموز الموحّد\n'
                     '2. التوصيف الرياضي والهرمي للنموذج وشروط التحديد\n'
-                    '3. الاستدلال اللاحق والخوارزميات الحسابية والتعقيد O(·)\n'
-                    '4. المقارنة المنهجية ومصفوفة المفاضلات مع النماذج المرجعية\n'
-                    '5. تصميم المحاكاة وبروتوكول التحقق التجريبي والمقاييس\n'
-                    '6. مسار التنفيذ البرمجي القابل لإعادة الإنتاج\n'
-                    '7. القيود النقدية والآفاق البحثية المفتوحة\n'
+                    '3. قابلية التحديد والتوزيعات القبلية وتحليل الحساسية\n'
+                    '4. الاستدلال اللاحق والخوارزميات الحسابية والتعقيد O(·)\n'
+                    '5. التعقيد الحسابي وقابلية التوسع\n'
+                    '6. المقارنة المنهجية ومصفوفة المفاضلات مع النماذج المرجعية\n'
+                    '7. تصميم المحاكاة وبروتوكول التحقق التجريبي والمقاييس\n'
+                    '8. مجموعات البيانات المعيارية ومقاييس التقييم\n'
+                    '9. فحوص المتانة والاستبعاد وتحليل الحساسية\n'
+                    '10. مسار التنفيذ البرمجي القابل لإعادة الإنتاج\n'
+                    '11. القيود النقدية والآفاق البحثية المفتوحة\n'
                     'كل سطر بالشكل: رقم. عنوان الفصل — توجيه تحليلي صارم من 14 إلى 20 كلمة يحدد المخرجات المطلوبة.')
         : isMid
         ? (isEnglish
@@ -1505,7 +1571,7 @@ class ResearchPlanner {
               if (topicProfile.isRelevantChapter(chapter.title)) chapter,
           ];
     if (locked.length < effectiveChapterCount * 0.6 ||
-        (isHigh && locked.length != 7)) {
+        (isHigh && locked.length != 11)) {
       return heuristic;
     }
     return parsed.copyWith(
@@ -1536,83 +1602,100 @@ class ResearchPlanner {
       final chapters = isEnglish
           ? const [
               ResearchChapter(
-                title:
-                    'Problem Formulation, Literature Gap & Unified Notation',
-                focus:
-                    'Formalize core research questions, identify unresolved methodological or empirical gaps, and lock canonical notation across all sections.',
+                title: 'Problem Formulation, Literature Gap & Unified Notation',
+                focus: 'Formalize core research questions, identify unresolved methodological or empirical gaps, and lock canonical notation across all sections.',
               ),
               ResearchChapter(
                 title: 'Mathematical & Hierarchical Model Specification',
-                focus:
-                    'Specify observation and state equations, parameter spaces, prior distributions, structural assumptions, and formal identifiability conditions.',
+                focus: 'Specify observation and state equations, parameter spaces, prior distributions, structural assumptions, and formal identifiability conditions.',
+              ),
+              ResearchChapter(
+                title: 'Identifiability, Prior Specification & Sensitivity Analysis',
+                focus: 'State necessary and sufficient identifiability conditions, prove posterior propriety, and quantify prior sensitivity and weak-identification risks.',
               ),
               ResearchChapter(
                 title: 'Posterior Inference & Computational Algorithms',
-                focus:
-                    'Derive conditional distributions, MCMC/HMC or variational inference algorithms, convergence guarantees, and exact computational complexity O(·).',
+                focus: 'Derive conditional distributions, MCMC/HMC or variational inference algorithms, convergence guarantees, and exact computational complexity O(·).',
+              ),
+              ResearchChapter(
+                title: 'Computational Complexity & Scalability Analysis',
+                focus: 'Analyze time and memory complexity, scaling with series length and state dimension, and the trade-offs between exact and approximate inference.',
               ),
               ResearchChapter(
                 title: 'Methodological Comparison & Trade-Off Matrix',
-                focus:
-                    'Contrast competing baseline models across uncertainty quantification, missing data handling, scalability, robustness, and interpretability.',
+                focus: 'Contrast competing baseline models across uncertainty quantification, missing data handling, scalability, robustness, and interpretability.',
               ),
               ResearchChapter(
                 title: 'Simulation Design & Empirical Validation Protocol',
-                focus:
-                    'Define synthetic stress-test scenarios and real-world benchmarks using CRPS, ELPD-LOO, MASE, coverage, R_hat, and ESS diagnostics.',
+                focus: 'Define synthetic stress-test scenarios and real-world benchmarks using CRPS, ELPD-LOO, MASE, coverage, R_hat, and ESS diagnostics.',
+              ),
+              ResearchChapter(
+                title: 'Benchmark Datasets & Evaluation Metrics',
+                focus: 'Document benchmark datasets, preprocessing, train/test splits, proper scoring rules, and reproducible evaluation protocols.',
+              ),
+              ResearchChapter(
+                title: 'Robustness, Ablation & Sensitivity Experiments',
+                focus: 'Specify ablation studies, prior and hyperparameter sensitivity, missing-data stress tests, and out-of-distribution robustness checks.',
               ),
               ResearchChapter(
                 title: 'Reproducible Implementation Pipeline',
-                focus:
-                    'Provide complete, modular scientific code and preprocessing workflow reflecting the exact mathematical notation from Section 2.',
+                focus: 'Provide complete, modular scientific code and preprocessing workflow reflecting the exact mathematical notation from Section 2.',
               ),
               ResearchChapter(
                 title: 'Critical Limitations & Open Research Frontiers',
-                focus:
-                    'Diagnose explicit methodological weaknesses, approximation biases, identifiability bottlenecks, and concrete future research directions.',
+                focus: 'Diagnose explicit methodological weaknesses, approximation biases, identifiability bottlenecks, and concrete future research directions.',
               ),
             ]
           : const [
               ResearchChapter(
                 title: 'صياغة الإشكالية والفجوة البحثية وميثاق الرموز الموحّد',
-                focus:
-                    'تحديد الأسئلة البحثية المحورية والفجوات المنهجية والتجريبية غير المحلولة وتثبيت ميثاق رموز موحّد لكل الفصول.',
+                focus: 'تحديد الأسئلة البحثية المحورية والفجوات المنهجية والتجريبية غير المحلولة وتثبيت ميثاق رموز موحّد لكل الفصول.',
               ),
               ResearchChapter(
                 title: 'التوصيف الرياضي والهرمي للنموذج',
-                focus:
-                    'تحديد معادلات المشاهدة والحالة وفضاءات المعلمات والتوزيعات القبلية وشروط التحديد الرياضي للنموذج.',
+                focus: 'تحديد معادلات المشاهدة والحالة وفضاءات المعلمات والتوزيعات القبلية وشروط التحديد الرياضي للنموذج.',
+              ),
+              ResearchChapter(
+                title: 'قابلية التحديد والتوزيعات القبلية وتحليل الحساسية',
+                focus: 'صياغة شروط التحديد الضرورية والكافية وإثبات سلامة التوزيع اللاحق وتقدير حساسية النتائج للتوزيعات القبلية.',
               ),
               ResearchChapter(
                 title: 'الاستدلال اللاحق والخوارزميات الحسابية',
-                focus:
-                    'اشتقاق التوزيعات الشرطية وخوارزميات MCMC/HMC/VI وتحليل التقارب والتعقيد الحسابي O(·) خطوة بخطوة.',
+                focus: 'اشتقاق التوزيعات الشرطية وخوارزميات MCMC/HMC/VI وتحليل التقارب والتعقيد الحسابي O(·) خطوة بخطوة.',
+              ),
+              ResearchChapter(
+                title: 'التعقيد الحسابي وقابلية التوسع',
+                focus: 'تحليل تعقيد الزمن والذاكرة والسلوك مع طول السلسلة وأبعاد الحالة والمفاضلات بين الاستدلال الدقيق والتقريبي.',
               ),
               ResearchChapter(
                 title: 'المقارنة المنهجية ومصفوفة المفاضلات',
-                focus:
-                    'مقارنة صارمة مع النماذج المرجعية عبر تكميم عدم اليقين والبيانات المفقودة وقابلية التوسع وقابلية التفسير.',
+                focus: 'مقارنة صارمة مع النماذج المرجعية عبر تكميم عدم اليقين والبيانات المفقودة وقابلية التوسع وقابلية التفسير.',
               ),
               ResearchChapter(
                 title: 'تصميم المحاكاة وبروتوكول التحقق التجريبي',
-                focus:
-                    'سيناريوهات بيانات اصطناعية ومقاييس معيارية حقيقية مثل CRPS وELPD-LOO وMASE وتغطية الفترات وR_hat وESS.',
+                focus: 'سيناريوهات بيانات اصطناعية ومقاييس معيارية حقيقية مثل CRPS وELPD-LOO وMASE وتغطية الفترات وR_hat وESS.',
+              ),
+              ResearchChapter(
+                title: 'مجموعات البيانات المعيارية ومقاييس التقييم',
+                focus: 'توثيق مجموعات البيانات المعيارية والمعالجة المسبقة وتقسيمات التدريب والاختبار وقواعد التسجيل السليمة وبروتوكول التقييم.',
+              ),
+              ResearchChapter(
+                title: 'فحوص المتانة والاستبعاد وتحليل الحساسية',
+                focus: 'تصميم تجارب الاستبعاد وحساسية التوزيعات القبلية والهايبربارامترات واختبارات البيانات المفقودة والمتانة خارج التوزيع.',
               ),
               ResearchChapter(
                 title: 'مسار التنفيذ البرمجي القابل لإعادة الإنتاج',
-                focus:
-                    'شفرة علمية متكاملة ومنظمة تعكس الرموز الرياضية الدقيقة الواردة في القسم الثاني حرفيًا.',
+                focus: 'شفرة علمية متكاملة ومنظمة تعكس الرموز الرياضية الدقيقة الواردة في القسم الثاني حرفيًا.',
               ),
               ResearchChapter(
                 title: 'القيود النقدية والآفاق البحثية المفتوحة',
-                focus:
-                    'تشخيص نقاط الضعف المنهجية وتحيزات التقريب والاتجاهات البحثية المستقبلية المحددة وقابلة الاختبار.',
+                focus: 'تشخيص نقاط الضعف المنهجية وتحيزات التقريب والاتجاهات البحثية المستقبلية المحددة وقابلة الاختبار.',
               ),
             ];
       final notationSummary = isEnglish
-          ? '- Canonical scope: "$topic" (7 peer-reviewed sections, unified notation locked after Sections 1–2).\n'
+          ? '- Canonical scope: "$topic" (11 peer-reviewed sections, unified notation locked after Sections 1–2).\n'
                 '- Deliverables: formal equations, identifiability conditions, complexity O(·), comparison matrix, validation protocol (CRPS, ELPD-LOO, MASE, R_hat, ESS), reproducible code.'
-          : '- النطاق الموحّد: «$topic» (7 محاور بمعايير نشر محكّم، مع قفل ميثاق الرموز بعد القسمين 1–2).\n'
+          : '- النطاق الموحّد: «$topic» (11 محاور بمعايير نشر محكّم، مع قفل ميثاق الرموز بعد القسمين 1–2).\n'
                 '- المخرجات: معادلات رسمية، شروط التحديد، التعقيد O(·)، مصفوفة مقارنة، بروتوكول تحقق (CRPS، ELPD-LOO، MASE، R_hat، ESS)، وكود قابل لإعادة الإنتاج.';
       return ResearchPlan(
         title: topic,
@@ -1635,18 +1718,15 @@ class ResearchPlanner {
           ? const [
               ResearchChapter(
                 title: 'Core Definition & Formulation',
-                focus:
-                    'Present direct formal definitions, core notation, and key assumptions without introductory filler.',
+                focus: 'Present direct formal definitions, core notation, and key assumptions without introductory filler.',
               ),
               ResearchChapter(
                 title: 'Key Methods Comparison',
-                focus:
-                    'Compare primary approaches in a concise structured matrix with verified [N] citations.',
+                focus: 'Compare primary approaches in a concise structured matrix with verified [N] citations.',
               ),
               ResearchChapter(
                 title: 'Practical Summary & Limitations',
-                focus:
-                    'Synthesize actionable takeaways alongside core methodological caveats and open constraints.',
+                focus: 'Synthesize actionable takeaways alongside core methodological caveats and open constraints.',
               ),
             ]
           : const [
@@ -1656,7 +1736,8 @@ class ResearchPlanner {
               ),
               ResearchChapter(
                 title: 'مقارنة الطرق الرئيسية',
-                focus: 'جدول مقارنة منظم للمناهج الأساسية مع استشهادات [N] موثقة.',
+                focus:
+                    'جدول مقارنة منظم للمناهج الأساسية مع استشهادات [N] موثقة.',
               ),
               ResearchChapter(
                 title: 'الخلاصة العملية والقيود',
@@ -1683,55 +1764,45 @@ class ResearchPlanner {
           ? const [
               ResearchChapter(
                 title: 'Theoretical Background & Problem Context',
-                focus:
-                    'Establish formal definitions, historical evolution, key assumptions, and central analytical scope grounded in verified sources.',
+                focus: 'Establish formal definitions, historical evolution, key assumptions, and central analytical scope grounded in verified sources.',
               ),
               ResearchChapter(
                 title: 'Methodology & Core Models',
-                focus:
-                    'Detail primary modeling frameworks, estimation mechanisms, data requirements, and key algorithmic workflow steps rigorously.',
+                focus: 'Detail primary modeling frameworks, estimation mechanisms, data requirements, and key algorithmic workflow steps rigorously.',
               ),
               ResearchChapter(
                 title: 'Comparative Evaluation & Trade-Offs',
-                focus:
-                    'Contrast competing methodologies across accuracy, scalability, interpretability, robustness, and empirical performance evidence directly.',
+                focus: 'Contrast competing methodologies across accuracy, scalability, interpretability, robustness, and empirical performance evidence directly.',
               ),
               ResearchChapter(
                 title: 'Applied Case Study & Implementation',
-                focus:
-                    'Illustrate practical deployment, benchmark diagnostics, operational constraints, and reproducible evaluation metrics on concrete scenarios.',
+                focus: 'Illustrate practical deployment, benchmark diagnostics, operational constraints, and reproducible evaluation metrics on concrete scenarios.',
               ),
               ResearchChapter(
                 title: 'Limitations & Conclusions',
-                focus:
-                    'Synthesize core findings, critically examine unresolved methodological weaknesses, and outline prioritized recommendations for practice.',
+                focus: 'Synthesize core findings, critically examine unresolved methodological weaknesses, and outline prioritized recommendations for practice.',
               ),
             ]
           : const [
               ResearchChapter(
                 title: 'الخلفية النظرية وسياق الإشكالية',
-                focus:
-                    'ترسيخ التعريفات الرسمية والتطور التاريخي والافتراضات الأساسية ونطاق التحليل استنادًا إلى المصادر الموثقة.',
+                focus: 'ترسيخ التعريفات الرسمية والتطور التاريخي والافتراضات الأساسية ونطاق التحليل استنادًا إلى المصادر الموثقة.',
               ),
               ResearchChapter(
                 title: 'المنهجية والنماذج الأساسية',
-                focus:
-                    'تفصيل أطر النمذجة الرئيسية وآليات التقدير ومتطلبات البيانات وخطوات العمل الخوارزمية الأساسية بدقة.',
+                focus: 'تفصيل أطر النمذجة الرئيسية وآليات التقدير ومتطلبات البيانات وخطوات العمل الخوارزمية الأساسية بدقة.',
               ),
               ResearchChapter(
                 title: 'التقييم المقارن والمفاضلات',
-                focus:
-                    'المقارنة بين المناهج المتنافسة من حيث الدقة وقابلية التوسع والتفسير والمتانة والأدلة التجريبية المباشرة.',
+                focus: 'المقارنة بين المناهج المتنافسة من حيث الدقة وقابلية التوسع والتفسير والمتانة والأدلة التجريبية المباشرة.',
               ),
               ResearchChapter(
                 title: 'الحالة التطبيقية والتنفيذ العملي',
-                focus:
-                    'عرض التطبيق العملي وتشخيصات الأداء والقيود التشغيلية ومقاييس التقييم القابلة لإعادة الإنتاج بوضوح.',
+                focus: 'عرض التطبيق العملي وتشخيصات الأداء والقيود التشغيلية ومقاييس التقييم القابلة لإعادة الإنتاج بوضوح.',
               ),
               ResearchChapter(
                 title: 'القيود والخاتمة والتوصيات',
-                focus:
-                    'تركيب أبرز النتائج ونقد نقاط الضعف المنهجية غير المحلولة وتقديم توصيات عملية مرتبة الأولوية.',
+                focus: 'تركيب أبرز النتائج ونقد نقاط الضعف المنهجية غير المحلولة وتقديم توصيات عملية مرتبة الأولوية.',
               ),
             ];
       return ResearchPlan(
@@ -1759,6 +1830,7 @@ class ResearchPlanner {
       if (titles.contains(title)) return;
       titles.add(title);
     }
+
     final conceptSlots = chapterCount >= 9 ? 2 : 1;
     add('مقدمة جذابة: لماذا يستحق «$topic» انتباهنا؟');
     add('ما هو «$topic»؟ التعريف والأساس العلمي');
@@ -1799,7 +1871,6 @@ class ResearchPlanner {
     );
   }
 }
-
 
 class ReviewOutcome {
   final String text;
@@ -1943,9 +2014,6 @@ class CriticalReviewer {
     (match) => '## ${match.group(1)}',
   );
 
-  static int _wordCount(String text) => text
-      .split(RegExp(r'\s+'))
-      .where((word) => word.trim().isNotEmpty)
-      .length;
+  static int _wordCount(String text) =>
+      text.split(RegExp(r'\s+')).where((word) => word.trim().isNotEmpty).length;
 }
-
