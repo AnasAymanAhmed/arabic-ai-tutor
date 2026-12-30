@@ -313,8 +313,6 @@ class MessageBubble extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _buildAssistantHeader(colorScheme, isDark),
-            const SizedBox(height: 6),
             if (text.isEmpty && isStreamingThis)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
@@ -633,52 +631,6 @@ class MessageBubble extends StatelessWidget {
     );
   }
 
-  Widget _buildAssistantHeader(ColorScheme colorScheme, bool isDark) {
-    const gradient = LinearGradient(
-      begin: Alignment.topLeft,
-      end: Alignment.bottomRight,
-      colors: [Color(0xFF38BDF8), Color(0xFF818CF8), Color(0xFFA78BFA)],
-    );
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 26,
-          height: 26,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            gradient: gradient,
-            boxShadow: [
-              BoxShadow(
-                color: const Color(0xFF60A5FA).withValues(
-                  alpha: isDark ? 0.28 : 0.18,
-                ),
-                blurRadius: 10,
-                spreadRadius: 0.5,
-              ),
-            ],
-          ),
-          child: const Icon(
-            Icons.auto_awesome_rounded,
-            size: 14,
-            color: Colors.white,
-          ),
-        ),
-        const SizedBox(width: 8),
-        Text(
-          'ذاكرلي',
-          style: TextStyle(
-            fontFamily: 'Cairo',
-            fontSize: 12.5,
-            fontWeight: FontWeight.w700,
-            color: colorScheme.onSurfaceVariant,
-            letterSpacing: 0.2,
-          ),
-        ),
-      ],
-    );
-  }
-
   Widget _buildAiResponse(
     BuildContext context,
     String text,
@@ -883,8 +835,11 @@ class MessageBubble extends StatelessWidget {
     );
 
     final normalizedLatex = _normalizeLatexDelimiters(text);
+    // Display math is rendered through the inline syntax on purpose: a custom
+    // block syntax makes flutter_markdown build a block node with a null tag,
+    // which crashes the builder (and shows an empty grey box in release).
     final extensionSet = md.ExtensionSet(
-      [_LatexBlockSyntax(), ...md.ExtensionSet.gitHubFlavored.blockSyntaxes],
+      md.ExtensionSet.gitHubFlavored.blockSyntaxes,
       [_LatexInlineSyntax(), ...md.ExtensionSet.gitHubFlavored.inlineSyntaxes],
     );
     final builders = <String, MarkdownElementBuilder>{
@@ -899,6 +854,7 @@ class MessageBubble extends StatelessWidget {
     };
 
     final paragraphs = _splitParagraphsPreservingBlocks(normalizedLatex)
+        .map(_collapseDisplayMath)
         .expand(
           (paragraph) => isOfflineResponse
               ? _splitOfflineParagraphsByDirection(paragraph)
@@ -912,19 +868,27 @@ class MessageBubble extends StatelessWidget {
           if (paragraphs[i].trim().isNotEmpty)
             Padding(
               padding: EdgeInsets.only(bottom: i == paragraphs.length - 1 ? 0 : 12),
-              child: isOfflineResponse
-                  ? _buildOfflineParagraph(
-                      paragraphs[i].trim(),
-                      styleSheet,
-                      extensionSet,
-                      builders,
-                    )
-                  : _buildResearchBlock(
+              // Full width keeps English paragraphs aligned at the bubble's
+              // start edge instead of shrinking to the right side.
+              child: SizedBox(
+                width: double.infinity,
+                child: isOfflineResponse
+                    ? _buildOfflineParagraph(
+                        paragraphs[i].trim(),
+                        styleSheet,
+                        extensionSet,
+                        builders,
+                      )
+                    : _buildResearchBlock(
                           context,
                           paragraphs[i].trim(),
                           colorScheme,
                           isDark,
                           includeCode: isResearchResponse,
+                        ) ??
+                        _buildInlineMathParagraph(
+                          paragraphs[i].trim(),
+                          colorScheme,
                         ) ??
                         Directionality(
                           textDirection: isResearchResponse
@@ -938,11 +902,86 @@ class MessageBubble extends StatelessWidget {
                             builders: builders,
                           ),
                         ),
+              ),
             ),
       ],
     );
   }
 
+  static final RegExp _inlineMathPattern = RegExp(r'\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$');
+
+  static final RegExp _markdownOnlyPattern = RegExp(
+    r'(\[.*?\]\(.*?\)|^\s*[#>|]|```|\||^\s*[-*+]\s)',
+  );
+
+  /// Renders a paragraph as a word-wrap of Arabic text and LTR math runs.
+  ///
+  /// A single `Text.rich` cannot interleave RTL text with inline widget spans
+  /// without breaking bidi order, so mixed paragraphs are laid out manually.
+  Widget? _buildInlineMathParagraph(String paragraph, ColorScheme colorScheme) {
+    if (paragraph.startsWith(r'$$')) return null;
+    if (!_inlineMathPattern.hasMatch(paragraph)) return null;
+    if (_markdownOnlyPattern.hasMatch(paragraph)) return null;
+
+    final direction = _directionFor(paragraph);
+    final baseStyle = TextStyle(
+      fontFamily: 'Cairo',
+      fontFamilyFallback: const ['Roboto'],
+      fontSize: fontSize,
+      height: 1.6,
+      color: colorScheme.onSurface,
+    );
+    final runs = <Widget>[];
+    var cursor = 0;
+
+    void addText(String raw) {
+      final cleaned = raw
+          .replaceAll(RegExp(r'\*\*|__|`'), '')
+          .replaceAll(RegExp(r'(^|\s)[*_](\S[^*_]*)[*_](?=\s|$)'), r'$1$2');
+      for (final word in cleaned.split(RegExp(r'\s+'))) {
+        if (word.isEmpty) continue;
+        runs.add(Text(word, style: baseStyle));
+      }
+    }
+
+    for (final match in _inlineMathPattern.allMatches(paragraph)) {
+      addText(paragraph.substring(cursor, match.start));
+      final formula = (match.group(1) ?? match.group(2) ?? '').trim();
+      if (formula.isNotEmpty) {
+        runs.add(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Math.tex(
+              formula,
+              textStyle: baseStyle.copyWith(fontSize: fontSize - 0.5),
+              onErrorFallback: (_) => Text(
+                formula,
+                textDirection: TextDirection.ltr,
+                style: baseStyle.copyWith(fontFamily: 'monospace'),
+              ),
+            ),
+          ),
+        );
+      }
+      cursor = match.end;
+    }
+    addText(paragraph.substring(cursor));
+    if (runs.isEmpty) return null;
+
+    return Align(
+      alignment: direction == TextDirection.rtl
+          ? Alignment.centerRight
+          : Alignment.centerLeft,
+      child: Wrap(
+        textDirection: direction,
+        alignment: WrapAlignment.start,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 4,
+        runSpacing: 6,
+        children: runs,
+      ),
+    );
+  }
 
   Widget? _buildResearchBlock(
     BuildContext context,
@@ -2224,6 +2263,17 @@ class MessageBubble extends StatelessWidget {
     return processed;
   }
 
+  /// Folds a multi-line `$$ ... $$` block onto one line so it is parsed as
+  /// inline math inside a single paragraph.
+  String _collapseDisplayMath(String paragraph) {
+    if (paragraph.trimLeft().startsWith('```')) return paragraph;
+    if (!paragraph.contains(r'$$')) return paragraph;
+    return paragraph.replaceAllMapped(
+      RegExp(r'\$\$([\s\S]*?)\$\$'),
+      (match) => '\$\$${match.group(1)!.replaceAll(RegExp(r'\s+'), ' ').trim()}\$\$',
+    );
+  }
+
   List<String> _splitParagraphsPreservingBlocks(String input) {
     final result = <String>[];
     final buffer = StringBuffer();
@@ -2532,44 +2582,6 @@ class _ThinkingDotsState extends State<_ThinkingDots>
         }),
       ),
     );
-  }
-}
-
-class _LatexBlockSyntax extends md.BlockSyntax {
-  @override
-  RegExp get pattern => RegExp(r'^\s*\$\$(.*)\$\$\s*$');
-
-  static final RegExp _openPattern = RegExp(r'^\s*\$\$\s*$');
-
-  @override
-  bool canParse(md.BlockParser parser) {
-    final line = parser.current.content;
-    return pattern.hasMatch(line) || _openPattern.hasMatch(line);
-  }
-
-  @override
-  md.Node? parse(md.BlockParser parser) {
-    final firstLine = parser.current.content;
-    final singleLineMatch = pattern.firstMatch(firstLine);
-    if (singleLineMatch != null) {
-      parser.advance();
-      final formula = singleLineMatch.group(1)?.trim() ?? '';
-      return md.Element.text('latex', formula)
-        ..attributes['style'] = 'block';
-    }
-
-    // Multi-line $$ ... $$ block
-    parser.advance();
-    final buffer = StringBuffer();
-    while (!parser.isDone) {
-      final line = parser.current.content;
-      parser.advance();
-      if (_openPattern.hasMatch(line)) break;
-      if (buffer.isNotEmpty) buffer.writeln();
-      buffer.write(line);
-    }
-    return md.Element.text('latex', buffer.toString().trim())
-      ..attributes['style'] = 'block';
   }
 }
 

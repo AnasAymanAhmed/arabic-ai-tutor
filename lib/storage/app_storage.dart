@@ -1001,6 +1001,12 @@ class AppStorage {
       'researchOpenRouterKeys': prefs.getString('researchOpenRouterKeys') ?? '',
       'researchTavilyKeys': prefs.getString('researchTavilyKeys') ?? '',
       'customInstruction': prefs.getString('customInstruction') ?? '',
+      'replyLanguageEnglishSubjects':
+          prefs.getString('replyLanguageEnglishSubjects') ?? '',
+      'replyLanguageArabicSubjects':
+          prefs.getString('replyLanguageArabicSubjects') ?? '',
+      'replyLanguageGeneral': prefs.getString('replyLanguageGeneral') ?? '',
+      'explanationStyle': prefs.getString('explanationStyle') ?? '',
       'isDark': prefs.getBool('isDark') ?? true,
       'chatFontSize': prefs.getDouble('chatFontSize') ?? 16.0,
       'offlineGpuEnabled': prefs.getBool('offline_gpu_enabled') ?? true,
@@ -1046,6 +1052,22 @@ class AppStorage {
     await prefs.setString(
       'customInstruction',
       settings['customInstruction'] ?? '',
+    );
+    await prefs.setString(
+      'replyLanguageEnglishSubjects',
+      settings['replyLanguageEnglishSubjects'] ?? '',
+    );
+    await prefs.setString(
+      'replyLanguageArabicSubjects',
+      settings['replyLanguageArabicSubjects'] ?? '',
+    );
+    await prefs.setString(
+      'replyLanguageGeneral',
+      settings['replyLanguageGeneral'] ?? '',
+    );
+    await prefs.setString(
+      'explanationStyle',
+      settings['explanationStyle'] ?? '',
     );
     await prefs.setBool('isDark', settings['isDark'] ?? true);
     await prefs.setBool(

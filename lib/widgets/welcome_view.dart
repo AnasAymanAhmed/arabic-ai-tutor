@@ -54,14 +54,9 @@ class _WelcomeViewState extends State<WelcomeView> {
   void _initializeContent() {
     _courseLoadGeneration++;
     if (widget.modelType == 'research-mode') {
-      _greeting = 'مساحة بحثك تبدأ من هنا';
-      _subtitle = 'اختر اتجاهًا سريعًا أو اكتب موضوعًا لاستكشاف مصادره وبناء بحثك خطوة بخطوة';
-      _questions = const [
-        'ابنِ خطة بحث محكّمة حول أثر التغير المناخي على الأمن الغذائي',
-        'قارن بين نماذج السلاسل الزمنية البايزية في التنبؤ بالطلب',
-        'ما الفجوات البحثية في تطبيقات الذكاء الاصطناعي في التعليم؟',
-        'لخّص أحدث الأدلة حول جودة النوم وتأثيرها على التحصيل الدراسي',
-      ];
+      _greeting = 'من أين نبدأ؟';
+      _subtitle = '';
+      _questions = const [];
       _isLoadingCourseQuestions = false;
       _hasNoCourse = false;
       _courseLoadError = null;
@@ -71,8 +66,8 @@ class _WelcomeViewState extends State<WelcomeView> {
     final timeGreeting = hour < 12
         ? 'صباح الخير، جاهز نبدأ؟ ✨'
         : hour < 18
-            ? 'نبدأ منين النهارده؟ ✨'
-            : 'مساء الخير يا بطل، هنذاكر إيه؟ ✨';
+        ? 'نبدأ منين النهارده؟ ✨'
+        : 'مساء الخير يا بطل، هنذاكر إيه؟ ✨';
     final greetings = [timeGreeting, 'نبدأ منين؟ ✨', 'جاهز تتفوق النهارده؟ ✨']
       ..shuffle();
     final subtitles = [
@@ -91,25 +86,25 @@ class _WelcomeViewState extends State<WelcomeView> {
       ],
       'curriculum-mode' => const [],
       'offline-model' => const [
-          'اشرح لي مفهومًا مهمًا في المادة باختصار',
-          'What is one key idea I should understand in this subject?',
-          'حل المسألة في الصورة خطوة بخطوة',
-          'اختبرني بسؤال قصير في المادة',
-        ],
+        'اشرح لي مفهومًا مهمًا في المادة باختصار',
+        'What is one key idea I should understand in this subject?',
+        'حل المسألة في الصورة خطوة بخطوة',
+        'اختبرني بسؤال قصير في المادة',
+      ],
       _ => const [
         'كيف تتنبأ تطبيقات الخرائط بحالة الازدحام لحظة بلحظة؟',
         'لماذا يختلف مذاق القهوة باختلاف طريقة تحضيرها؟',
         'ما العادات اليومية التي تساعد على بناء تركيز مستمر؟',
         'كيف تقلل الهواتف استهلاك البطارية عند تجميع الإشعارات؟',
-        ],
+      ],
     };
     _isLoadingCourseQuestions = widget.modelType == 'curriculum-mode';
     _hasNoCourse = false;
     _courseLoadError = null;
     if (widget.modelType == 'curriculum-mode') {
       unawaited(_loadCourseQuestions(widget.subject));
-  }
     }
+  }
 
   Future<void> _loadCourseQuestions(CurriculumSubject subject) async {
     final generation = _courseLoadGeneration;
@@ -148,11 +143,19 @@ class _WelcomeViewState extends State<WelcomeView> {
     final gradient = LinearGradient(
       colors: isDark
           ? isResearch
-                ? const [Color(0xFF5EEAD4), Color(0xFF60A5FA), Color(0xFF818CF8)]
-                : const [Color(0xFF67E8F9), Color(0xFF60A5FA), Color(0xFFA78BFA)]
+                ? const [
+                    Color(0xFF5EEAD4),
+                    Color(0xFF60A5FA),
+                    Color(0xFF818CF8),
+                  ]
+                : const [
+                    Color(0xFF67E8F9),
+                    Color(0xFF60A5FA),
+                    Color(0xFFA78BFA),
+                  ]
           : isResearch
-              ? const [Color(0xFF0F766E), Color(0xFF2563EB), Color(0xFF4F46E5)]
-              : const [Color(0xFF0284C7), Color(0xFF2563EB), Color(0xFF7C3AED)],
+          ? const [Color(0xFF0F766E), Color(0xFF2563EB), Color(0xFF4F46E5)]
+          : const [Color(0xFF0284C7), Color(0xFF2563EB), Color(0xFF7C3AED)],
     );
     final questions = _questions;
     final icons = const [
@@ -184,32 +187,33 @@ class _WelcomeViewState extends State<WelcomeView> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Container(
-                  padding: const EdgeInsets.all(18),
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: isDark ? const Color(0xFF172033) : Colors.white,
-                    boxShadow: [
-                      BoxShadow(
-                        color: const Color(0xFF60A5FA)
-                            .withValues(alpha: isDark ? 0.14 : 0.08),
-                        blurRadius: 18,
-                        spreadRadius: 0,
+                if (!isResearch)
+                  Container(
+                    padding: const EdgeInsets.all(18),
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: isDark ? const Color(0xFF172033) : Colors.white,
+                      boxShadow: [
+                        BoxShadow(
+                          color: const Color(0xFF60A5FA)
+                              .withValues(alpha: isDark ? 0.14 : 0.08),
+                          blurRadius: 18,
+                          spreadRadius: 0,
+                        ),
+                      ],
+                    ),
+                    child: ShaderMask(
+                      shaderCallback: (bounds) => gradient.createShader(bounds),
+                      child: Icon(
+                        isResearch
+                            ? Icons.science_outlined
+                            : Icons.auto_awesome_rounded,
+                        size: 36,
+                        color: Colors.white,
                       ),
-                    ],
-                  ),
-                  child: ShaderMask(
-                    shaderCallback: (bounds) => gradient.createShader(bounds),
-                    child: Icon(
-                      isResearch
-                          ? Icons.science_outlined
-                          : Icons.auto_awesome_rounded,
-                      size: 36,
-                      color: Colors.white,
                     ),
                   ),
-                ),
-                const SizedBox(height: 22),
+                SizedBox(height: isResearch ? 0 : 22),
                 ShaderMask(
                   shaderCallback: (bounds) => gradient.createShader(bounds),
                   child: Text(
@@ -217,24 +221,26 @@ class _WelcomeViewState extends State<WelcomeView> {
                     textAlign: TextAlign.center,
                     textDirection: TextDirection.rtl,
                     style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                          fontFamily: 'Cairo',
-                          color: Colors.white,
-                          fontWeight: FontWeight.w700,
-                          height: 1.35,
-                        ),
+                      fontFamily: 'Cairo',
+                      color: Colors.white,
+                      fontWeight: FontWeight.w700,
+                      height: 1.35,
+                    ),
                   ),
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  _subtitle,
-                  textAlign: TextAlign.center,
-                  textDirection: TextDirection.rtl,
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        fontFamily: 'Cairo',
-                        color: colorScheme.onSurfaceVariant,
-                        height: 1.7,
-                      ),
-                ),
+                if (_subtitle.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    _subtitle,
+                    textAlign: TextAlign.center,
+                    textDirection: TextDirection.rtl,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      fontFamily: 'Cairo',
+                      color: colorScheme.onSurfaceVariant,
+                      height: 1.7,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 28),
                 if (_isLoadingCourseQuestions)
                   const Padding(
@@ -309,7 +315,9 @@ class _WelcomeViewState extends State<WelcomeView> {
                                       ? null
                                       : () {
                                           HapticFeedback.selectionClick();
-                                          widget.onSuggestionFill!(cards[index]);
+                                          widget.onSuggestionFill!(
+                                            cards[index],
+                                          );
                                         },
                                 ),
                               ),

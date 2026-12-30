@@ -2,18 +2,19 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
-import 'package:pdf/pdf.dart';
-import 'package:printing/printing.dart';
+import 'package:gal/gal.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../models/chat_attachment.dart';
 import '../../services/ai_service.dart';
 
-/// ورقة حل الماث: الإعدادات + التوليد + شكل الكراسة + تصدير PDF.
+/// ورقة حل الماث: الإعدادات + التوليد + شكل الكراسة + تصدير صورة PNG.
 /// كل ما يخص الورقة معزول في هذا الملف حتى لا تتأثر باقي شاشات التطبيق بأي تعديل.
 
 // ---------------------------------------------------------------------------
@@ -137,7 +138,7 @@ class MathSheetSettings {
   final bool highlightAnswer;
   final bool arabicNumerals;
   final bool showRings;
-  final bool autoExportPdf;
+  final String instructions;
   final String headerTitle;
   final double fontSize;
   final String? templatePath;
@@ -161,7 +162,7 @@ class MathSheetSettings {
     this.highlightAnswer = true,
     this.arabicNumerals = false,
     this.showRings = true,
-    this.autoExportPdf = false,
+    this.instructions = '',
     this.headerTitle = 'خطوات الحل',
     this.fontSize = 15,
     this.templatePath,
@@ -186,7 +187,7 @@ class MathSheetSettings {
     bool? highlightAnswer,
     bool? arabicNumerals,
     bool? showRings,
-    bool? autoExportPdf,
+    String? instructions,
     String? headerTitle,
     double? fontSize,
     String? templatePath,
@@ -211,7 +212,7 @@ class MathSheetSettings {
       highlightAnswer: highlightAnswer ?? this.highlightAnswer,
       arabicNumerals: arabicNumerals ?? this.arabicNumerals,
       showRings: showRings ?? this.showRings,
-      autoExportPdf: autoExportPdf ?? this.autoExportPdf,
+      instructions: instructions ?? this.instructions,
       headerTitle: headerTitle ?? this.headerTitle,
       fontSize: fontSize ?? this.fontSize,
       templatePath: clearTemplate ? null : (templatePath ?? this.templatePath),
@@ -247,7 +248,7 @@ class MathSheetSettings {
         'highlightAnswer': highlightAnswer,
         'arabicNumerals': arabicNumerals,
         'showRings': showRings,
-        'autoExportPdf': autoExportPdf,
+        'instructions': instructions,
         'headerTitle': headerTitle,
         'fontSize': fontSize,
         'templatePath': templatePath,
@@ -277,7 +278,7 @@ class MathSheetSettings {
       highlightAnswer: json['highlightAnswer'] as bool? ?? true,
       arabicNumerals: json['arabicNumerals'] as bool? ?? false,
       showRings: json['showRings'] as bool? ?? true,
-      autoExportPdf: json['autoExportPdf'] as bool? ?? false,
+      instructions: json['instructions'] as String? ?? '',
       headerTitle: json['headerTitle'] as String? ?? 'خطوات الحل',
       fontSize: (json['fontSize'] as num?)?.toDouble() ?? 15,
       templatePath: json['templatePath'] as String?,
@@ -354,6 +355,16 @@ class MathSolution {
   });
 
   bool get isEmpty => steps.isEmpty && answer.trim().isEmpty;
+
+  MathSolution copyWith({String? topic}) => MathSolution(
+    topic: topic ?? this.topic,
+    given: given,
+    required: required,
+    formula: formula,
+    steps: steps,
+    answer: answer,
+    note: note,
+  );
 
   static MathSolution parse(String raw) {
     final jsonText = _extractJsonObject(raw);
@@ -442,8 +453,7 @@ class MathSolution {
         .toList();
 
     final given = <String>[];
-    final steps = <String>[];
-    final body = <String>[];
+    final flow = <String>[];
     var required = '';
     var formula = '';
     var answer = '';
@@ -458,13 +468,12 @@ class MathSolution {
         case _Section.formula:
           if (formula.isEmpty) formula = value;
         case _Section.steps:
-          steps.add(value);
+        case _Section.body:
+          flow.add(value);
         case _Section.answer:
           if (answer.isEmpty) answer = value;
         case _Section.note:
           if (note.isEmpty) note = value;
-        case _Section.body:
-          body.add(value);
       }
     }
 
@@ -485,39 +494,70 @@ class MathSolution {
         answer = _answerPrefix.firstMatch(cleaned)?.group(1)?.trim() ?? cleaned;
         continue;
       }
-      assign(section, section == _Section.body ? line : cleaned);
+      // A "المعطيات" list only owns its bullet lines; the first non-bullet line
+      // starts the solution body, otherwise the whole reply ends up as inputs.
+      if (section == _Section.given && !_bulletPrefix.hasMatch(line)) {
+        section = _Section.body;
+      }
+      assign(section, cleaned);
     }
 
-    if (steps.isEmpty) {
-      steps.addAll(body.where(_looksLikeMath).map(_cleanItem));
-    }
-    if (answer.isEmpty) {
-      final answerLine = body.reversed.firstWhere(
-        (line) => _answerPrefix.hasMatch(_cleanItem(line)),
-        orElse: () => '',
-      );
-      if (answerLine.isNotEmpty) {
-        answer =
-            _answerPrefix.firstMatch(_cleanItem(answerLine))?.group(1)?.trim() ??
-            _cleanItem(answerLine);
-      } else if (steps.isNotEmpty && _looksLikeMath(steps.last)) {
-        answer = steps.last;
+    final steps = _stepsFromFlow(flow);
+    if (answer.isEmpty && steps.length > 1) {
+      final last = steps.last.expression.trim();
+      final previous = steps[steps.length - 2].expression.trim();
+      if (_looksLikeMath(last) && last != previous) {
+        answer = last;
+        steps.removeLast();
       }
     }
-    if (steps.isEmpty && body.isNotEmpty) {
-      steps.addAll(body.map(_cleanItem));
+    // The answer sits in its own box, so drop a trailing step that repeats it.
+    final normalizedAnswer = answer.trim();
+    while (normalizedAnswer.isNotEmpty &&
+        steps.isNotEmpty &&
+        steps.last.expression.trim() == normalizedAnswer) {
+      steps.removeLast();
     }
 
     return MathSolution(
-      topic: _topicOf(body),
+      topic: '',
       given: given,
       required: required,
       formula: formula,
-      steps: [for (final step in steps) MathStep(expression: step)],
+      steps: steps,
       answer: answer,
       note: note,
     );
   }
+
+  /// Groups the flow lines into steps: a text line becomes the note of the math
+  /// step right after it, so "Step 2: ..." sub headings never take a number.
+  static List<MathStep> _stepsFromFlow(List<String> flow) {
+    final steps = <MathStep>[];
+    var pending = '';
+    for (final raw in flow) {
+      final line = _stripStepMarker(_cleanItem(raw));
+      if (line.isEmpty || _sectionFor(line) != null) continue;
+      if (_looksLikeMath(line)) {
+        steps.add(MathStep(expression: line, note: pending));
+        pending = '';
+      } else {
+        pending = pending.isEmpty ? line : '$pending — $line';
+      }
+    }
+    if (pending.isNotEmpty) {
+      steps.add(MathStep(expression: pending));
+    }
+    return steps;
+  }
+
+  static final RegExp _stepMarker = RegExp(
+    r'^(?:\*{0,2})?(?:step|خطوة|الخطوة|الخطوات)\s*\d*\s*[:：.\-]?\s*',
+    caseSensitive: false,
+  );
+
+  static String _stripStepMarker(String line) =>
+      line.replaceFirst(_stepMarker, '').trim();
 
   static final RegExp _sectionLabel = RegExp(
     r'^(?:المعطيات|المعطى|المطلوب|القانون|القاعدة|الخطوات|خطوات الحل|الحل|'
@@ -584,15 +624,6 @@ class MathSolution {
     final value = (match[2] ?? '').trim();
     if (target == null || value.isEmpty) return null;
     return (target, value);
-  }
-
-  static String _topicOf(List<String> body) {
-    for (final line in body) {
-      final candidate = _cleanItem(line);
-      if (candidate.isEmpty || _looksLikeMath(candidate)) continue;
-      return candidate.length > 70 ? '' : candidate;
-    }
-    return '';
   }
 
   static String? _extractJsonObject(String raw) {
@@ -674,6 +705,8 @@ class MathSheetGenerator {
         ? 'اكتب الوحدات في كل خطوة تحتاج وحدة.'
         : 'لا تكرر الوحدات في كل خطوة، اكتبها في الإجابة النهائية فقط.';
 
+    final customInstructions = settings.instructions.trim();
+
     final explanationRule = settings.explainEachStep
         ? 'كل خطوة لازم يكون معاها شرح.'
         : 'اكتفِ بالخطوات الرياضية بدون شرح، واستخدم "ar" للترجمة عند الحاجة فقط.';
@@ -691,6 +724,7 @@ $question
 - $detailRule
 - $languageRule
 - اكتب المعادلات بصيغة LaTeX داخل \$...\$.
+${customInstructions.isEmpty ? '' : '- تعليمات الطالب الخاصة (نفّذها حرفيًا): $customInstructions'}
 
 أعد الناتج بصيغة JSON فقط بدون أي شرح خارجها وبدون أسوار كود، بهذا الشكل:
 {"topic":"عنوان قصير للموضوع","given":["معطى 1","معطى 2"],"required":"المطلوب","formula":"القانون أو القاعدة إن وجد","steps":[{"en":"الخطوة","ar":"الشرح"}],"answer":"الإجابة النهائية مع الوحدة","note":"تحقق سريع أو الغلط الشائع"}
@@ -1319,30 +1353,11 @@ class _MathSegment {
 }
 
 // ---------------------------------------------------------------------------
-// تصدير PDF
+// حفظ الورقة كصورة PNG في المعرض
 // ---------------------------------------------------------------------------
 
-class MathSheetPdf {
-  static Future<Uint8List> buildBytes({
-    required MathSolution solution,
-    required MathSheetSettings settings,
-  }) {
-    return Printing.convertHtml(
-      html: buildHtml(solution: solution, settings: settings),
-      format: PdfPageFormat.a4,
-    );
-  }
-
-  static Future<void> preview({
-    required MathSolution solution,
-    required MathSheetSettings settings,
-  }) async {
-    final bytes = await buildBytes(solution: solution, settings: settings);
-    await Printing.layoutPdf(
-      name: fileName(solution),
-      onLayout: (_) async => bytes,
-    );
-  }
+class MathSheetImage {
+  static const double pixelRatio = 3;
 
   static String fileName(MathSolution solution) {
     final topic =
@@ -1351,145 +1366,45 @@ class MathSheetPdf {
         .replaceAll(RegExp(r'[^\w\u0600-\u06FF\s\-]+'), ' ')
         .trim()
         .replaceAll(RegExp(r'\s+'), '_');
-    return 'Math_$safe.pdf';
+    return 'Math_$safe';
   }
 
-  static String buildHtml({
+  static Future<Uint8List?> capture(GlobalKey boundaryKey) async {
+    final boundary =
+        boundaryKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
+    if (boundary == null) return null;
+    final image = await boundary.toImage(pixelRatio: pixelRatio);
+    final data = await image.toByteData(format: ui.ImageByteFormat.png);
+    image.dispose();
+    return data?.buffer.asUint8List();
+  }
+
+  /// Saves the sheet rendered behind [boundaryKey] to the device gallery.
+  ///
+  /// Returns null on success, or a short Arabic error message.
+  static Future<String?> saveToGallery({
+    required GlobalKey boundaryKey,
     required MathSolution solution,
-    required MathSheetSettings settings,
-  }) {
-    final labels = _SheetLabels.of(settings);
-    final direction = labels.isEnglish ? 'ltr' : 'rtl';
-    final ink = settings.paper.isDark ? '#FFFFFF' : _hex(settings.ink.color);
-    final secondary = settings.paper.isDark ? '#B9C4D8' : '#5F6B7F';
-    final paper = _hex(settings.paper.paperColor);
-    final line = _hex(settings.paper.lineColor);
-    final margin = switch (settings.margin) {
-      MathSheetMargin.red => '#D46A7E',
-      MathSheetMargin.blue => '#7BA7D7',
-      MathSheetMargin.none => 'transparent',
-    };
-    final linesCss = settings.paper.hasLines
-        ? 'background-image: repeating-linear-gradient(to bottom, transparent 0 26px, $line 26px 27px);'
-        : '';
-    final marginCss = settings.margin == MathSheetMargin.none
-        ? ''
-        : 'border-inline-end: 1.4px solid $margin;';
-    final answerCss = settings.highlightAnswer
-        ? 'background: rgba(30,79,163,0.07);'
-        : '';
-    final handCss =
-        settings.rendersHandwriting ? 'font-style: italic; letter-spacing: .3px;' : '';
-
-    final stepsHtml = StringBuffer();
-    for (var i = 0; i < solution.steps.length; i++) {
-      final step = solution.steps[i];
-      final showNote = settings.explainEachStep;
-      if (settings.language == MathSheetLanguage.dualSide &&
-          step.note.isNotEmpty) {
-        stepsHtml.write(
-          '<div class="step"><span class="badge">${i + 1}</span>'
-          '<span class="expr">${_esc(step.expression)}</span>'
-          '<span class="side">${_esc(step.note)}</span></div>',
-        );
-      } else {
-        stepsHtml.write(
-          '<div class="step"><span class="badge">${i + 1}</span>'
-          '<span class="expr">${_esc(step.expression)}'
-          '${showNote && step.note.isNotEmpty ? '<em class="note">${_esc(step.note)}</em>' : ''}'
-          '</span></div>',
-        );
+  }) async {
+    try {
+      final bytes = await capture(boundaryKey);
+      if (bytes == null) return 'تعذر تجهيز صورة الورقة';
+      if (!await Gal.hasPermission()) {
+        await Gal.requestPermission();
       }
+      await Gal.putImageBytes(bytes, name: fileName(solution));
+      return null;
+    } on GalException catch (error) {
+      return switch (error.type) {
+        GalExceptionType.permissionDenied => 'محتاجين إذن الوصول للمعرض',
+        GalExceptionType.notEnoughSpace => 'المساحة على الجهاز مش كفاية',
+        GalExceptionType.notSupportedFormat => 'الصيغة غير مدعومة',
+        GalExceptionType.unexpected => 'حصل خطأ غير متوقع أثناء الحفظ',
+      };
+    } catch (error) {
+      return 'تعذر حفظ الصورة: $error';
     }
-
-    final givenHtml = settings.showGiven && solution.given.isNotEmpty
-        ? '<h3>${_esc(labels.given)}</h3><ol>${solution.given.map((item) => '<li>${_esc(item)}</li>').join()}</ol>'
-        : '';
-    final requiredHtml = settings.showRequired && solution.required.isNotEmpty
-        ? '<h3>${_esc(labels.required)}</h3><p>${_esc(solution.required)}</p>'
-        : '';
-    final formulaHtml = settings.showFormula && solution.formula.isNotEmpty
-        ? '<h3>${_esc(labels.formula)}</h3><p>${_esc(solution.formula)}</p>'
-        : '';
-    final stepsSection = settings.showSteps && solution.steps.isNotEmpty
-        ? '<h3>${_esc(labels.steps)}</h3>$stepsHtml'
-        : '';
-    final answerHtml = settings.showAnswer && solution.answer.isNotEmpty
-        ? '<div class="answer"><b>${_esc(labels.answer)}:</b> ${_esc(solution.answer)}</div>'
-        : '';
-    final noteHtml = settings.showNote && solution.note.isNotEmpty
-        ? '<p class="hint">${_esc(labels.note)}: ${_esc(solution.note)}</p>'
-        : '';
-    final topicHtml = solution.topic.isEmpty
-        ? ''
-        : '<p class="topic">${_esc(solution.topic)}</p>';
-
-    return '''
-<!DOCTYPE html>
-<html dir="$direction" lang="${labels.isEnglish ? 'en' : 'ar'}">
-<head>
-<meta charset="utf-8">
-<style>
-  @page { size: A4; margin: 10mm; }
-  body { margin: 0; font-family: 'Cairo', 'Segoe UI', Tahoma, sans-serif; $handCss }
-  .page {
-    background: $paper;
-    color: $ink;
-    padding: 18px 22px;
-    border: 1px solid #cfd8e6;
-    border-radius: 10px;
-    line-height: 1.9;
-    $linesCss
-    $marginCss
   }
-  h1 { font-size: 19px; margin: 0 0 4px; }
-  .topic { font-size: 12px; color: $secondary; margin: 0 0 10px; }
-  h3 { font-size: 14px; margin: 12px 0 4px; color: $ink; }
-  ol { margin: 0; padding-inline-start: 20px; }
-  .step { display: flex; align-items: flex-start; gap: 8px; margin: 4px 0; }
-  .badge {
-    display: inline-block; min-width: 20px; height: 20px; line-height: 20px;
-    text-align: center; border: 1px solid $ink; border-radius: 50%;
-    font-size: 11px; font-weight: 700;
-  }
-  .expr { flex: 1; font-size: 14px; }
-  .note { display: block; font-size: 11.5px; color: $secondary; font-style: normal; }
-  .side {
-    flex: 0 0 34%; font-size: 11.5px; color: $secondary;
-    border-inline-start: 1px solid #cfd8e6; padding-inline-start: 8px;
-  }
-  .answer {
-    margin-top: 12px; padding: 8px 10px; border: 1.2px solid $ink;
-    border-radius: 8px; font-size: 15px; $answerCss
-  }
-  .hint { font-size: 11.5px; color: $secondary; margin-top: 10px; }
-</style>
-</head>
-<body>
-  <div class="page">
-    <h1>${_esc(settings.headerTitle)}</h1>
-    $topicHtml
-    $givenHtml
-    $requiredHtml
-    $formulaHtml
-    $stepsSection
-    $answerHtml
-    $noteHtml
-  </div>
-</body>
-</html>
-''';
-  }
-
-  static String _hex(Color color) {
-    final value = color.toARGB32().toRadixString(16).padLeft(8, '0');
-    return '#${value.substring(2)}';
-  }
-
-  static String _esc(String value) => value
-      .replaceAll('&', '&amp;')
-      .replaceAll('<', '&lt;')
-      .replaceAll('>', '&gt;');
 }
 
 // ---------------------------------------------------------------------------
@@ -1514,11 +1429,22 @@ class MathSheetPage extends StatefulWidget {
 
 class _MathSheetPageState extends State<MathSheetPage> {
   final TextEditingController _questionCtrl = TextEditingController();
+
+  String _topicFromQuestion() {
+    final firstLine = _questionCtrl.text
+        .trim()
+        .split('\n')
+        .firstWhere((line) => line.trim().isNotEmpty, orElse: () => '')
+        .trim();
+    return firstLine.length > 60 ? '${firstLine.substring(0, 60)}…' : firstLine;
+  }
   MathSheetSettings _settings = const MathSheetSettings();
   ChatAttachment? _image;
   MathSolution? _solution;
   bool _busy = false;
   String? _error;
+  final GlobalKey _sheetKey = GlobalKey();
+  bool _saving = false;
 
   @override
   void initState() {
@@ -1575,12 +1501,9 @@ class _MathSheetPageState extends State<MathSheetPage> {
       );
       if (!mounted) return;
       setState(() {
-        _solution = solution;
+        _solution = solution.copyWith(topic: _topicFromQuestion());
         _busy = false;
       });
-      if (_settings.autoExportPdf) {
-        await _exportPdf();
-      }
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -1590,15 +1513,23 @@ class _MathSheetPageState extends State<MathSheetPage> {
     }
   }
 
-  Future<void> _exportPdf() async {
+  Future<void> _saveImage() async {
     final solution = _solution;
-    if (solution == null) return;
-    try {
-      await MathSheetPdf.preview(solution: solution, settings: _settings);
-    } catch (error) {
-      if (!mounted) return;
-      setState(() => _error = 'تعذر إنشاء ملف PDF: $error');
-    }
+    if (solution == null || _saving) return;
+    setState(() => _saving = true);
+    final error = await MathSheetImage.saveToGallery(
+      boundaryKey: _sheetKey,
+      solution: solution,
+    );
+    if (!mounted) return;
+    setState(() => _saving = false);
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(error ?? 'تم حفظ الورقة في المعرض'),
+        backgroundColor: error == null ? null : Theme.of(context).colorScheme.error,
+      ),
+    );
   }
 
   @override
@@ -1612,9 +1543,9 @@ class _MathSheetPageState extends State<MathSheetPage> {
         actions: [
           if (solution != null)
             IconButton(
-              tooltip: 'تحميل PDF',
-              onPressed: _exportPdf,
-              icon: const Icon(Icons.picture_as_pdf_outlined),
+              tooltip: 'حفظ كصورة',
+              onPressed: _saving ? null : _saveImage,
+              icon: const Icon(Icons.download_rounded),
             ),
         ],
       ),
@@ -1683,15 +1614,18 @@ class _MathSheetPageState extends State<MathSheetPage> {
             ),
           if (solution != null) ...[
             const SizedBox(height: 18),
-            MathNotebookSheet(solution: solution, settings: _settings),
+            RepaintBoundary(
+              key: _sheetKey,
+              child: MathNotebookSheet(solution: solution, settings: _settings),
+            ),
             const SizedBox(height: 12),
             Row(
               children: [
                 Expanded(
                   child: OutlinedButton.icon(
-                    onPressed: _exportPdf,
-                    icon: const Icon(Icons.picture_as_pdf_outlined),
-                    label: const Text('تحميل PDF'),
+                    onPressed: _saving ? null : _saveImage,
+                    icon: const Icon(Icons.image_outlined),
+                    label: const Text('حفظ كصورة'),
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -1753,10 +1687,23 @@ class MathSheetPreviewPage extends StatefulWidget {
 }
 
 class _MathSheetPreviewPageState extends State<MathSheetPreviewPage> {
-  Future<void> _exportPdf() async {
-    await MathSheetPdf.preview(
+  final GlobalKey _sheetKey = GlobalKey();
+  bool _saving = false;
+
+  Future<void> _saveImage() async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    final error = await MathSheetImage.saveToGallery(
+      boundaryKey: _sheetKey,
       solution: widget.solution,
-      settings: widget.settings,
+    );
+    if (!mounted) return;
+    setState(() => _saving = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(error ?? 'تم حفظ الورقة في المعرض'),
+        backgroundColor: error == null ? null : Theme.of(context).colorScheme.error,
+      ),
     );
   }
 
@@ -1767,24 +1714,27 @@ class _MathSheetPreviewPageState extends State<MathSheetPreviewPage> {
         title: const Text('ورقة الماث'),
         actions: [
           IconButton(
-            tooltip: 'تحميل PDF',
-            onPressed: _exportPdf,
-            icon: const Icon(Icons.picture_as_pdf_outlined),
+            tooltip: 'حفظ كصورة',
+            onPressed: _saving ? null : _saveImage,
+            icon: const Icon(Icons.download_rounded),
           ),
         ],
       ),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          MathNotebookSheet(
-            solution: widget.solution,
-            settings: widget.settings,
+          RepaintBoundary(
+            key: _sheetKey,
+            child: MathNotebookSheet(
+              solution: widget.solution,
+              settings: widget.settings,
+            ),
           ),
           const SizedBox(height: 12),
           OutlinedButton.icon(
-            onPressed: _exportPdf,
-            icon: const Icon(Icons.picture_as_pdf_outlined),
-            label: const Text('تحميل PDF'),
+            onPressed: _saving ? null : _saveImage,
+            icon: const Icon(Icons.image_outlined),
+            label: const Text('حفظ كصورة'),
           ),
         ],
       ),
@@ -1805,6 +1755,7 @@ class MathSheetSettingsPanel extends StatefulWidget {
 
 class _MathSheetSettingsPanelState extends State<MathSheetSettingsPanel> {
   final TextEditingController _headerCtrl = TextEditingController();
+  final TextEditingController _instructionsCtrl = TextEditingController();
   MathSheetSettings _settings = const MathSheetSettings();
   bool _loading = true;
 
@@ -1817,6 +1768,7 @@ class _MathSheetSettingsPanelState extends State<MathSheetSettingsPanel> {
   @override
   void dispose() {
     _headerCtrl.dispose();
+    _instructionsCtrl.dispose();
     super.dispose();
   }
 
@@ -1826,6 +1778,7 @@ class _MathSheetSettingsPanelState extends State<MathSheetSettingsPanel> {
     setState(() {
       _settings = settings;
       _headerCtrl.text = settings.headerTitle;
+      _instructionsCtrl.text = settings.instructions;
       _loading = false;
     });
   }
@@ -1928,65 +1881,23 @@ class _MathSheetSettingsPanelState extends State<MathSheetSettingsPanel> {
             ),
           ],
         ),
-        _switchTile(
-          'إظهار المعطيات',
-          _settings.showGiven,
-          (value) => _update(_settings.copyWith(showGiven: value)),
-        ),
-        _switchTile(
-          'إظهار المطلوب',
-          _settings.showRequired,
-          (value) => _update(_settings.copyWith(showRequired: value)),
-        ),
-        _switchTile(
-          'إظهار القانون',
-          _settings.showFormula,
-          (value) => _update(_settings.copyWith(showFormula: value)),
-        ),
-        _switchTile(
-          'إظهار الخطوات',
-          _settings.showSteps,
-          (value) => _update(_settings.copyWith(showSteps: value)),
-        ),
-        _switchTile(
-          'إظهار الإجابة النهائية',
-          _settings.showAnswer,
-          (value) => _update(_settings.copyWith(showAnswer: value)),
-        ),
-        _switchTile(
-          'إظهار الملاحظة',
-          _settings.showNote,
-          (value) => _update(_settings.copyWith(showNote: value)),
-        ),
-        _switchTile(
-          'شرح كل خطوة',
-          _settings.explainEachStep,
-          (value) => _update(_settings.copyWith(explainEachStep: value)),
-        ),
-        _switchTile(
-          'الوحدات في كل خطوة',
-          _settings.showUnits,
-          (value) => _update(_settings.copyWith(showUnits: value)),
-        ),
-        _switchTile(
-          'إبراز الإجابة النهائية',
-          _settings.highlightAnswer,
-          (value) => _update(_settings.copyWith(highlightAnswer: value)),
-        ),
-        _switchTile(
-          'أرقام عربية (١٢٣)',
-          _settings.arabicNumerals,
-          (value) => _update(_settings.copyWith(arabicNumerals: value)),
-        ),
-        _switchTile(
-          'حلقات الكراسة',
-          _settings.showRings,
-          (value) => _update(_settings.copyWith(showRings: value)),
-        ),
-        _switchTile(
-          'تحميل PDF تلقائي بعد الحل',
-          _settings.autoExportPdf,
-          (value) => _update(_settings.copyWith(autoExportPdf: value)),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: TextField(
+            controller: _instructionsCtrl,
+            minLines: 4,
+            maxLines: 8,
+            decoration: const InputDecoration(
+              labelText: 'تعليمات الورقة',
+              hintText:
+                  'اكتب براحتك أي تعليمات أو مواصفات عايزها في الورقة، '
+                  'مثال: رتب الخطوات في جدول، واكتب القانون قبل التعويض، '
+                  'وخلّي الإجابة النهائية في سطر منفصل.',
+              border: OutlineInputBorder(),
+              alignLabelWithHint: true,
+            ),
+            onChanged: (value) => _update(_settings.copyWith(instructions: value)),
+          ),
         ),
         const SizedBox(height: 8),
         Row(
@@ -2047,12 +1958,4 @@ class _MathSheetSettingsPanelState extends State<MathSheetSettingsPanel> {
     );
   }
 
-  Widget _switchTile(String title, bool value, ValueChanged<bool> onChanged) {
-    return SwitchListTile(
-      contentPadding: EdgeInsets.zero,
-      title: Text(title),
-      value: value,
-      onChanged: onChanged,
-    );
-  }
 }

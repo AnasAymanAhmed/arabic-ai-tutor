@@ -11,6 +11,7 @@ import '../utils/assistant_text.dart';
 import '../models/chat_session.dart';
 import '../models/curriculum_subject.dart';
 import '../models/skill.dart';
+import '../models/answer_style.dart';
 import '../services/ai_service.dart';
 import '../services/offline_ai_service.dart';
 import '../services/research_evidence_engine.dart';
@@ -436,6 +437,7 @@ class ChatController extends ChangeNotifier {
           geminiCurriculumKey1: settings['geminiCurriculumKey1'] ?? '',
           geminiCurriculumKey2: settings['geminiCurriculumKey2'] ?? '',
           customInstruction: settings['customInstruction'] ?? '',
+          answerStyle: AnswerStyleSettings.fromMap(settings),
           history: history,
           userText: modelText,
           subjectId: selectedSubject.id,
@@ -1332,6 +1334,7 @@ class ChatController extends ChangeNotifier {
           geminiCurriculumKey1: settings['geminiCurriculumKey1'] ?? '',
           geminiCurriculumKey2: settings['geminiCurriculumKey2'] ?? '',
           customInstruction: settings['customInstruction'] ?? '',
+          answerStyle: AnswerStyleSettings.fromMap(settings),
           history: const [],
           userText: prompt,
           subjectId: selectedSubject.id,

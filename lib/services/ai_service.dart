@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:google_generative_ai/google_generative_ai.dart';
+import '../models/answer_style.dart';
 import '../models/chat_attachment.dart';
 import '../models/curriculum.dart';
 import '../models/curriculum_subject.dart';
@@ -29,6 +30,7 @@ class AiService {
     required String geminiCurriculumKey1,
     required String geminiCurriculumKey2,
     required String customInstruction,
+    AnswerStyleSettings answerStyle = const AnswerStyleSettings(),
     required List<dynamic> history,
     required String userText,
     String? subjectId,
@@ -112,22 +114,14 @@ class AiService {
       throw StateError(_missingApiKeyMessage);
     }
 
-    const onlineAnswerStyleRules =
-        'أسلوب الإجابة: ابدأ دائمًا بجملة أولى موجزة تحتوي على **الإجابة الأساسية المباشرة بخط عريض (**...**)**، '
-        'ثم اتبعها بنقاط منظمة بعناوين فرعية عريضة.';
-
-    const bilingualRule =
-        'قاعدة الإجابة ثنائية اللغة (مهم جدًا): إذا كان السؤال يتعلق بمواد المنهج الإنجليزي (English / Math / Science) أو الأسئلة الموضوعية، '
-        'حتى لو سأل الطالب بالعربية، يُمنع خلط الإنجليزي والعربي في نفس السطر تمامًا. '
-        'التزم بهذا القالب النظيف والمنظم لكل نقطة:\n'
-        '- السطر الأول (إنجليزي فقط - من اليسار لليمين): رقم السؤال والإجابة الصحيحة فقط بخط عريض (مثال: **1. wants**) دون إعادة كتابة الجملة كاملة إلا إذا طُلب ذلك.\n'
-        '- السطر الثاني (عربي فقط تحتها مباشرة): شرح السبب بجملة عربية قصيرة ومباشرة وواضحة (مثال: السبب: فعل (want) يعبر عن حالة فلا يأخذ (ing).).\n'
-        '- اترك سطرًا فارغًا بين كل سؤال والذي يليه ليكون الشكل منظمًا ومريحًا للعين.';
+    final onlineAnswerStyleRules = answerStyle.explanationRule;
 
     // 5. Skill-governed chat session
     if (activeSkill != null) {
       final skillPrompt =
-          '${activeSkill.instructions.trim()}\n$onlineAnswerStyleRules\n$_mathScienceSolvingRules$extra';
+          '${activeSkill.instructions.trim()}\n'
+          '${answerStyle.languageRule(englishSubject: true)}\n'
+          '$onlineAnswerStyleRules\n$_mathScienceSolvingRules$extra';
       final skillKeys = _uniqueNonEmpty([generalKey, curriculumKey1, curriculumKey2]);
       yield* _streamGeneralWithFallback(
         primaryKey: generalKey,
@@ -146,7 +140,8 @@ class AiService {
       final subject = CurriculumSubject.byId(subjectId);
       final isEnglishCurriculum =
           subject.id == 'english' || subject.id == 'math' || subject.id == 'science';
-      final subjectBilingualRule = isEnglishCurriculum ? '$bilingualRule\n' : '';
+      final subjectBilingualRule =
+          '${answerStyle.languageRule(englishSubject: isEnglishCurriculum)}\n';
       final sqliteBookContent = await AppStorage.getBookContentForSubject(subject.id);
       final isolatedContent = AppCurriculum.contentForSubject(
         subject.id,
@@ -185,7 +180,7 @@ class AiService {
       final generalPrompt =
           'أنت مدرس خبير لجميع مواد الصف الأول الثانوي في المنهج المصري. '
           'ادخل في الإجابة مباشرة بدون مقدمات أو خواتيم.\n'
-          '$bilingualRule\n'
+          '${answerStyle.languageRule(englishSubject: true, general: true)}\n'
           '$onlineAnswerStyleRules\n'
           '$_mathScienceSolvingRules$extra';
       yield* _streamGeneralWithFallback(

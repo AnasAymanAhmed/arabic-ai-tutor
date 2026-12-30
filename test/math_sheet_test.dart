@@ -62,11 +62,13 @@ void main() {
 
       final solution = MathSolution.fromReply(reply);
 
-      expect(solution.topic, 'حل المعادلة');
+      // The topic comes from the student's question, not from the reply body.
+      expect(solution.topic, isEmpty);
       expect(solution.given, ['2x + 5 = 17']);
       expect(solution.required, 'إيجاد قيمة x');
       expect(solution.formula, 'ax + b = c');
-      expect(solution.steps.map((step) => step.expression), ['2x = 12', 'x = 6']);
+      // The final answer lives in its own box, never as a numbered step.
+      expect(solution.steps.map((step) => step.expression), ['2x = 12']);
       expect(solution.answer, 'x = 6');
       expect(solution.note, 'تحقق بالتعويض');
     });
@@ -84,7 +86,6 @@ x = 6
       expect(solution.steps.map((step) => step.expression), [
         '2x + 5 = 17',
         '2x = 12',
-        'x = 6',
       ]);
       expect(solution.answer, 'x = 6');
     });
@@ -101,20 +102,51 @@ Therefore: x = 6
       final solution = MathSolution.fromReply(reply);
 
       expect(solution.given, ['2x + 5 = 17']);
-      expect(solution.steps, hasLength(2));
+      expect(solution.steps, hasLength(1));
       expect(solution.answer, 'x = 6');
+    });
+
+    test('keeps the reply order and never numbers a sub heading', () {
+      const reply = r'''
+**المعطيات:**
+- AC = 6
+- AB = 8
+
+**خطوات الحل:**
+
+**Step 1:** نستخدم نظرية منصف الزاوية
+
+$$ \frac{AC}{AB} = \frac{CD}{DB} $$
+
+**Step 2:** نعوض بالقيم
+
+$$ DB = 4 \text{ cm} $$
+
+**الإجابة:** CB = 7 cm
+''';
+
+      final solution = MathSolution.fromReply(reply);
+
+      expect(solution.given, ['AC = 6', 'AB = 8']);
+      expect(solution.steps.map((step) => step.expression), [
+        r'$$ \frac{AC}{AB} = \frac{CD}{DB} $$',
+        r'$$ DB = 4 \text{ cm} $$',
+      ]);
+      expect(solution.steps.first.note, 'نستخدم نظرية منصف الزاوية');
+      expect(solution.answer, 'CB = 7 cm');
+      expect(solution.topic, isEmpty);
     });
 
     test('drops markdown emphasis and bullet markers', () {
       const reply = '''
 **الخطوات:**
 - **2x = 12**
-- **x = 6**
+- **2x = 12**
 ''';
 
       final solution = MathSolution.fromReply(reply);
 
-      expect(solution.steps.map((step) => step.expression), ['2x = 12', 'x = 6']);
+      expect(solution.steps.map((step) => step.expression), ['2x = 12', '2x = 12']);
     });
   });
 
@@ -132,6 +164,7 @@ Therefore: x = 6
         headerTitle: 'Steps',
         fontSize: 18,
         templatePath: '/tmp/sheet.png',
+        instructions: 'اكتب القانون قبل التعويض',
       );
 
       final restored = MathSheetSettings.fromJson(settings.toJson());
@@ -147,6 +180,7 @@ Therefore: x = 6
       expect(restored.headerTitle, 'Steps');
       expect(restored.fontSize, 18);
       expect(restored.templatePath, '/tmp/sheet.png');
+      expect(restored.instructions, 'اكتب القانون قبل التعويض');
       expect(restored.rendersHandwriting, isTrue);
     });
 
@@ -176,55 +210,72 @@ Therefore: x = 6
     });
   });
 
-  group('MathSheetPdf', () {
+  group('MathSheetSettingsPanel', () {
+    testWidgets('drops the switches and keeps a free-form instructions box', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(child: MathSheetSettingsPanel()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(SwitchListTile), findsNothing);
+      expect(find.byType(DropdownButtonFormField<Object>), findsNothing);
+      expect(find.text('لغة الورقة'), findsOneWidget);
+      expect(find.text('تعليمات الورقة'), findsOneWidget);
+
+      await tester.enterText(
+        find.widgetWithText(TextField, 'تعليمات الورقة'),
+        'اكتب القانون قبل التعويض',
+      );
+      await tester.pumpAndSettle();
+
+      final saved = await MathSheetSettingsStore.load();
+      expect(saved.instructions, 'اكتب القانون قبل التعويض');
+    });
+  });
+
+  group('MathSheetImage', () {
     const solution = MathSolution(
       topic: 'Linear equations',
       given: ['2x + 5 = 17'],
-      required: 'Find x',
-      formula: 'ax + b = c',
       steps: [MathStep(expression: 'x = 6', note: 'نقسم على 2')],
       answer: 'x = 6',
-      note: 'تحقق بالتعويض',
     );
 
-    test('builds an RTL HTML document with every visible section', () {
-      final html = MathSheetPdf.buildHtml(
-        solution: solution,
-        settings: const MathSheetSettings(),
-      );
-
-      expect(html, contains('dir="rtl"'));
-      expect(html, contains('خطوات الحل'));
-      expect(html, contains('المعطيات'));
-      expect(html, contains('الإجابة النهائية'));
-      expect(html, contains('x = 6'));
-      expect(html, contains('تحقق بالتعويض'));
+    test('sanitises the exported image name', () {
+      const messy = MathSolution(topic: 'Solve: x/2 = 4?');
+      expect(MathSheetImage.fileName(messy), 'Math_Solve_x_2_4');
+      expect(MathSheetImage.fileName(const MathSolution()), 'Math_Solution');
+      expect(MathSheetImage.fileName(solution), 'Math_Linear_equations');
     });
 
-    test('switches to English labels and hides disabled sections', () {
-      final html = MathSheetPdf.buildHtml(
-        solution: solution,
-        settings: const MathSheetSettings(
-          language: MathSheetLanguage.english,
-          showGiven: false,
-          showNote: false,
+    testWidgets('captures the sheet as PNG bytes', (tester) async {
+      final key = GlobalKey();
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: RepaintBoundary(
+            key: key,
+            child: const SizedBox(
+              width: 200,
+              height: 100,
+              child: ColoredBox(color: Color(0xFF123456)),
+            ),
+          ),
         ),
       );
-
-      expect(html, contains('dir="ltr"'));
-      expect(html, contains('Steps'));
-      expect(html, contains('Final answer'));
-      expect(html, isNot(contains('المعطيات')));
-      expect(html, isNot(contains('تحقق بالتعويض')));
-    });
-
-    test('sanitises the exported file name', () {
-      const messy = MathSolution(topic: 'Solve: x/2 = 4?');
-      expect(MathSheetPdf.fileName(messy), 'Math_Solve_x_2_4.pdf');
-      expect(
-        MathSheetPdf.fileName(const MathSolution()),
-        'Math_Solution.pdf',
+      final bytes = await tester.runAsync(
+        () => MathSheetImage.capture(key),
       );
+      expect(bytes, isNotNull);
+      expect(bytes!.length, greaterThan(100));
+      expect(bytes.sublist(1, 4), equals(<int>[0x50, 0x4E, 0x47]));
     });
   });
 
