@@ -42,14 +42,60 @@ int? _chapterOf(String body) {
   return match == null ? null : int.parse(match.group(1)!);
 }
 
+const _vocabulary = [
+  'hierarchical',
+  'seasonal',
+  'harmonic',
+  'posterior',
+  'likelihood',
+  'identifiability',
+  'stationary',
+  'ergodic',
+  'calibration',
+  'regularization',
+  'spectral',
+  'decomposition',
+  'robustness',
+  'sensitivity',
+  'convergence',
+  'diagnostics',
+  'predictive',
+  'interval',
+  'latent',
+  'diffuse',
+  'informative',
+  'conjugate',
+  'marginal',
+  'conditional',
+  'stochastic',
+  'volatility',
+  'trend',
+  'innovation',
+  'residual',
+  'autocorrelation',
+];
+
+/// Publication-length chapter stub: the pre-export gates require a real word
+/// floor and distinct citations, so a ten-word placeholder would be healed.
+String chapterStub(int chapter) {
+  final buffer = StringBuffer('## Section $chapter Title\n\n');
+  for (var i = 0; i < 160; i++) {
+    final first = _vocabulary[(chapter * 7 + i) % _vocabulary.length];
+    final second = _vocabulary[(chapter * 11 + i * 3) % _vocabulary.length];
+    final third = _vocabulary[(chapter * 13 + i * 5) % _vocabulary.length];
+    buffer.write(
+      'The $first $second treatment of the $third component $chapter$i '
+      'keeps y_t = θ_t + ε_t [1] and fixes informative priors. ',
+    );
+  }
+  return buffer.toString();
+}
+
 http.Response _sectionResponse(int chapter) => http.Response(
   jsonEncode({
     'choices': [
       {
-        'message': {
-          'content':
-              '## Section $chapter Title\n\nAnalysis for section $chapter with y_t = θ_t + ε_t [1].',
-        },
+        'message': {'content': chapterStub(chapter)},
       },
     ],
   }),
@@ -136,7 +182,7 @@ void main() {
       expect(result.recovery, isNull, reason: 'all 7 chapters finished');
       var lastIndex = -1;
       for (var chapter = 1; chapter <= 7; chapter++) {
-        final index = result.text.indexOf('Analysis for section $chapter');
+        final index = result.text.indexOf('## Section $chapter Title');
         expect(index, greaterThan(lastIndex), reason: 'Section $chapter order');
         lastIndex = index;
       }
@@ -196,8 +242,8 @@ void main() {
     ]) {
       expect(result.text, contains(preserved));
     }
-    expect(result.text, contains('Analysis for section 3'));
-    expect(result.text, contains('Analysis for section 5'));
+    expect(result.text, contains('## Section 3 Title'));
+    expect(result.text, contains('## Section 5 Title'));
     expect(result.recovery, isNull);
   });
 
@@ -291,7 +337,7 @@ void main() {
       ]);
       expect(
         recovery.completedChapters[1],
-        contains('Analysis for section 1'),
+        contains('## Section 1 Title'),
         reason: 'completed chapters must be kept verbatim for the resume',
       );
       expect(recovery.lockedPlan, _plan);

@@ -1003,24 +1003,36 @@ class ChatController extends ChangeNotifier {
       result.text,
       maxWords: 200,
     );
-    try {
-      final pdfFile = await ResearchExportService.exportPdf(
-        title: exportTitle,
-        markdown: exportMarkdown,
-        landscapeSlides: false,
+    // A report that failed the integrity gates is never auto-exported: the
+    // author must acknowledge the reasons before the PDF is generated.
+    final failedIntegrity =
+        (message['researchIntegrityFailures'] as List?)?.isNotEmpty == true;
+    if (!failedIntegrity) {
+      try {
+        final pdfFile = await ResearchExportService.exportPdf(
+          title: exportTitle,
+          markdown: exportMarkdown,
+          landscapeSlides: false,
+        );
+        if (!_isCurrentResearch(chat, message, generation)) return;
+        message['researchExport'] = {
+          'path': pdfFile.path,
+          'name': pdfFile.uri.pathSegments.last,
+          'format': 'pdf',
+          'pageCount': pageCount,
+        };
+      } catch (pdfError) {
+        debugPrint('تعذر توليد ملف PDF تلقائيًا: $pdfError');
+      }
+    } else {
+      _setResearchStage(
+        message,
+        '⚠️ البحث لم يجتز تدقيق النزاهة؛ التصدير يتطلب تأكيدك للأسباب.',
+        generation,
       );
-      if (!_isCurrentResearch(chat, message, generation)) return;
-      message['researchExport'] = {
-        'path': pdfFile.path,
-        'name': pdfFile.uri.pathSegments.last,
-        'format': 'pdf',
-        'pageCount': pageCount,
-      };
-    } catch (pdfError) {
-      debugPrint('تعذر توليد ملف PDF تلقائيًا: $pdfError');
     }
     message
-      ..['researchDirectPdf'] = true
+      ..['researchDirectPdf'] = !failedIntegrity
       ..['researchDocumentTitle'] = exportTitle
       ..['researchPageCount'] = pageCount
       ..['researchAbstract'] = abstractText

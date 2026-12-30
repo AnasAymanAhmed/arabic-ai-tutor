@@ -207,6 +207,25 @@ void main() {
       expect(result.verdict, 'NEEDS REVISION');
     });
 
+    test('ignores markdown links and years when counting unmapped citations', () {
+      final result = validator.auditCitations(
+        text:
+            'See [1](https://example.com) and the [2024] report, '
+            'supported by [1] and [Verified].',
+        matrix: matrixWith(),
+        sourceCount: 1,
+      );
+      expect(result.unmappedCitations, 0);
+    });
+
+    test('distinctCitations keeps in-range numbers only', () {
+      final citations = AcademicIntegrityValidator.distinctCitations(
+        'a [1] b [2] c [1] d [9] e [2024] f [3](https://x.dev)',
+        3,
+      );
+      expect(citations, {1, 2});
+    });
+
     test('falls back to the evidence matrix when no inline tags exist', () {
       final result = validator.auditCitations(
         text: 'Prose without status tags.',
@@ -433,6 +452,27 @@ model {
       expect(result.status, 'WARN');
       expect(result.violations, hasLength(2));
       expect(result.statusLine, contains('ESS = 5000'));
+    });
+
+    test('flags RMSE, coverage, p-value, interval and posterior summaries', () {
+      final result = validator.auditReportedMetrics(
+        'The holdout RMSE = 0.42 confirms the fit.\n'
+        'Interval coverage 0.93 across all folds.\n'
+        'The gain was significant, p = 0.03.\n'
+        'The 95% confidence interval [0.31, 0.55] excludes zero.\n'
+        'The posterior mean 0.71 ± 0.04 is stable.',
+      );
+      expect(result.passed, isFalse);
+      expect(result.violations, hasLength(5));
+      expect(result.statusLine, contains('RMSE'));
+    });
+
+    test('ignores metric-like tokens inside code spans and fences', () {
+      final result = validator.auditReportedMetrics(
+        '```python\nrmse = 0.42\ncoverage = 0.93\nAIC = 812\n```\n'
+        'The helper `rmse = 0.42` only computes a number.',
+      );
+      expect(result.passed, isTrue);
     });
 
     test('allows targets and values quoted from a verified [N]', () {
