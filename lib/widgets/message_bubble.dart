@@ -7,6 +7,7 @@ import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:share_plus/share_plus.dart';
+import '../features/math_sheet/math_sheet.dart';
 import '../models/curriculum.dart';
 import '../utils/assistant_text.dart';
 import '../utils/research_text.dart';
@@ -498,6 +499,44 @@ class MessageBubble extends StatelessWidget {
                         _copyText(text, isOfflineResponse, isResearchResponse),
                       ),
                     ),
+                  PopupMenuButton<String>(
+                    tooltip: 'المزيد',
+                    padding: EdgeInsets.zero,
+                    color: colorScheme.surfaceContainerHigh,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    icon: Icon(
+                      Icons.more_vert_rounded,
+                      size: 18,
+                      color: colorScheme.onSurfaceVariant.withValues(alpha: 0.75),
+                    ),
+                    onSelected: (value) {
+                      if (value == 'sheet') {
+                        HapticFeedback.selectionClick();
+                        MathSheetLauncher.openReplySheet(context, text);
+                      }
+                    },
+                    itemBuilder: (context) => const [
+                      PopupMenuItem<String>(
+                        value: 'sheet',
+                        child: Directionality(
+                          textDirection: TextDirection.rtl,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.description_outlined, size: 19),
+                              SizedBox(width: 10),
+                              Text(
+                                'ورقة ماث',
+                                style: TextStyle(fontFamily: 'Cairo'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                   if (_canModifyResponse() && onModifyResponse != null)
                     IconButton(
                       tooltip: 'تعديل الرد',

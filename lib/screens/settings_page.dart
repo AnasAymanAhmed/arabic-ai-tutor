@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:http/http.dart' as http;
+import '../features/math_sheet/math_sheet.dart';
 import '../models/skill.dart';
 import '../services/offline_ai_service.dart';
 import '../storage/app_storage.dart';
@@ -665,6 +666,48 @@ class _SettingsPageState extends State<SettingsPage> {
                 ],
               ),
             ),
+            Card(
+              color: colorScheme.surfaceContainerLow,
+              clipBehavior: Clip.antiAlias,
+              child: ExpansionTile(
+                leading: Icon(
+                  Icons.calculate_outlined,
+                  color: colorScheme.primary,
+                ),
+                title: Text(
+                  'ورقة الماث',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                subtitle: Text(
+                  'شكل الورقة · اللغة · الخط · القالب · تصدير PDF',
+                  style: TextStyle(color: colorScheme.onSurfaceVariant),
+                ),
+                childrenPadding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                children: [
+                  const MathSheetSettingsPanel(),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.tonalIcon(
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) =>
+                                MathSheetPage(appSettings: widget.settings),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.auto_awesome, size: 18),
+                      label: const Text(
+                        'تجربة ورقة الماث',
+                        style: TextStyle(fontFamily: 'Cairo'),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
             Card(
               color: colorScheme.surfaceContainerLow,
               clipBehavior: Clip.antiAlias,
