@@ -421,5 +421,167 @@ Text seven.
     expect(html, contains('References &amp; Verified Sources'));
     expect(html, contains('example.org/bsts'));
   });
-}
 
+  test('un-fenced Python in Section 6 never becomes TOC chapters', () {
+    const markdown = '''
+# Report
+
+## 6. Reproducible Implementation Pipeline
+# Requirements: pymc>=5.10, pytensor>=2.18
+import pymc as pm
+import numpy as np
+RANDOM_SEED = 42
+
+def build_model():
+    return pm.Model()
+
+## 7. Critical Limitations
+Text.
+''';
+    final html = ResearchExportService.buildDocumentHtml('Report', markdown);
+    final toc = RegExp(
+      r'<ol class="toc">([\s\S]*?)</ol>',
+    ).firstMatch(html)!.group(1)!;
+    expect(RegExp(r'<li dir="auto">').allMatches(toc).length, 2);
+    expect(toc, contains('6. Reproducible Implementation Pipeline'));
+    expect(toc, contains('7. Critical Limitations'));
+    expect(toc, isNot(contains('Requirements')));
+    expect(html, contains('language-python'));
+  });
+
+  test('indented Python comments are shielded from chapter splitting', () {
+    const markdown = '''
+# Report
+
+## 1. Body
+    # Requirements: pymc
+    import pymc as pm
+
+## 2. Next
+Text.
+''';
+    final chapters = ResearchExportService.splitChapters(markdown);
+    expect(chapters.map((c) => c.title).toList(), ['1. Body', '2. Next']);
+    expect(chapters[0].body, contains('# Requirements: pymc'));
+  });
+
+  test('renders LaTeX scripts as Unicode with sub/superscripts', () {
+    const markdown = r'''
+# Math Report
+
+## 1. Formulation
+The seasonal sum \sum_{s=1}^{S} y_{t,i} has variance \sigma^2_\epsilon over a state of dimension R^d.
+''';
+    final html = ResearchExportService.buildDocumentHtml(
+      'Math Report',
+      markdown,
+    );
+    expect(html, contains('∑<sub>s=1</sub><sup>S</sup>'));
+    expect(html, contains('y<sub>t,i</sub>'));
+    expect(html, contains('σ<sup>2</sup><sub>ε</sub>'));
+    expect(html, contains('R<sup>d</sup>'));
+    expect(html, isNot(contains(r'\sum')));
+    expect(html, isNot(contains('_{')));
+    expect(html, isNot(contains('^{')));
+  });
+
+  test('keeps short ASCII diagrams on a single page', () {
+    final diagram = List.generate(10, (i) => '+----+  +----+').join('\n');
+    final html = ResearchExportService.buildDocumentHtml(
+      'Diagram Report',
+      '# Diagram Report\n\n## 1. Architecture\n\n```\n$diagram\n```\n',
+    );
+    expect(html, contains('<div class="code-block"><pre'));
+    expect(html, contains('page-break-inside: avoid'));
+
+    final long = List.generate(60, (i) => 'line $i').join('\n');
+    final longHtml = ResearchExportService.buildDocumentHtml(
+      'Long Report',
+      '# Long Report\n\n## 1. Code\n\n```\n$long\n```\n',
+    );
+    expect(longHtml, isNot(contains('<div class="code-block">')));
+  });
+
+  test('front matter flows without a forced page break after the cover', () {
+    final html = ResearchExportService.buildDocumentHtml(
+      'Flow Report',
+      '# Flow Report\n\n## 1. One\ntext\n\n## 2. Two\ntext\n',
+    );
+    expect(html, contains('padding-top: 2.4cm; page-break-after: auto;'));
+    expect(html, contains('<div class="toc-block">'));
+    expect(
+      html,
+      isNot(contains('chapter-break"></div>\n<h1>Table of Contents')),
+    );
+  });
+
+  test('keeps Arabic-language academic sources in an English bibliography', () {
+    const markdown = '''
+# English Report
+
+## 1. Body
+Text [1] [2].
+
+## References & Verified Sources
+
+[1] الزمني، م. (2021). نماذج فضاء الحالة. https://doi.org/10.1000/arabic-paper
+
+[2] Smith, J. (2020). State space models. https://doi.org/10.1000/english-paper
+''';
+    final html = ResearchExportService.buildDocumentHtml(
+      'English Report',
+      markdown,
+    );
+    expect(html, contains('arabic-paper'));
+    expect(html, contains('english-paper'));
+  });
+
+  test('a mid-document References heading never deletes the appendices', () {
+    const markdown = '''
+# Report
+
+## 1. Body
+Text.
+
+## References
+[1] Draft reference. https://doi.org/10.1000/draft
+
+## Appendix A — Search protocol
+Protocol content.
+
+## Appendix B — Source ledger
+Ledger content.
+''';
+    final html = ResearchExportService.buildDocumentHtml('Report', markdown);
+    expect(html, contains('Appendix A'));
+    expect(html, contains('Appendix B'));
+  });
+
+  test('golden: 7 chapters + 3 appendices + references yield 11 TOC items', () {
+    final buffer = StringBuffer('# Academic Research Report\n\n');
+    for (var i = 1; i <= 7; i++) {
+      buffer.writeln(
+        '## $i. Chapter $i\n\nBody of chapter $i with y_t = θ_t + ε_t [1].\n',
+      );
+    }
+    buffer.writeln('## Appendix A — Search protocol\n\nA.\n');
+    buffer.writeln('## Appendix B — Source ledger\n\nB.\n');
+    buffer.writeln('## Appendix C — Reproducibility checklist\n\nC.\n');
+    buffer.writeln(
+      '## References & Verified Sources\n\n'
+      '[1] Smith, J. (2020). Paper. https://doi.org/10.1000/x\n',
+    );
+    final html = ResearchExportService.buildDocumentHtml(
+      'Academic Research Report',
+      buffer.toString(),
+    );
+    final toc = RegExp(
+      r'<ol class="toc">([\s\S]*?)</ol>',
+    ).firstMatch(html)!.group(1)!;
+    expect(RegExp(r'<li dir="auto">').allMatches(toc).length, 11);
+    expect(
+      toc.trimRight(),
+      endsWith('<li dir="auto">References &amp; Verified Sources</li>'),
+    );
+  });
+}

@@ -870,6 +870,7 @@ class EvidenceCollector {
     List<String> googleKeys = const [],
     List<String> googleQueries = const [],
     List<String> searchQueries = const [],
+    List<String> openAlexQueries = const [],
     ResearchTopicProfile? topicProfile,
     int targetCards = 12,
     bool deep = true,
@@ -890,6 +891,7 @@ class EvidenceCollector {
       googleKeys: googleKeys,
       googleQueries: googleQueries,
       searchQueries: searchQueries,
+      openAlexQueriesOverride: openAlexQueries,
       topicProfile: topicProfile,
       targetCards: targetCards,
       deep: deep,
@@ -1052,6 +1054,7 @@ class AdaptiveResearcher {
     required ResearchPackage package,
     List<String> tavilyKeys = const [],
     List<String> googleKeys = const [],
+    List<String> openAlexQueries = const [],
     ResearchTopicProfile? topicProfile,
     int extraCards = 8,
     List<ChatAttachment> attachments = const [],
@@ -1106,6 +1109,7 @@ class AdaptiveResearcher {
     return collector.collect(
       topic: subject,
       searchQueries: queries,
+      openAlexQueries: openAlexQueries,
       topicProfile: topicProfile,
       questions: [
         for (var index = 0; index < queries.length; index++)
@@ -1315,9 +1319,10 @@ class ResearchPlanner {
     String depthName = 'medium',
     required CurriculumMatch? curriculum,
     List<ResearchQuestion> questions = const [],
+    bool forceEnglish = false,
   }) {
     if (pathName == 'academic' && depthName == 'high') {
-      if (isEnglishText(topic)) {
+      if (forceEnglish || isEnglishText(topic)) {
         return [
           '$topic systematic review meta-analysis',
           '$topic foundational classical papers seminal works',

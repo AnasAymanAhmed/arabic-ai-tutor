@@ -1214,10 +1214,32 @@ class AcademicIntegrityValidator {
     );
   }
 
+  /// Extracts the probabilistic-programming code from Section 6. A section may
+  /// contain several fences (requirements, shell, YAML, …), so the audit must
+  /// look at every block instead of assuming the first one is the model code.
+  /// Un-fenced Python is returned as-is so a missing fence is reported as a
+  /// code defect rather than as "no code block found".
   static String _extractCode(String sectionSix) {
-    final match = RegExp(r'```[a-zA-Z0-9]*\n([\s\S]*?)```')
-        .firstMatch(sectionSix);
-    return match?.group(1) ?? '';
+    final blocks = RegExp(
+      r'```([a-zA-Z0-9]*)[ \t]*\n([\s\S]*?)```',
+    ).allMatches(sectionSix).toList();
+    if (blocks.isEmpty) return sectionSix;
+    for (final block in blocks) {
+      final language = (block.group(1) ?? '').toLowerCase();
+      if (language == 'python' || language == 'py' || language == 'stan') {
+        return block.group(2) ?? '';
+      }
+    }
+    for (final block in blocks) {
+      final body = block.group(2) ?? '';
+      if (RegExp(
+        r'\b(?:pymc|pytensor|pm\.|stan)\b',
+        caseSensitive: false,
+      ).hasMatch(body)) {
+        return body;
+      }
+    }
+    return blocks.first.group(2) ?? '';
   }
 
   static Set<String> _definedFunctions(String code) {

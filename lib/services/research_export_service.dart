@@ -290,7 +290,57 @@ class ResearchExportService {
         fenceLength = 0;
       }
     }
+    _maskIndentedCode(lines, mask);
+    _maskPythonCommentHeadings(lines, mask);
     return mask;
+  }
+
+  static final RegExp _pythonCommentLine = RegExp(r'^\s{0,3}#(?!#)\s*\S');
+
+  static final RegExp _pythonCodeLine = RegExp(
+    r'^\s*(?:import\s+\w|from\s+\w+\s+import\s|def\s+\w+\s*\(|class\s+\w+|'
+    r'with\s+pm\.Model|@\w|pm\.\w|np\.\w|pytensor|RANDOM_SEED\s*=|print\()',
+  );
+
+  /// A lone `# Requirements: ...` comment at the head of an un-fenced Python
+  /// dump looks exactly like a Markdown H1. It is shielded only when the next
+  /// line is real code, so genuine `#` headings stay untouched.
+  static void _maskPythonCommentHeadings(List<String> lines, List<bool> mask) {
+    for (var i = 0; i + 1 < lines.length; i++) {
+      if (mask[i] || !_pythonCommentLine.hasMatch(lines[i])) continue;
+      if (_pythonCodeLine.hasMatch(lines[i + 1])) mask[i] = true;
+    }
+  }
+
+  /// A line that belongs to an indented Python block: four spaces (or a tab)
+  /// followed by a comment, an import, a definition or a statement. A nested
+  /// Markdown list item never matches, so lists are not swallowed.
+  static final RegExp _indentedCodeLine = RegExp(
+    r'^(?: {4}|\t)\s*(?:#(?!\s*$)|import\s+\w|from\s+\w+\s+import\s|'
+    r'def\s+\w+\s*\(|class\s+\w+|with\s+pm\.Model|for\s+\w+|if\s+|'
+    r'elif\s+|else\s*:|return\b|while\s+|try\s*:|except\b|@\w+|'
+    r'pm\.\w|np\.\w|pytensor)',
+  );
+
+  /// Extends the shield to indented code blocks. A block needs at least two
+  /// consecutive code lines, so a single nested list item cannot be mistaken
+  /// for code.
+  static void _maskIndentedCode(List<String> lines, List<bool> mask) {
+    var runStart = -1;
+    for (var i = 0; i <= lines.length; i++) {
+      final isCode =
+          i < lines.length && !mask[i] && _indentedCodeLine.hasMatch(lines[i]);
+      if (isCode) {
+        if (runStart < 0) runStart = i;
+        continue;
+      }
+      if (runStart >= 0 && i - runStart >= 2) {
+        for (var j = runStart; j < i; j++) {
+          mask[j] = true;
+        }
+      }
+      runStart = -1;
+    }
   }
 
   /// Blanks out every fenced code block while preserving character offsets and
@@ -571,7 +621,11 @@ class ResearchExportService {
       RegExp(r'\\frac\{([^{}]+)\}\{([^{}]+)\}'),
       (m) => '(${m.group(1)})/(${m.group(2)})',
     );
-    // Convert \sqrt{a} -> √(a)
+    // Convert \sqrt[n]{a} -> ⁿ√(a) and \sqrt{a} -> √(a)
+    out = out.replaceAllMapped(
+      RegExp(r'\\sqrt\[([^\]]+)\]\{([^{}]+)\}'),
+      (m) => '${m.group(1)}√(${m.group(2)})',
+    );
     out = out.replaceAllMapped(
       RegExp(r'\\sqrt\{([^{}]+)\}'),
       (m) => '√(${m.group(1)})',
@@ -726,30 +780,81 @@ class ResearchExportService {
     return out;
   }
 
+  static final RegExp _referencesHeadingPattern = RegExp(
+    r'^#{1,4}\s*(?:📚\s*)?(?:قائمة\s+)?(?:المصادر\s+والمراجع|'
+    r'المراجع\s+والمصادر|المصادر|المراجع|References\s*&\s*Verified\s*Sources|'
+    r'References|Bibliography|Works\s+Cited)[^\n]*$',
+    caseSensitive: false,
+    multiLine: true,
+  );
+
+  /// The real bibliography is the last references heading that is not
+  /// followed by an appendix, so a model-written "## References" in the middle
+  /// of the report can never swallow Appendices A–C.
+  static RegExpMatch? _referencesHeading(String masked) {
+    final appendixHeading = RegExp(
+      r'^#{1,4}\s*(?:Appendix\s+[A-C]\b|الملحق\s+[أ-ج])',
+      caseSensitive: false,
+      multiLine: true,
+    );
+    for (final match in _referencesHeadingPattern.allMatches(masked).toList()
+        .reversed) {
+      if (appendixHeading.hasMatch(masked.substring(match.start))) continue;
+      return match;
+    }
+    return null;
+  }
+
+  static const Set<String> _lowQualityReferenceHosts = {
+    'wikipedia.org',
+    'wikimedia.org',
+    'medium.com',
+    'wordpress.com',
+    'blogspot.com',
+    'blogger.com',
+    'quora.com',
+    'reddit.com',
+    'pinterest.com',
+    'facebook.com',
+    'twitter.com',
+    'x.com',
+    'linkedin.com',
+    'youtube.com',
+    'tiktok.com',
+    'instagram.com',
+    'geeksforgeeks.org',
+    'wikihow.com',
+  };
+
+  /// Drops an entry only when it points at a known non-academic aggregator.
+  /// Source language is never a reason to drop a curated source.
+  static bool _isLowQualityReference(String entry) {
+    final match = RegExp(r'https?://([^/\s)]+)').firstMatch(entry);
+    if (match == null) return false;
+    final host = match.group(1)!.toLowerCase();
+    return _lowQualityReferenceHosts.any(
+      (domain) => host == domain || host.endsWith('.$domain'),
+    );
+  }
+
   /// Cleans and normalizes the bibliography section inside Markdown before
-  /// rendering HTML/PDF/Word. When [isEnglish] is true:
-  /// - Filters out sources containing Arabic characters (`[\u0600-\u06FF]`) or `/ar/` URLs.
-  /// - Re-numbers remaining sources sequentially starting at `[1]`.
-  /// - Ensures each URL is rendered ONCE cleanly on its own line.
+  /// rendering HTML/PDF/Word. Entries are re-numbered from `[1]`, each URL is
+  /// rendered once, and only known non-academic hosts are dropped (source
+  /// language is never a filter). When the host filter would empty the list,
+  /// every entry is kept.
   static String normalizeReferencesSection(
     String markdown, {
     required bool isEnglish,
   }) {
-    final refHeaderPattern = RegExp(
-      r'\n{0,3}(?:---\s*\n+)?#{1,4}\s*(?:📚\s*)?(?:قائمة\s+)?(?:المصادر\s+والمراجع|المراجع\s+والمصادر|المصادر|المراجع|References\s*&\s*Verified\s*Sources|References|Bibliography|Works\s+Cited)[^\n]*\n([\s\S]*)$',
-      caseSensitive: false,
-    );
-    // The Code-Fence Shield blanks fenced blocks (preserving offsets) so a
-    // `## References` example inside code can never be mistaken for the real
-    // bibliography heading.
     final masked = _maskFencedBlocks(markdown);
-    final match = refHeaderPattern.firstMatch(masked);
+    final match = _referencesHeading(masked);
     if (match == null) return markdown;
 
-    final body = markdown.substring(0, match.start).trimRight();
-    final refsLength = match.group(1)?.length ?? 0;
-    final refsStart = match.end - refsLength;
-    final rawRefs = (refsStart < 0 ? '' : markdown.substring(refsStart)).trim();
+    final body = markdown
+        .substring(0, match.start)
+        .replaceFirst(RegExp(r'\n{0,2}-{3,}[ \t]*\n?$'), '')
+        .trimRight();
+    final rawRefs = markdown.substring(match.end).trim();
     if (rawRefs.isEmpty) return body;
 
     final entryBlocks = rawRefs
@@ -758,6 +863,26 @@ class ResearchExportService {
         .where((e) => e.isNotEmpty)
         .toList();
 
+    var entries = _parseReferenceEntries(
+      entryBlocks,
+      filterLowQuality: isEnglish,
+    );
+    if (entries.isEmpty) {
+      entries = _parseReferenceEntries(entryBlocks, filterLowQuality: false);
+    }
+
+    if (entries.isEmpty) return body;
+    final heading = isEnglish
+        ? '## References & Verified Sources'
+        : '## قائمة المصادر والمراجع الموثقة';
+    final guardedBody = _guardCitationBounds(body, entries.length);
+    return '$guardedBody\n\n---\n\n$heading\n\n${entries.join('\n\n')}';
+  }
+
+  static List<String> _parseReferenceEntries(
+    List<String> entryBlocks, {
+    required bool filterLowQuality,
+  }) {
     final entries = <String>[];
     final seenUrls = <String>{};
 
@@ -773,15 +898,7 @@ class ResearchExportService {
       var joined = normalizedLines.join(' ').trim();
       if (joined.isEmpty) continue;
 
-      if (isEnglish) {
-        if (_arabicChars.hasMatch(joined) ||
-            RegExp(
-              r'https?://[^/\s]+/ar/',
-              caseSensitive: false,
-            ).hasMatch(joined)) {
-          continue;
-        }
-      }
+      if (filterLowQuality && _isLowQualityReference(joined)) continue;
 
       // Strip leading numbering `[1]`, `- `, `1.`
       joined = joined
@@ -820,14 +937,9 @@ class ResearchExportService {
       } else {
         entries.add('[$num] $joined');
       }
+  
     }
-
-    if (entries.isEmpty) return body;
-    final heading = isEnglish
-        ? '## References & Verified Sources'
-        : '## قائمة المصادر والمراجع الموثقة';
-    final guardedBody = _guardCitationBounds(body, entries.length);
-    return '$guardedBody\n\n---\n\n$heading\n\n${entries.join('\n\n')}';
+    return entries;
   }
 
   /// Removes any `[k]` citation whose index falls outside the pinned
@@ -914,8 +1026,11 @@ class ResearchExportService {
     final isEn = isEnglishReport(markdown);
     final resolvedTitle = resolveReportTitle(title, markdown);
     final titled = ensureTitleHeading(markdown, resolvedTitle);
+    // Un-fenced Python `#` comments would otherwise be parsed as chapters and
+    // pollute the Table of Contents.
+    final fenced = ResearchText.fenceUnfencedPython(titled);
     final cleanMarkdown = sanitizeTextForPdf(
-      normalizeReferencesSection(_encodeFractions(titled), isEnglish: isEn),
+      normalizeReferencesSection(_encodeFractions(fenced), isEnglish: isEn),
     );
     final dir = isEn ? 'ltr' : 'rtl';
     final lang = isEn ? 'en' : 'ar';
@@ -964,13 +1079,15 @@ class ResearchExportService {
     final contents = StringBuffer();
     if (chapters.length > 1) {
       contents
-        ..writeln('<div class="chapter-break"></div>')
+        ..writeln('<div class="toc-block">')
         ..writeln('<h1>${isEn ? 'Table of Contents' : 'فهرس المحتويات'}</h1>')
         ..writeln('<ol class="toc">');
       for (final chapter in chapters) {
         contents.writeln('<li dir="auto">${_escapeHtml(chapter.title)}</li>');
       }
-      contents.writeln('</ol>');
+      contents
+        ..writeln('</ol>')
+        ..writeln('</div>');
     }
 
     final cover =
@@ -1018,7 +1135,7 @@ class ResearchExportService {
   <style>
     @page { size: $pageSize; margin: 18mm 16mm; mso-page-orientation: ${pageSize.contains('landscape') ? 'landscape' : 'portrait'}; }
     body { direction: $dir; text-align: $align; font-family: Cairo, 'Segoe UI', Arial, sans-serif; line-height: 1.75; font-size: 10.5pt; color: #1e293b; }
-    .cover { text-align: center; padding-top: 4.5cm; page-break-after: always; }
+    .cover { text-align: center; padding-top: 2.4cm; page-break-after: auto; }
     .cover-card { border: 1.5pt solid #1e3a5f; border-radius: 10pt; padding: 28pt 24pt; margin: 0 auto; max-width: 85%; background: #f8fafc; }
     .cover h1 { font-size: 24pt; color: #143252; margin: 0 0 14pt 0; line-height: 1.35; }
     .cover .subtitle { color: #334155; font-size: 12pt; margin: 0 0 6pt 0; }
@@ -1038,9 +1155,13 @@ class ResearchExportService {
     pre { font-family: Consolas, 'Courier New', monospace; direction: ltr; text-align: left; background: #f1f5f9; border: 0.75pt solid #cbd5e1; border-radius: 4pt; padding: 8pt 10pt; font-size: 8.5pt; line-height: 1.45; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
     code { font-family: Consolas, 'Courier New', monospace; direction: ltr; unicode-bidi: embed; background: #f1f5f9; padding: 1px 3px; border-radius: 2pt; font-size: 9pt; white-space: pre-wrap; }
     pre code { background: transparent; padding: 0; }
+    .code-block { break-inside: avoid; page-break-inside: avoid; }
+    .code-block pre { white-space: pre; overflow-x: hidden; font-size: 8.5pt; }
     blockquote { $borderSide: 3pt solid #3b6ea5; $marginSide: 0; padding: 6pt 12pt; color: #334155; background: #f8fafc; margin-top: 8pt; margin-bottom: 8pt; }
     a { color: #0b5cad; text-decoration: none; word-break: break-all; }
     ol.toc li { margin-bottom: 6pt; font-size: 11pt; }
+    .toc-block { margin-top: 18pt; page-break-inside: auto; }
+    .toc-block h1 { page-break-after: avoid; }
     li { margin-bottom: 3pt; }
     sub, sup { font-size: 70%; line-height: 0; }
     .frac { display: inline-flex; flex-direction: column; vertical-align: middle; text-align: center; margin: 0 2px; }
@@ -1100,8 +1221,21 @@ $bodyContent
     out = _applyMathTypography(out);
     out = _wrapMathStatements(out);
     out = _markShortTables(out);
+    out = _markCodeBlocks(out);
     return out;
   }
+
+  /// Keeps ASCII diagrams and short code blocks intact on a single PDF page.
+  /// Blocks longer than 45 lines keep paginating normally.
+  static String _markCodeBlocks(String html) => html.replaceAllMapped(
+    RegExp(r'<pre\b[^>]*>[\s\S]*?</pre>', caseSensitive: false),
+    (match) {
+      final block = match.group(0)!;
+      final text = block.replaceAll(RegExp(r'<[^>]+>'), '');
+      if (text.split('\n').length > 45) return block;
+      return '<div class="code-block">$block</div>';
+    },
+  );
 
   /// Short tables (up to 6 rows) must never be split across two PDF pages.
   /// Long tables keep `page-break-inside: auto` so they can paginate with the
@@ -1298,29 +1432,91 @@ $bodyContent
           '<span class="frac"><span class="num">${m.group(1)}</span>'
           '<span class="den">${m.group(2)}</span></span>',
     );
-    out = out.replaceAllMapped(
-      RegExp(
-        r'(^|[^A-Za-z0-9\u0370-\u03FF])([A-Za-z\u0370-\u03FF])_\{([^{}<]+)\}',
-      ),
-      (m) => '${m.group(1)}${m.group(2)}<sub>${m.group(3)}</sub>',
-    );
-    out = out.replaceAllMapped(
-      RegExp(
-        r'(^|[^A-Za-z0-9\u0370-\u03FF])([A-Za-z\u0370-\u03FF])_([A-Za-z0-9]{1,3})(?![A-Za-z0-9])',
-      ),
-      (m) => '${m.group(1)}${m.group(2)}<sub>${m.group(3)}</sub>',
-    );
-    out = out.replaceAllMapped(
-      RegExp(
-        r'(^|[^A-Za-z0-9\u0370-\u03FF])([A-Za-z\u0370-\u03FF0-9\)])\^\{([^{}<]+)\}',
-      ),
-      (m) => '${m.group(1)}${m.group(2)}<sup>${m.group(3)}</sup>',
-    );
-    out = out.replaceAllMapped(
-      RegExp(
-        r'(^|[^A-Za-z0-9\u0370-\u03FF])([A-Za-z\u0370-\u03FF0-9\)])\^([A-Za-z0-9+\-]{1,3})(?![A-Za-z0-9])',
-      ),
-      (m) => '${m.group(1)}${m.group(2)}<sup>${m.group(3)}</sup>',
+    out = _applyScripts(out);
+    return _stripResidualMathMarkup(out);
+  }
+
+  static bool _isScriptBase(String ch) =>
+      ch.isNotEmpty && RegExp(r'[A-Za-z0-9\u0370-\u03FF)\]∑∏∫√∂∇′″]').hasMatch(ch);
+
+  static bool _isWordChar(String ch) =>
+      ch.isNotEmpty && RegExp(r'[A-Za-z0-9\u0370-\u03FF]').hasMatch(ch);
+
+  /// Converts `x_{t,i}`, `σ^2_ε`, `R^d` and `∑_{s=1}^{S}` into `<sub>`/`<sup>`
+  /// chains. A base character is followed through several scripts, so
+  /// `σ^2_ε` yields both a superscript and a subscript instead of leaking the
+  /// raw `_`, `^` and braces into the PDF.
+  static String _applyScripts(String text) {
+    final out = StringBuffer();
+    var i = 0;
+    while (i < text.length) {
+      final ch = text[i];
+      final base = i > 0 ? text[i - 1] : '';
+      final beforeBase = i > 1 ? text[i - 2] : '';
+      final isScript =
+          (ch == '_' || ch == '^') &&
+          _isScriptBase(base) &&
+          (i < 2 || !_isWordChar(beforeBase));
+      if (isScript) {
+        final scripts = StringBuffer();
+        var cursor = i;
+        while (cursor < text.length &&
+            (text[cursor] == '_' || text[cursor] == '^')) {
+          final tag = text[cursor] == '_' ? 'sub' : 'sup';
+          final group = _readScriptGroup(text, cursor + 1);
+          if (group == null) break;
+          scripts.write('<$tag>${group.value}</$tag>');
+          cursor = group.end;
+        }
+        if (cursor > i) {
+          out.write(scripts);
+          i = cursor;
+          continue;
+        }
+      }
+      out.write(ch);
+      i++;
+    }
+    return out.toString();
+  }
+
+  /// Reads one script argument: a balanced `{...}` group or a bare token of at
+  /// most three characters (so `x^2` works but `snake_case` is left alone).
+  static ({String value, int end})? _readScriptGroup(String text, int start) {
+    if (start >= text.length) return null;
+    if (text[start] == '{') {
+      var depth = 0;
+      for (var i = start; i < text.length; i++) {
+        if (text[i] == '{') depth++;
+        if (text[i] == '}') {
+          depth--;
+          if (depth == 0) {
+            final value = text.substring(start + 1, i).trim();
+            return value.isEmpty ? null : (value: value, end: i + 1);
+          }
+        }
+      }
+      return null;
+    }
+    final match = RegExp(
+      r'^[A-Za-z0-9\u0370-\u03FF+\-]{1,3}(?![A-Za-z0-9\u0370-\u03FF])',
+    ).firstMatch(text.substring(start));
+    if (match == null) return null;
+    return (value: match.group(0)!, end: start + match.end);
+  }
+
+  /// Last line of defence for prose text nodes: no `\command`, `_`, `^`, `{`
+  /// or `}` may survive into the exported PDF.
+  static String _stripResidualMathMarkup(String text) {
+    var out = text
+        .replaceAll(RegExp(r'\\(?:left|right)\b'), '')
+        .replaceAll(RegExp(r'\\(?:,|;|:|!|quad|qquad)'), ' ')
+        .replaceAll(RegExp(r'\\[A-Za-z]+'), '')
+        .replaceAll(RegExp(r'\\([{}%$&#_])'), r'$1');
+    out = out.replaceAll(RegExp(r'[{}]'), '');
+    out = out.replaceAll(
+      RegExp(r'(?<![A-Za-z0-9\u0370-\u03FF])[_^](?![A-Za-z0-9\u0370-\u03FF])'),
+      '',
     );
     return out;
   }

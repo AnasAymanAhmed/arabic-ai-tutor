@@ -319,23 +319,21 @@ class ResearchEvidenceDrawer {
         '$abstractCount ملخص دراسة';
   }
 
+  /// Bibliography generated from the curated cards.
+  ///
+  /// Source language is never a filter: an English report may legitimately
+  /// cite Arabic-language papers. Only known non-academic hosts are dropped,
+  /// and if that would empty the list every curated card is kept, so valid
+  /// sources are never wiped out.
   String bibliographyFor({required bool isEnglish}) {
     if (cards.isEmpty) return '';
     final filtered = isEnglish
-        ? cards.where((card) {
-            final line = '${card.title} ${card.venue ?? ''} ${card.uri ?? ''}';
-            if (RegExp(r'[\u0600-\u06FF]').hasMatch(line)) return false;
-            if (RegExp(r'https?://[^/\s]+/ar/', caseSensitive: false)
-                .hasMatch(card.uri ?? '')) {
-              return false;
-            }
-            return true;
-          }).toList()
+        ? cards.where((card) => !_isLowQualityHost(card.uri)).toList()
         : cards;
-    if (filtered.isEmpty) return '';
+    final selected = filtered.isEmpty ? cards : filtered;
     final lines = <String>[];
     final seenUrls = <String>{};
-    for (final card in filtered) {
+    for (final card in selected) {
       final url = card.uri?.trim();
       if (url != null && url.isNotEmpty) {
         if (!seenUrls.add(url.toLowerCase())) continue;
@@ -351,11 +349,47 @@ class ResearchEvidenceDrawer {
     return '$heading\n\n${lines.join('\n\n')}';
   }
 
+  static const Set<String> _lowQualityHosts = {
+    'wikipedia.org',
+    'wikimedia.org',
+    'medium.com',
+    'wordpress.com',
+    'blogspot.com',
+    'blogger.com',
+    'quora.com',
+    'reddit.com',
+    'pinterest.com',
+    'facebook.com',
+    'twitter.com',
+    'x.com',
+    'linkedin.com',
+    'youtube.com',
+    'tiktok.com',
+    'instagram.com',
+    'geeksforgeeks.org',
+    'wikihow.com',
+  };
+
+  static bool _isLowQualityHost(String? uri) {
+    final host = Uri.tryParse(uri ?? '')?.host.toLowerCase() ?? '';
+    if (host.isEmpty) return false;
+    return _lowQualityHosts.any(
+      (domain) => host == domain || host.endsWith('.$domain'),
+    );
+  }
+
   String get bibliography => bibliographyFor(isEnglish: false);
 
-  String appendReferences(String text) {
+  /// Removes any model-written references/bibliography section from [text].
+  /// Call this before the deterministic appendices are appended: a stray
+  /// `## References` heading must never swallow Appendices A–C.
+  String stripReferences(String text) => _stripReferences(text);
+
+  String appendReferences(String text, {bool stripExisting = true}) {
     if (cards.isEmpty) return text.trimRight();
-    final withoutReferences = _stripReferences(text);
+    final withoutReferences = stripExisting
+        ? _stripReferences(text)
+        : text.trimRight();
     final latin = RegExp(r'[A-Za-z]').allMatches(withoutReferences).length;
     final arabic = RegExp(r'[\u0600-\u06FF]').allMatches(withoutReferences).length;
     final total = latin + arabic;
@@ -365,9 +399,11 @@ class ResearchEvidenceDrawer {
     return '${withoutReferences.trimRight()}\n\n---\n\n$bib\n';
   }
 
+  /// The strip is anchored to a real heading (`#` required) and stops at the
+  /// next heading of level 1–3, so appendices that follow stay intact.
   static String _stripReferences(String text) {
     final pattern = RegExp(
-      r'\n{1,3}#{0,4}\s*(?:📚\s*)?(?:قائمة\s+)?(?:المصادر|المراجع|المراجع\s+والمصادر|المصادر\s+والمراجع|المراجع\s+الموثقة|References|Bibliography|Works\s+Cited)\b[^\n]*\n[\s\S]*$',
+      r'\n{1,3}#{1,4}\s*(?:📚\s*)?(?:قائمة\s+)?(?:المصادر\s+والمراجع|المراجع\s+والمصادر|المصادر|المراجع|References|Bibliography|Works\s+Cited)[^\n]*\n(?:(?!\n#{1,3}\s)[\s\S])*',
       caseSensitive: false,
     );
     return text.replaceFirst(pattern, '').trimRight();
