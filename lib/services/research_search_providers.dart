@@ -437,6 +437,7 @@ class ResearchSearchProviders {
     List<String> googleKeys = const [],
     List<String> googleQueries = const [],
     List<String> searchQueries = const [],
+    List<String> openAlexQueriesOverride = const [],
     ResearchTopicProfile? topicProfile,
     int targetCards = 12,
     bool deep = true,
@@ -497,9 +498,16 @@ class ResearchSearchProviders {
     }
 
     if (includeOpenAlex) {
-      final openAlexQueries = queries
-          .take(academicHigh ? 6 : (deep ? 3 : 2))
-          .toList();
+      // OpenAlex indexes English metadata; Arabic-only queries return almost
+      // nothing. Dedicated English queries are supplied by the caller and are
+      // merged in front of the general ones.
+      final openAlexQueries = _uniqueQueries(
+        topic,
+        [
+          ...openAlexQueriesOverride,
+          ...queries,
+        ],
+      ).take(academicHigh ? 6 : (deep ? 3 : 2)).toList();
       onProgress?.call(
         '🏛️ OpenAlex: ${openAlexQueries.length} استعلامات أكاديمية',
       );

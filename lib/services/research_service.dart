@@ -9,6 +9,7 @@ import '../models/chat_attachment.dart';
 import '../models/research_evidence_drawer.dart';
 import '../models/research_topic_profile.dart';
 import '../storage/app_storage.dart';
+import '../utils/research_text.dart';
 import 'curriculum_context_service.dart';
 import 'academic_high_appendix.dart';
 import 'research_audit.dart';
@@ -453,6 +454,14 @@ class ResearchRecoveryState {
 class ResearchService {
   static const defaultChapterTimeout = Duration(seconds: 110);
 
+  /// A defective chapter is regenerated at most once, with a hard 90-second
+  /// cap, and the whole pre-export healing pass gets a 3-minute budget. Without
+  /// these caps a permanently defective Section 6 used to retry across every
+  /// provider and key, pushing a run to ~40 minutes.
+  static const selfHealingChapterTimeout = Duration(seconds: 90);
+  static const selfHealingBudget = Duration(minutes: 3);
+  static const selfHealingMaxAttempts = 1;
+
   ResearchService({
     http.Client? client,
     Duration? chapterTimeout,
@@ -875,7 +884,8 @@ class ResearchService {
       depthName: depth.name,
       curriculum: match,
     );
-    final effectiveQueries = isAcademicHigh
+    final reportIsEnglish = detectReportLanguage(prompt) == 'en';
+    final topicQueries = isAcademicHigh
         ? _planner.buildSearchQueries(
             topic: subject,
             pathName: path.name,
@@ -883,6 +893,24 @@ class ResearchService {
             curriculum: match,
             questions: questions,
           )
+        : const <String>[];
+    // Academic databases index English metadata, so English queries are always
+    // prepared. An English report searches in English only; an Arabic report
+    // keeps its Arabic queries and adds the English ones for OpenAlex.
+    final englishQueries = isAcademicHigh
+        ? _planner.buildSearchQueries(
+            topic: subject,
+            pathName: path.name,
+            depthName: depth.name,
+            curriculum: match,
+            questions: questions,
+            forceEnglish: true,
+          )
+        : const <String>[];
+    final effectiveQueries = isAcademicHigh
+        ? (reportIsEnglish
+              ? englishQueries
+              : _mergeQueries(topicQueries, englishQueries.take(4)))
         : profile.queries;
     final targetCards = path == ResearchPath.school
         ? 12
@@ -912,9 +940,12 @@ class ResearchService {
       tavilyKeys: keys.tavily,
       googleKeys: keys.google,
       googleQueries: isAcademicHigh
-          ? effectiveQueries.take(3).toList(growable: false)
+          ? (reportIsEnglish ? englishQueries : effectiveQueries)
+                .take(3)
+                .toList(growable: false)
           : const [],
       searchQueries: effectiveQueries,
+      openAlexQueries: isAcademicHigh ? englishQueries : const [],
       topicProfile: profile,
       targetCards: targetCards,
       deep: true,
@@ -988,6 +1019,7 @@ class ResearchService {
         tavilyKeys: keys.tavily,
         googleKeys: keys.google,
         topicProfile: profile,
+        openAlexQueries: isAcademicHigh ? englishQueries : const [],
         extraCards: depth == ResearchDepth.high ? 10 : 6,
         attachments: attachments,
         includeTavily: keys.tavily.isNotEmpty,
@@ -1570,7 +1602,18 @@ class ResearchService {
     if (isAcademicHigh) {
       // Pre-export self-healing loop: deterministically re-scan every chapter
       // and regenerate a defective one exactly once before assembly/export.
+      // The whole pass is bounded so a permanently defective chapter cannot
+      // keep the run alive for 40 minutes.
+      final healingStarted = DateTime.now();
       for (var index = 0; index < chapterCount; index++) {
+        if (DateTime.now().difference(healingStarted) >= selfHealingBudget) {
+          progress(
+            isEnglishReport
+                ? 'Self-healing budget reached; exporting the current drafts.'
+                : '⏱️ انتهت ميزانية الإصلاح الذاتي؛ سيتم تصدير المسودات الحالية.',
+          );
+          break;
+        }
         final draft = drafts[index];
         if (draft == null || draft.trim().isEmpty) continue;
         if (existingDrafts.containsKey(index)) continue;
@@ -1642,7 +1685,8 @@ class ResearchService {
             canonicalContract: canonicalContract,
             structuralEquation: structuralEquation,
             revisionFeedback: defects.join('; '),
-            timeout: _recoveryChapterTimeout,
+            timeout: selfHealingChapterTimeout,
+            maxProviderAttempts: selfHealingMaxAttempts,
             onStage: progress,
             onProviderUsed: (key) {
               chapterStates[index]['provider'] = _providerName(key);
@@ -1699,6 +1743,7 @@ class ResearchService {
     outcome.notes.forEach(progress);
     progress('📚 توليد قائمة المصادر والمراجع الموثقة برمجيًا...');
     final resolvedSources = _sourcesFromCards(cards);
+    final drawer = ResearchEvidenceDrawer(cards);
     var text = outcome.text;
     if (isAcademicHigh && evidenceMatrix != null) {
       progress(
@@ -1716,13 +1761,18 @@ class ResearchService {
       audit.notes.forEach(progress);
       text = '${audit.text.trimRight()}\n\n---\n\n${audit.summaryMarkdown}';
     }
+    // Strip any model-written bibliography BEFORE the deterministic appendices
+    // are appended: a stray "## References" heading used to delete everything
+    // after it, including Appendices A–C.
+    text = drawer.stripReferences(text);
+    text = _sanitizeReferences(text, resolvedSources);
     if (isAcademicHigh) {
       text =
           '${text.trimRight()}\n\n---\n\n'
           '${const AcademicHighAppendix().build(topic: prompt, cards: cards, queries: working.queries, isEnglish: isEnglishReport, sectionSix: drafts[5] ?? '', protocolStats: working.protocolStats, sourceQuality: const SourceQualityAudit().audit(cards))}';
     }
-    text = _sanitizeReferences(text, resolvedSources);
-    text = ResearchEvidenceDrawer(cards).appendReferences(text);
+    // Pinned bibliography: always the very last section, after Appendix C.
+    text = drawer.appendReferences(text, stripExisting: false);
     final recovery = missing.isEmpty
         ? null
         : ResearchRecoveryState(
@@ -1994,6 +2044,7 @@ class ResearchService {
     String? revisionFeedback,
     ResearchProvider? preferredProviderOverride,
     Duration? timeout,
+    int maxProviderAttempts = 3,
     void Function(String stage)? onStage,
     void Function(String key)? onProviderUsed,
   }) async {
@@ -2076,6 +2127,10 @@ class ResearchService {
         isEnglish
             ? 'DETERMINISTIC INTEGRITY FAILURE FROM THE PREVIOUS ATTEMPT — FIX IT:\n$revisionFeedback\nRegenerate the section and correct every listed violation.'
             : 'فشل تدقيق النزاهة الحتمي في المحاولة السابقة — أصلحه:\n$revisionFeedback\nأعد توليد الفصل وصحّح كل مخالفة مذكورة.',
+      if (isAcademicHigh && index == 5)
+        isEnglish
+            ? 'OUTPUT FORMAT (MANDATORY): put the ENTIRE Python/PyMC script in ONE fenced code block. It must open with ```python on its own line and close with ``` on its own line. Never emit raw `#` comment lines outside the fence and never split the script across several fences.'
+            : 'صيغة الإخراج (إلزامية): ضع سكربت Python/PyMC بالكامل داخل كتلة شيفرة واحدة، تُفتح بـ ```python في سطر مستقل وتُغلق بـ ``` في سطر مستقل. يُمنع إخراج أسطر تعليق `#` خارج السور، ويُمنع تقسيم السكربت على عدة كتل.',
       if (roleMandate.isNotEmpty) roleMandate,
       'الموضوع العام للبحث: $topic',
       'هذا هو الفصل ${index + 1} من $total.',
@@ -2104,6 +2159,7 @@ class ResearchService {
       user: user,
       onStage: onStage,
       onProviderUsed: onProviderUsed,
+      maxAttempts: maxProviderAttempts,
       preferredProvider:
           preferredProviderOverride ?? _preferredFor(keys, index),
       preferredOpenRouterModel: depth == ResearchDepth.high
@@ -2114,10 +2170,16 @@ class ResearchService {
     // provider cannot hang the whole run for 30 minutes.
     final effectiveTimeout =
         timeout ?? (isAcademicHigh ? _chapterTimeout : null);
-    return effectiveTimeout == null
+    final text = await (effectiveTimeout == null
         ? generation
-        : generation.timeout(effectiveTimeout);
+        : generation.timeout(effectiveTimeout));
+    return isAcademicHigh && index == 5 ? ensureFencedPython(text) : text;
   }
+
+  /// Guarantees Section 6 ships one fenced Python block; see
+  /// [ResearchText.fenceUnfencedPython].
+  static String ensureFencedPython(String text) =>
+      ResearchText.fenceUnfencedPython(text);
 
   Future<String> _generateNotationContract({
     required String topic,
@@ -2141,6 +2203,21 @@ class ResearchService {
     } on Object {
       return '';
     }
+  }
+
+  /// De-duplicates and concatenates query lists while preserving order.
+  static List<String> _mergeQueries(
+    Iterable<String> first,
+    Iterable<String> second,
+  ) {
+    final seen = <String>{};
+    final merged = <String>[];
+    for (final query in [...first, ...second]) {
+      final clean = query.replaceAll(RegExp(r'\s+'), ' ').trim();
+      if (clean.isEmpty || !seen.add(clean.toLowerCase())) continue;
+      merged.add(clean);
+    }
+    return merged;
   }
 
   static List<ResearchEvidenceCard> filterAcademicHighCards(
@@ -3052,27 +3129,27 @@ class ResearchService {
         .replaceAll(RegExp(r'⚠️\s*\*\*مسودة غير موثقة:\*\*[^\n]*'), '')
         .replaceAll(
           RegExp(
-            r'\n#{1,4}\s*أسئلة\s*(?:للمناقشة|مناقشة|المناقشة)[^\n]*\n[\s\S]*?(?=\n#{1,4}\s|$)',
+            r'\n#{1,4}\s*أسئلة\s*(?:للمناقشة|مناقشة|المناقشة)[^\n]*\n(?:(?!\n#{1,3}\s)[\s\S])*',
           ),
           '',
         )
         .replaceAll(
           RegExp(
-            r'\n#{1,4}\s*Discussion\s+Questions?[^\n]*\n[\s\S]*?(?=\n#{1,4}\s|$)',
+            r'\n#{1,4}\s*Discussion\s+Questions?[^\n]*\n(?:(?!\n#{1,3}\s)[\s\S])*',
             caseSensitive: false,
           ),
           '',
         )
         .replaceAll(
           RegExp(
-            r'\n(?:#{1,4}\s*)?(?:أسئلة|سؤال)[^\n]*(?:للمناقشة|المناقشة|للنقاش|النقاش)[^\n]*\n[\s\S]*$',
+            r'\n(?:#{1,4}\s*)?(?:أسئلة|سؤال)[^\n]*(?:للمناقشة|المناقشة|للنقاش|النقاش)[^\n]*\n(?:(?!\n#{1,3}\s)[\s\S])*',
             caseSensitive: false,
           ),
           '',
         )
         .replaceAll(
           RegExp(
-            r'\n#{1,4}\s*(?:قائمة\s+)?(?:المراجع|المصادر|المراجع\s+والمصادر)[^\n]*\n[\s\S]*$',
+            r'\n#{1,4}\s*(?:قائمة\s+)?(?:المراجع|المصادر|المراجع\s+والمصادر)[^\n]*\n(?:(?!\n#{1,3}\s)[\s\S])*',
             caseSensitive: false,
           ),
           '',

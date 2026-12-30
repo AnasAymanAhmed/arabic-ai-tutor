@@ -713,4 +713,46 @@ with pm.Model() as model:
       expect(validator.auditArtifactPresence('y_t = F x_t + ε_t'), isEmpty);
     });
   });
+
+  group('Section 6 code extraction', () {
+    const validator = AcademicIntegrityValidator();
+
+    test('audits the PyMC fence even when another fence comes first', () {
+      final result = validator.auditPyMCDataFlow(
+        '```bash\npip install pymc\n```\n\n'
+        '```python\n'
+        'import pymc as pm\n'
+        'R_mat = 1\n'
+        'Q_cov = 1\n'
+        'sigma_e = 1\n'
+        'step = 1\n'
+        'mu = R_mat + Q_cov + sigma_e + step\n'
+        'y = [1.0]\n'
+        'with pm.Model() as model:\n'
+        '    pm.Normal("y_obs", mu=mu, sigma=sigma_e, observed=y)\n'
+        '```',
+      );
+      expect(result.applicable, isTrue);
+      expect(result.checks.join(' '), contains('state transition scan'));
+      expect(
+        result.checks.join(' '),
+        contains('pm.Normal("y_obs", ...): present'),
+      );
+    });
+
+    test('treats un-fenced Python as code, not as a missing code block', () {
+      final result = validator.auditEquationCode(
+        sectionTwo: 'y_t = θ_t + ε_t',
+        sectionSix:
+            '# Requirements: pymc>=5.10\n'
+            'import pymc as pm\n'
+            'with pm.Model() as model:\n'
+            '    pm.Normal("y_obs", mu=0.0, sigma=1.0, observed=y)',
+      );
+      expect(
+        result.issues.join(' '),
+        isNot(contains('no Stan/PyMC code block found')),
+      );
+    });
+  });
 }

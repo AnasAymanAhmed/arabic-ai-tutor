@@ -832,6 +832,193 @@ We assume ε_t ~ N(0, σ²).
       );
     },
   );
+  test('ensureFencedPython wraps an un-fenced Section 6 script once', () {
+    const raw = '''
+## 6. Reproducible Implementation Pipeline
+# Requirements: pymc>=5.10
+import pymc as pm
+RANDOM_SEED = 42
+
+def build():
+    with pm.Model() as model:
+        return model
+
+Closing note about reproducibility.
+''';
+    final fenced = ResearchService.ensureFencedPython(raw);
+    expect(fenced, contains('```python'));
+    expect(fenced, contains('# Requirements: pymc>=5.10'));
+    expect(fenced, contains('Closing note about reproducibility.'));
+    expect(fenced.indexOf('```'), lessThan(fenced.indexOf('# Requirements')));
+    expect(ResearchService.ensureFencedPython(fenced), fenced);
+    expect(
+      ResearchService.ensureFencedPython('```python\nimport pymc as pm\n```'),
+      '```python\nimport pymc as pm\n```',
+    );
+  });
+
+  test('self-healing retries a defective chapter at most once', () async {
+    final attempts = <int, int>{};
+    final client = MockClient((request) async {
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      final userContent = (body['messages'] as List)
+          .whereType<Map>()
+          .map((m) => m['content']?.toString() ?? '')
+          .join('\n');
+      final match = RegExp(r'الفصل (\d+) من 7').firstMatch(userContent);
+      if (match == null) {
+        return httpResponse({
+          'choices': [
+            {
+              'message': {'content': '- y_t: observation\n- θ_t: latent state'},
+            },
+          ],
+        });
+      }
+      final chapter = int.parse(match.group(1)!);
+      attempts[chapter] = (attempts[chapter] ?? 0) + 1;
+      if (chapter == 6) {
+        return httpResponse({
+          'choices': [
+            {
+              'message': {
+                'content': '## Section 6 Title\n\nStill broken [9].',
+              },
+            },
+          ],
+        });
+      }
+      return httpResponse({
+        'choices': [
+          {
+            'message': {
+              'content':
+                  '## Section $chapter Title\n\nAnalysis for section $chapter with y_t = θ_t + ε_t [1].',
+            },
+          },
+        ],
+      });
+    });
+    final service = ResearchService(client: client);
+    addTearDown(service.close);
+
+    const plan = '''
+# Research Plan: Bayesian Time Series
+
+## 7-Section Conference Paper Outline
+1. Problem Formulation
+2. Model Specification
+3. Posterior Inference
+4. Methodological Comparison
+5. Empirical Validation
+6. Reproducible Pipeline
+7. Critical Limitations
+''';
+    const card = ResearchEvidenceCard(
+      number: 1,
+      title: 'Bayesian hierarchical priors stabilize seasonal components',
+      type: 'academic',
+      kind: 'fulltext',
+      authors: ['A. Researcher'],
+      year: 2025,
+      venue: 'Journal of Bayesian Time Series',
+      uri: 'https://doi.org/10.1000/bsts.2025.1',
+      fullText: 'Hierarchical priors stabilize seasonal components.',
+      score: 0.9,
+      credibility: 'عالية',
+    );
+
+    await service.executePlan(
+      prompt: 'Bayesian Time Series Analysis',
+      plan: plan,
+      path: ResearchPath.academic,
+      depth: ResearchDepth.high,
+      keys: const ResearchKeys(groq: ['gsk-key-1', 'gsk-key-2']),
+      sources: const [],
+      evidenceCards: const [card],
+    );
+
+    expect(
+      attempts[6],
+      2,
+      reason: 'one initial attempt plus a single capped heal',
+    );
+  });
+
+  test('Academic HIGH output pins references after Appendix C', () async {
+    final client = MockClient((request) async {
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      final userContent = (body['messages'] as List)
+          .whereType<Map>()
+          .map((m) => m['content']?.toString() ?? '')
+          .join('\n');
+      final match = RegExp(r'الفصل (\d+) من 7').firstMatch(userContent);
+      if (match == null) {
+        return httpResponse({
+          'choices': [
+            {
+              'message': {'content': '- y_t: observation\n- θ_t: latent state'},
+            },
+          ],
+        });
+      }
+      final chapter = int.parse(match.group(1)!);
+      return httpResponse({
+        'choices': [
+          {
+            'message': {
+              'content':
+                  '## Section $chapter Title\n\nAnalysis for section $chapter with y_t = θ_t + ε_t [1].',
+            },
+          },
+        ],
+      });
+    });
+    final service = ResearchService(client: client);
+    addTearDown(service.close);
+
+    const plan = '''
+# Research Plan: Bayesian Time Series
+
+## 7-Section Conference Paper Outline
+1. Problem Formulation
+2. Model Specification
+3. Posterior Inference
+4. Methodological Comparison
+5. Empirical Validation
+6. Reproducible Pipeline
+7. Critical Limitations
+''';
+    const card = ResearchEvidenceCard(
+      number: 1,
+      title: 'Bayesian hierarchical priors stabilize seasonal components',
+      type: 'academic',
+      kind: 'fulltext',
+      authors: ['A. Researcher'],
+      year: 2025,
+      venue: 'Journal of Bayesian Time Series',
+      uri: 'https://doi.org/10.1000/bsts.2025.1',
+      fullText: 'Hierarchical priors stabilize seasonal components.',
+      score: 0.9,
+      credibility: 'عالية',
+    );
+
+    final result = await service.executePlan(
+      prompt: 'Bayesian Time Series Analysis',
+      plan: plan,
+      path: ResearchPath.academic,
+      depth: ResearchDepth.high,
+      keys: const ResearchKeys(groq: ['gsk-key-1', 'gsk-key-2']),
+      sources: const [],
+      evidenceCards: const [card],
+    );
+
+    final appendixC = result.text.indexOf('Appendix C');
+    final references = result.text.lastIndexOf('References');
+    expect(appendixC, greaterThan(-1));
+    expect(references, greaterThan(appendixC));
+    expect(result.text, contains('doi.org/10.1000/bsts.2025.1'));
+  });
 }
 
 const normalizerProfile = {
