@@ -30,6 +30,7 @@ dependencies:
   markdown: ^7.4.0
   pdf: ^3.11.1
   printing: ^5.13.2
+  gal: ^3.0.2
 dev_dependencies:
   flutter_test:
     sdk: flutter

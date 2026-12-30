@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:http/http.dart' as http;
 import '../features/math_sheet/math_sheet.dart';
+import '../models/answer_style.dart';
 import '../models/skill.dart';
 import '../services/offline_ai_service.dart';
 import '../storage/app_storage.dart';
@@ -39,6 +40,7 @@ class _SettingsPageState extends State<SettingsPage> {
   late TextEditingController researchOpenRouterCtrl;
   late TextEditingController researchTavilyCtrl;
   late TextEditingController instCtrl;
+  AnswerStyleSettings _answerStyle = const AnswerStyleSettings();
   late bool isDark;
   late bool _offlineGpuEnabled;
   late double chatFontSize;
@@ -77,6 +79,7 @@ class _SettingsPageState extends State<SettingsPage> {
       text: widget.settings['researchTavilyKeys'] ?? '',
     );
     instCtrl = TextEditingController(text: widget.settings['customInstruction']);
+    _answerStyle = AnswerStyleSettings.fromMap(widget.settings);
     isDark = widget.settings['isDark'] ?? true;
     _offlineGpuEnabled = widget.settings['offlineGpuEnabled'] ?? true;
     chatFontSize = ((widget.settings['chatFontSize'] as num?)?.toDouble() ?? 16.0).clamp(13.0, 22.0);
@@ -427,10 +430,46 @@ class _SettingsPageState extends State<SettingsPage> {
         researchOpenRouterCtrl.text.trim();
     widget.settings['researchTavilyKeys'] = researchTavilyCtrl.text.trim();
     widget.settings['customInstruction'] = instCtrl.text.trim();
+    widget.settings.addAll(_answerStyle.toMap());
     widget.settings['isDark'] = isDark;
     widget.settings['chatFontSize'] = chatFontSize;
     widget.settings['offlineGpuEnabled'] = _offlineGpuEnabled;
     await AppStorage.saveSettings(widget.settings);
+  }
+
+  void _updateAnswerStyle(AnswerStyleSettings next) {
+    setState(() => _answerStyle = next);
+    widget.settings.addAll(next.toMap());
+    unawaited(AppStorage.saveSettings(widget.settings));
+  }
+
+  Widget _answerStyleDropdown<T>({
+    required String label,
+    required T value,
+    required List<T> values,
+    required String Function(T value) labelOf,
+    required ValueChanged<T> onChanged,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: DropdownButtonFormField<T>(
+        key: ValueKey<String>('$T-${value.toString()}'),
+        initialValue: value,
+        isExpanded: true,
+        decoration: InputDecoration(
+          labelText: label,
+          border: const OutlineInputBorder(),
+          isDense: true,
+        ),
+        items: [
+          for (final item in values)
+            DropdownMenuItem<T>(value: item, child: Text(labelOf(item))),
+        ],
+        onChanged: (selected) {
+          if (selected != null) onChanged(selected);
+        },
+      ),
+    );
   }
 
   String _apiKeysSummary() {
@@ -679,7 +718,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
                 subtitle: Text(
-                  'شكل الورقة · اللغة · الخط · القالب · تصدير PDF',
+                  'شكل الورقة · اللغة · الخط · القالب · تصدير صورة PNG',
                   style: TextStyle(color: colorScheme.onSurfaceVariant),
                 ),
                 childrenPadding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
@@ -881,13 +920,69 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ),
             const SizedBox(height: 12),
-            TextField(
-              controller: instCtrl,
-              maxLines: 3,
-              decoration: const InputDecoration(
-                labelText: 'التعليمات المخصصة (Custom Instructions)',
-                hintText: 'مثال: اشرح بالعامية المصرية باختصار...',
-                border: OutlineInputBorder(),
+            Card(
+              color: colorScheme.surfaceContainerLow,
+              clipBehavior: Clip.antiAlias,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.tune_rounded, color: colorScheme.primary),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'طريقة الإجابة',
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'اختار لغة الرد لكل مجموعة مواد وأسلوب الشرح.',
+                      style: TextStyle(
+                        color: colorScheme.onSurfaceVariant,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    _answerStyleDropdown<ReplyLanguage>(
+                      label: 'المواد الإنجليزية (English / Math / Science / Computer)',
+                      value: _answerStyle.englishSubjects,
+                      values: ReplyLanguage.values,
+                      labelOf: (value) => value.label,
+                      onChanged: (value) =>
+                          _updateAnswerStyle(_answerStyle.copyWith(englishSubjects: value)),
+                    ),
+                    _answerStyleDropdown<ReplyLanguage>(
+                      label: 'المواد العربية (عربي / تاريخ / فلسفة)',
+                      value: _answerStyle.arabicSubjects,
+                      values: ReplyLanguage.values,
+                      labelOf: (value) => value.label,
+                      onChanged: (value) =>
+                          _updateAnswerStyle(_answerStyle.copyWith(arabicSubjects: value)),
+                    ),
+                    _answerStyleDropdown<ReplyLanguage>(
+                      label: 'الوضع العام (بدون مادة)',
+                      value: _answerStyle.generalMode,
+                      values: ReplyLanguage.values,
+                      labelOf: (value) => value.label,
+                      onChanged: (value) =>
+                          _updateAnswerStyle(_answerStyle.copyWith(generalMode: value)),
+                    ),
+                    _answerStyleDropdown<ExplanationStyle>(
+                      label: 'أسلوب الشرح',
+                      value: _answerStyle.explanation,
+                      values: ExplanationStyle.values,
+                      labelOf: (value) => value.label,
+                      onChanged: (value) =>
+                          _updateAnswerStyle(_answerStyle.copyWith(explanation: value)),
+                    ),
+                  ],
+                ),
               ),
             ),
             const SizedBox(height: 16),
