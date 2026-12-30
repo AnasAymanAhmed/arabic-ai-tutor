@@ -36,48 +36,150 @@ class ResearchTopicProfile {
   }
 
   factory ResearchTopicProfile.parse(String topic, String response) {
-    final start = response.indexOf('{');
-    final end = response.lastIndexOf('}');
-    if (start < 0 || end <= start) {
+    final decoded = _decodeMap(response);
+    if (decoded == null) {
       throw const FormatException('normalizer response is not JSON');
     }
-    final decoded = jsonDecode(response.substring(start, end + 1));
-    if (decoded is! Map) {
-      throw const FormatException('normalizer response is not an object');
+    return _fromMap(topic, decoded);
+  }
+
+  /// Lenient parser used as a secondary deterministic fallback.
+  ///
+  /// It first tries strict JSON, then recovers the known fields from a
+  /// malformed/quoted response. Returns `null` when nothing usable is found so
+  /// callers can fall back to [ResearchTopicProfile.fallback] without throwing.
+  static ResearchTopicProfile? tryParse(String topic, String response) {
+    try {
+      return ResearchTopicProfile.parse(topic, response);
+    } on Object {
+      // Fall through to the lenient field extractor.
     }
-    final subject = _read(decoded['subject']);
+    final decoded = _lenientMap(response);
+    if (decoded == null) return null;
+    try {
+      return _fromMap(topic, decoded);
+    } on Object {
+      return null;
+    }
+  }
+
+  static ResearchTopicProfile _fromMap(
+    String topic,
+    Map<dynamic, dynamic> decoded,
+  ) {
+    final rawSubject = _read(decoded['subject']);
     final subjectEn = _read(decoded['subject_en']);
     final keywords = _dedupe([
       ..._stringList(decoded['keywords']),
       ..._stringList(decoded['keywords_ar']),
       ..._stringList(decoded['keywords_en']),
     ]);
-    final queries = _dedupe([
-      ..._stringList(decoded['queries_ar']),
-      ..._stringList(decoded['queries_en']),
-      ..._stringList(decoded['queries']),
-    ]);
-    if (subject.isEmpty && keywords.isEmpty) {
+    final arabicQueries = _dedupe(_stringList(decoded['queries_ar']));
+    final englishQueries = _dedupe(_stringList(decoded['queries_en']));
+    final looseQueries = _dedupe(_stringList(decoded['queries']));
+    if (rawSubject.isEmpty &&
+        keywords.isEmpty &&
+        arabicQueries.isEmpty &&
+        englishQueries.isEmpty &&
+        looseQueries.isEmpty) {
       throw const FormatException('normalizer response has no topic');
     }
     final fallback = ResearchTopicProfile.fallback(
-      subject.isNotEmpty ? subject : topic,
+      rawSubject.isNotEmpty ? rawSubject : topic,
+    );
+    final subject = _cleanSubject(
+      rawSubject.isNotEmpty ? rawSubject : fallback.subject,
     );
     final effectiveKeywords = keywords.isEmpty ? fallback.keywords : keywords;
-    final effectiveQueries = queries.isEmpty
-        ? [...fallback.queries]
-        : queries;
-    if (effectiveQueries.every((query) => !_hasLatin(query)) &&
-        subjectEn.isNotEmpty) {
-      effectiveQueries.add(subjectEn);
+    final effectiveArabic = arabicQueries.length >= 2
+        ? arabicQueries
+        : _dedupe([...arabicQueries, ...fallback.queries]);
+    final effectiveEnglish = englishQueries.length >= 2
+        ? englishQueries
+        : _dedupe([
+            ...englishQueries,
+            if (subjectEn.isNotEmpty) ...[
+              '$subjectEn academic study',
+              '$subjectEn theoretical formulation',
+            ],
+            ...fallback.queries.where(_hasLatin),
+          ]);
+    final queries = _dedupe([
+      ...effectiveArabic,
+      ...effectiveEnglish,
+      ...looseQueries,
+    ]);
+    if (queries.isEmpty) {
+      queries.addAll(fallback.queries);
+    }
+    if (queries.every((query) => !_hasLatin(query)) && subjectEn.isNotEmpty) {
+      queries.add(subjectEn);
     }
     return ResearchTopicProfile(
       topic: topic.trim(),
-      subject: subject.isNotEmpty ? subject : fallback.subject,
+      subject: subject.isEmpty ? fallback.subject : subject,
       keywords: effectiveKeywords.take(10).toList(growable: false),
-      queries: effectiveQueries.take(6).toList(growable: false),
+      queries: queries.take(8).toList(growable: false),
       normalized: true,
     );
+  }
+
+  static Map<dynamic, dynamic>? _decodeMap(String response) {
+    final start = response.indexOf('{');
+    final end = response.lastIndexOf('}');
+    if (start < 0 || end <= start) return null;
+    try {
+      final decoded = jsonDecode(response.substring(start, end + 1));
+      return decoded is Map ? decoded : null;
+    } on Object {
+      return null;
+    }
+  }
+
+  static Map<dynamic, dynamic>? _lenientMap(String response) {
+    String? field(String name) {
+      final match = RegExp(
+        '["\']?$name["\']?\\s*[:=]\\s*"([^"]*)"',
+        caseSensitive: false,
+      ).firstMatch(response);
+      return match?.group(1);
+    }
+
+    List<String> listField(String name) {
+      final match = RegExp(
+        '["\']?$name["\']?\\s*[:=]\\s*\\[([^\\]]*)\\]',
+        caseSensitive: false,
+        dotAll: true,
+      ).firstMatch(response);
+      if (match == null) return const [];
+      return RegExp(
+        r'"([^"]*)"',
+      ).allMatches(match.group(1)!).map((item) => item.group(1)!).toList();
+    }
+
+    final map = <String, Object?>{
+      'subject': field('subject'),
+      'subject_en': field('subject_en'),
+      'keywords': listField('keywords'),
+      'queries_ar': listField('queries_ar'),
+      'queries_en': listField('queries_en'),
+      'queries': listField('queries'),
+    };
+    final hasAny = map.values.any(
+      (value) => value is List ? value.isNotEmpty : _read(value).isNotEmpty,
+    );
+    return hasAny ? map : null;
+  }
+
+  /// Strips casual request filler ("عايز أعرف عن", "tell me about") from the
+  /// normalized subject while preserving the technical terms.
+  static String _cleanSubject(String value) {
+    final cleaned = value.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (cleaned.isEmpty) return cleaned;
+    final keywords = _fallbackKeywords(cleaned);
+    if (keywords.isEmpty) return cleaned;
+    final joined = keywords.join(' ').trim();
+    return joined.length >= 3 ? joined : cleaned;
   }
 
   /// Lenient relevance test: a result survives when its title or abstract

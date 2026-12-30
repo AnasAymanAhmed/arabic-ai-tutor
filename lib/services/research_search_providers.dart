@@ -7,15 +7,87 @@ import '../models/research_evidence_drawer.dart';
 import '../models/research_topic_profile.dart';
 import '../utils/research_text.dart';
 
+class SearchQueryStat {
+  final String query;
+  final String channel;
+  final int rawCount;
+
+  const SearchQueryStat({
+    required this.query,
+    required this.channel,
+    required this.rawCount,
+  });
+
+  Map<String, dynamic> toJson() => {
+    'query': query,
+    'channel': channel,
+    'raw': rawCount,
+  };
+
+  factory SearchQueryStat.fromJson(Map<String, dynamic> json) =>
+      SearchQueryStat(
+        query: json['query']?.toString() ?? '',
+        channel: json['channel']?.toString() ?? '',
+        rawCount: (json['raw'] as num?)?.toInt() ?? 0,
+      );
+}
+
+/// Deterministic audit trail of what the retrieval layer actually executed.
+class SearchProtocolStats {
+  final List<SearchQueryStat> queryStats;
+  final int rawRecords;
+  final int deduplicatedRecords;
+  final int acceptedRecords;
+
+  const SearchProtocolStats({
+    this.queryStats = const [],
+    this.rawRecords = 0,
+    this.deduplicatedRecords = 0,
+    this.acceptedRecords = 0,
+  });
+
+  static const empty = SearchProtocolStats();
+
+  Map<String, int> get channelCounts {
+    final counts = <String, int>{};
+    for (final stat in queryStats) {
+      counts[stat.channel] = (counts[stat.channel] ?? 0) + stat.rawCount;
+    }
+    return counts;
+  }
+
+  Map<String, dynamic> toJson() => {
+    'queryStats': queryStats.map((stat) => stat.toJson()).toList(),
+    'rawRecords': rawRecords,
+    'deduplicatedRecords': deduplicatedRecords,
+    'acceptedRecords': acceptedRecords,
+  };
+
+  factory SearchProtocolStats.fromJson(Map<String, dynamic> json) =>
+      SearchProtocolStats(
+        queryStats: [
+          for (final item in (json['queryStats'] as List? ?? const []))
+            if (item is Map)
+              SearchQueryStat.fromJson(Map<String, dynamic>.from(item)),
+        ],
+        rawRecords: (json['rawRecords'] as num?)?.toInt() ?? 0,
+        deduplicatedRecords:
+            (json['deduplicatedRecords'] as num?)?.toInt() ?? 0,
+        acceptedRecords: (json['acceptedRecords'] as num?)?.toInt() ?? 0,
+      );
+}
+
 class ResearchSearchResults {
   final List<ResearchEvidenceCard> sources;
   final List<String> errors;
   final List<String> queries;
+  final SearchProtocolStats? stats;
 
   const ResearchSearchResults({
     this.sources = const [],
     this.errors = const [],
     this.queries = const [],
+    this.stats,
   });
 
   String get evidence => [
@@ -191,6 +263,13 @@ class ReferenceCurator {
     return score;
   }
 
+  static int _sourceTier(ResearchEvidenceCard card) => switch (card.type) {
+    'academic' => 0,
+    'official' => 1,
+    'file' => 2,
+    _ => 3,
+  };
+
   /// Drops short/duplicate references, preferring keyword-relevant copies.
   /// Local file extracts are exempt from the title-length rule because their
   /// titles are generated from the uploaded filename.
@@ -200,6 +279,7 @@ class ReferenceCurator {
     int? limit,
     bool requireVerifiableMetadata = false,
     bool requireMethodologicalRelevance = false,
+    bool rankByQuality = false,
   }) {
     final candidates = <({ResearchEvidenceCard card, int index})>[];
     var index = 0;
@@ -221,6 +301,19 @@ class ReferenceCurator {
           topicProfile,
         ).compareTo(relevanceScore(a.card, topicProfile));
         return byRelevance != 0 ? byRelevance : a.index.compareTo(b.index);
+      });
+    }
+    if (rankByQuality) {
+      candidates.sort((a, b) {
+        final byTier = _sourceTier(a.card).compareTo(_sourceTier(b.card));
+        if (byTier != 0) return byTier;
+        final byCitations = (b.card.citationCount ?? -1).compareTo(
+          a.card.citationCount ?? -1,
+        );
+        if (byCitations != 0) return byCitations;
+        final byYear = (b.card.year ?? 0).compareTo(a.card.year ?? 0);
+        if (byYear != 0) return byYear;
+        return a.index.compareTo(b.index);
       });
     }
     final curated = <ResearchEvidenceCard>[];
@@ -351,6 +444,7 @@ class ResearchSearchProviders {
     bool includeOpenAlex = true,
     bool includeGoogle = true,
     bool snowball = false,
+    bool academicHigh = false,
     void Function(String stage)? onProgress,
   }) async {
     final queries = _uniqueQueries(
@@ -359,11 +453,23 @@ class ResearchSearchProviders {
     );
     final sources = <ResearchEvidenceCard>[];
     final errors = <String>[];
-    final taskFactories = <Future<List<ResearchEvidenceCard>> Function()>[];
+    final queryStats = <SearchQueryStat>[];
+    final tasks =
+        <
+          ({
+            String query,
+            String channel,
+            Future<List<ResearchEvidenceCard>> Function() run,
+          })
+        >[];
 
     if (includeTavily && tavilyKeys.isNotEmpty) {
-      final requestCount = (targetCards / 4).ceil().clamp(2, 7);
-      final perRequest = (targetCards / requestCount).ceil().clamp(3, 8);
+      final requestCount = academicHigh
+          ? queries.length.clamp(2, 8)
+          : (targetCards / 4).ceil().clamp(2, 7);
+      final perRequest = academicHigh
+          ? 6
+          : (targetCards / requestCount).ceil().clamp(3, 8);
       onProgress?.call(
         '🔎 Tavily (advanced): $requestCount استعلامات موزعة على '
         '${tavilyKeys.length} مفتاح',
@@ -371,34 +477,47 @@ class ResearchSearchProviders {
       for (var index = 0; index < requestCount; index++) {
         final profile = _tavilyProfiles[index % _tavilyProfiles.length];
         final query = queries[index % queries.length];
-        taskFactories.add(
-          () => _tavilySpecialty(
+        final fullQuery = profile.querySuffix == null
+            ? query
+            : '$query ${profile.querySuffix}';
+        tasks.add((
+          query: fullQuery,
+          channel: 'tavily',
+          run: () => _tavilySpecialty(
             key: tavilyKeys[index % tavilyKeys.length],
-            query: profile.querySuffix == null
-                ? query
-                : '$query ${profile.querySuffix}',
+            query: fullQuery,
             maxResults: perRequest,
             profile: profile,
             topicProfile: topicProfile,
             deep: deep,
             errors: errors,
           ),
-        );
+        ));
       }
     }
 
     if (includeOpenAlex) {
-      final openAlexQueries = queries.take(deep ? 3 : 2).toList();
-      onProgress?.call('🏛️ OpenAlex: ${openAlexQueries.length} استعلامات أكاديمية');
+      final openAlexQueries = queries
+          .take(academicHigh ? 6 : (deep ? 3 : 2))
+          .toList();
+      onProgress?.call(
+        '🏛️ OpenAlex: ${openAlexQueries.length} استعلامات أكاديمية',
+      );
       for (final query in openAlexQueries) {
-        taskFactories.add(
-          () => _searchOpenAlex(
+        tasks.add((
+          query: query,
+          channel: 'openalex',
+          run: () => _searchOpenAlex(
             query,
-            (perPage: (targetCards / openAlexQueries.length).ceil().clamp(4, 8)),
+            (
+              perPage: academicHigh
+                  ? 10
+                  : (targetCards / openAlexQueries.length).ceil().clamp(4, 8),
+            ),
             errors,
             topicProfile,
           ),
-        );
+        ));
       }
     }
 
@@ -415,33 +534,43 @@ class ResearchSearchProviders {
           ...googleKeys.skip(index % googleKeys.length),
           ...googleKeys.take(index % googleKeys.length),
         ];
-        taskFactories.add(
-          () => _searchGoogle(
-            query,
-            rotatedKeys,
-            errors,
-            topicProfile,
-          ),
-        );
+        tasks.add((
+          query: query,
+          channel: 'google',
+          run: () => _searchGoogle(query, rotatedKeys, errors, topicProfile),
+        ));
       }
     }
 
     const maxConcurrency = 4;
     const perRequestTimeout = Duration(seconds: 25);
-    for (var start = 0; start < taskFactories.length; start += maxConcurrency) {
-      final end = (start + maxConcurrency).clamp(0, taskFactories.length);
-      final batch = taskFactories.sublist(start, end);
+    for (var start = 0; start < tasks.length; start += maxConcurrency) {
+      final end = (start + maxConcurrency).clamp(0, tasks.length);
+      final batch = tasks.sublist(start, end);
       final batchResults = await Future.wait([
-        for (final runTask in batch)
-          runTask().timeout(
-            perRequestTimeout,
-            onTimeout: () {
-              errors.add(
-                'Source request timed out after ${perRequestTimeout.inSeconds}s',
-              );
-              return const <ResearchEvidenceCard>[];
-            },
-          ),
+        for (final task in batch)
+          task
+              .run()
+              .timeout(
+                perRequestTimeout,
+                onTimeout: () {
+                  errors.add(
+                    'Source request timed out after '
+                    '${perRequestTimeout.inSeconds}s',
+                  );
+                  return const <ResearchEvidenceCard>[];
+                },
+              )
+              .then((cards) {
+                queryStats.add(
+                  SearchQueryStat(
+                    query: task.query,
+                    channel: task.channel,
+                    rawCount: cards.length,
+                  ),
+                );
+                return cards;
+              }),
       ]);
       for (final result in batchResults) {
         sources.addAll(result);
@@ -454,7 +583,7 @@ class ResearchSearchProviders {
         final id = source.openAlexId;
         if (id == null || id.isEmpty || !seenSeeds.add(id)) continue;
         seeds.add(source);
-        if (seeds.length >= 5) break;
+        if (seeds.length >= (academicHigh ? 8 : 5)) break;
       }
       if (seeds.isNotEmpty) {
         onProgress?.call(
@@ -465,6 +594,14 @@ class ResearchSearchProviders {
           seeds: seeds,
           errors: errors,
           topicProfile: topicProfile,
+          perPass: academicHigh ? 8 : 6,
+        );
+        queryStats.add(
+          SearchQueryStat(
+            query: 'citation snowball (${seeds.length} seeds)',
+            channel: 'snowball',
+            rawCount: linked.length,
+          ),
         );
         if (linked.isNotEmpty) {
           sources.addAll(linked);
@@ -479,6 +616,7 @@ class ResearchSearchProviders {
       sources,
       topicProfile: topicProfile,
       limit: targetCards * 2,
+      rankByQuality: academicHigh,
     );
     return ResearchSearchResults(
       sources: [
@@ -487,6 +625,12 @@ class ResearchSearchProviders {
       ],
       errors: errors.toSet().toList(growable: false),
       queries: queries,
+      stats: SearchProtocolStats(
+        queryStats: List.unmodifiable(queryStats),
+        rawRecords: sources.length,
+        deduplicatedRecords: unique.length,
+        acceptedRecords: unique.length,
+      ),
     );
   }
 

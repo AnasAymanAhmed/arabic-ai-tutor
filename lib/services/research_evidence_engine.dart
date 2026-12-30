@@ -366,6 +366,7 @@ class ResearchPackage {
   final int round;
   final List<String> queries;
   final List<String> errors;
+  final SearchProtocolStats? protocolStats;
 
   const ResearchPackage({
     required this.plan,
@@ -376,6 +377,7 @@ class ResearchPackage {
     this.round = 1,
     this.queries = const [],
     this.errors = const [],
+    this.protocolStats,
   });
 
   int get fullTextCount => cards.where((card) => card.hasFullText).length;
@@ -397,6 +399,7 @@ class ResearchPackage {
     int? round,
     List<String>? queries,
     List<String>? errors,
+    SearchProtocolStats? protocolStats,
   }) => ResearchPackage(
     plan: plan ?? this.plan,
     cards: cards ?? this.cards,
@@ -406,6 +409,7 @@ class ResearchPackage {
     round: round ?? this.round,
     queries: queries ?? this.queries,
     errors: errors ?? this.errors,
+    protocolStats: protocolStats ?? this.protocolStats,
   );
 
   List<ResearchChapter> assignCards() {
@@ -471,6 +475,7 @@ class ResearchPackage {
     'round': round,
     'queries': queries,
     'errors': errors,
+    if (protocolStats != null) 'protocolStats': protocolStats!.toJson(),
   };
 
   factory ResearchPackage.fromJson(Map value) => ResearchPackage(
@@ -492,6 +497,11 @@ class ResearchPackage {
     round: value['round'] as int? ?? 1,
     queries: (value['queries'] as List?)?.whereType<String>().toList() ?? const [],
     errors: (value['errors'] as List?)?.whereType<String>().toList() ?? const [],
+    protocolStats: value['protocolStats'] is Map
+        ? SearchProtocolStats.fromJson(
+            (value['protocolStats'] as Map).cast<String, dynamic>(),
+          )
+        : null,
   );
 
   static String _shorten(String text, int limit) {
@@ -834,11 +844,13 @@ class EvidenceCollection {
   final List<ResearchEvidenceCard> cards;
   final List<String> errors;
   final List<String> queries;
+  final SearchProtocolStats? stats;
 
   const EvidenceCollection({
     this.cards = const [],
     this.errors = const [],
     this.queries = const [],
+    this.stats,
   });
 }
 
@@ -866,6 +878,7 @@ class EvidenceCollector {
     bool includeGoogle = true,
     bool snowball = false,
     bool strictAcademic = false,
+    bool academicHigh = false,
     List<ChatAttachment> attachments = const [],
     List<ResearchEvidenceCard> existingCards = const [],
     void Function(String stage)? onProgress,
@@ -884,6 +897,7 @@ class EvidenceCollector {
       includeOpenAlex: includeOpenAlex,
       includeGoogle: includeGoogle,
       snowball: snowball,
+      academicHigh: academicHigh,
       onProgress: onProgress,
     );
     final profile = topicProfile;
@@ -934,6 +948,14 @@ class EvidenceCollector {
       unique.add(evaluator.evaluate(card));
     }
     unique.sort((a, b) {
+      if (academicHigh) {
+        final byTier = _qualityTier(a).compareTo(_qualityTier(b));
+        if (byTier != 0) return byTier;
+        final byCitations = (b.citationCount ?? -1).compareTo(
+          a.citationCount ?? -1,
+        );
+        if (byCitations != 0) return byCitations;
+      }
       final byScore = b.score.compareTo(a.score);
       if (byScore != 0) return byScore;
       return (b.year ?? 0).compareTo(a.year ?? 0);
@@ -956,8 +978,16 @@ class EvidenceCollector {
       cards: drawer.cards,
       errors: results.errors,
       queries: results.queries,
+      stats: results.stats,
     );
   }
+
+  static int _qualityTier(ResearchEvidenceCard card) => switch (card.type) {
+    'academic' => 0,
+    'official' => 1,
+    'file' => 2,
+    _ => 3,
+  };
 
   List<ResearchEvidenceCard> _pdfCards(List<ChatAttachment> attachments) {
     final cards = <ResearchEvidenceCard>[];
@@ -1030,6 +1060,7 @@ class AdaptiveResearcher {
     bool includeGoogle = true,
     bool snowball = false,
     bool strictAcademic = false,
+    bool academicHigh = false,
     void Function(String stage)? onProgress,
   }) async {
     final subject = topicProfile?.subject ?? topic;
@@ -1093,6 +1124,7 @@ class AdaptiveResearcher {
       includeGoogle: includeGoogle,
       snowball: snowball,
       strictAcademic: strictAcademic,
+      academicHigh: academicHigh,
       attachments: attachments,
       existingCards: package.cards,
       onProgress: onProgress,
@@ -1271,6 +1303,56 @@ class ResearchPlanner {
       );
     }
     return questions.take(6).toList(growable: false);
+  }
+
+  /// Expanded retrieval strings for Academic HIGH.
+  ///
+  /// Research questions stay at four; this method turns the topic into the
+  /// 10 specialised queries that a systematic review would actually run.
+  List<String> buildSearchQueries({
+    required String topic,
+    required String pathName,
+    String depthName = 'medium',
+    required CurriculumMatch? curriculum,
+    List<ResearchQuestion> questions = const [],
+  }) {
+    if (pathName == 'academic' && depthName == 'high') {
+      if (isEnglishText(topic)) {
+        return [
+          '$topic systematic review meta-analysis',
+          '$topic foundational classical papers seminal works',
+          '$topic mathematical formulation state-space equations',
+          '$topic Bayesian inference MCMC HMC variational inference',
+          '$topic identifiability prior sensitivity analysis',
+          '$topic benchmark datasets time series forecasting',
+          '$topic evaluation metrics CRPS ELPD-LOO MASE coverage',
+          '$topic negative results replication failure limitations',
+          '$topic recent advances 2024 2025 2026',
+          '$topic reproducible code software implementation',
+        ];
+      }
+      return [
+        'مراجعة منهجية وتحليل بعدي (meta-analysis) لـ«$topic»',
+        'الأعمال التأسيسية والكلاسيكية والمراجع الأساسية في «$topic»',
+        'الصياغة الرياضية ومعادلات فضاء الحالة في «$topic»',
+        'الاستدلال البايزي MCMC وHMC والاستدلال التبايني في «$topic»',
+        'قابلية التحديد وحساسية التوزيعات القبلية في «$topic»',
+        'مجموعات البيانات المعيارية وبيانات السلاسل الزمنية في «$topic»',
+        'مقاييس التقييم CRPS وELPD-LOO وMASE وتغطية الفترات في «$topic»',
+        'النتائج السلبية وفشل التكرار والقيود المنهجية في «$topic»',
+        'أحدث التطورات 2024 2025 2026 في «$topic»',
+        'الكود والبرمجيات القابلة لإعادة الإنتاج في «$topic»',
+      ];
+    }
+    final source = questions.isNotEmpty
+        ? questions
+        : buildQuestions(
+            topic: topic,
+            pathName: pathName,
+            depthName: depthName,
+            curriculum: curriculum,
+          );
+    return source.map((question) => question.text).toList(growable: false);
   }
 
   Future<ResearchPlan> build({

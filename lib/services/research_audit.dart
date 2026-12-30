@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import '../models/research_evidence_drawer.dart';
 import 'research_evidence_engine.dart';
 import 'research_integrity_validator.dart';
@@ -19,12 +21,18 @@ class EvidenceMatrixRow {
   final List<int> sourceNumbers;
   final String status;
   final String basis;
+  final String evidenceType;
+  final int? sourceYear;
+  final String? venue;
 
   const EvidenceMatrixRow({
     required this.claim,
     required this.sourceNumbers,
     required this.status,
     required this.basis,
+    this.evidenceType = 'theoretical',
+    this.sourceYear,
+    this.venue,
   });
 
   String get tag => '[$status]';
@@ -67,10 +75,10 @@ class EvidenceMatrix {
     buffer.writeln();
     buffer.writeln(
       isEnglish
-          ? '| ID | Core Claim | Sources | Status | Evidence Basis |'
-          : '| المعرف | الادعاء المحوري | المصادر | الحالة | أساس الدليل |',
+          ? '| ID | Core Claim | Sources | Status | Type | Year | Venue | Evidence Basis |'
+          : '| المعرف | الادعاء المحوري | المصادر | الحالة | النوع | السنة | دور النشر | أساس الدليل |',
     );
-    buffer.writeln('| --- | --- | --- | --- | --- |');
+    buffer.writeln('| --- | --- | --- | --- | --- | ---: | --- | --- |');
     for (var i = 0; i < rows.length; i++) {
       final row = rows[i];
       final sources = row.sourceNumbers.isEmpty
@@ -78,9 +86,18 @@ class EvidenceMatrix {
           : row.sourceNumbers.map((n) => '[$n]').join(', ');
       buffer.writeln(
         '| C${i + 1} | ${_cell(row.claim)} | $sources | ${row.tag} '
-        '| ${_cell(row.basis)} |',
+        '| ${row.evidenceType} | ${row.sourceYear ?? '—'} '
+        '| ${_cell(row.venue ?? '—')} | ${_cell(row.basis)} |',
       );
     }
+    buffer.writeln();
+    buffer.writeln(
+      isEnglish
+          ? '**Unresolved claims (open research gaps):** '
+                '${unresolvedClaims.isEmpty ? 'none.' : unresolvedClaims.join('; ')}'
+          : '**الادعاءات غير المحلولة (الفجوات البحثية المفتوحة):** '
+                '${unresolvedClaims.isEmpty ? 'لا يوجد.' : unresolvedClaims.join('؛ ')}',
+    );
     buffer.writeln();
     buffer.writeln(
       isEnglish
@@ -196,6 +213,9 @@ class EvidenceMatrixBuilder {
           sourceNumbers: top.map((match) => match.card.number).toList(),
           status: status,
           basis: basis,
+          evidenceType: _evidenceType(top.isEmpty ? null : top.first.card),
+          sourceYear: top.isEmpty ? null : top.first.card.year,
+          venue: top.isEmpty ? null : top.first.card.venue,
         ),
       );
     }
@@ -286,6 +306,22 @@ class EvidenceMatrixBuilder {
       gapValidation: gapSummary,
       noveltyBoundaries: noveltyBoundaries,
     );
+  }
+
+  static String _evidenceType(ResearchEvidenceCard? card) {
+    if (card == null) return 'theoretical';
+    final text = '${card.title} ${card.abstractText ?? ''}'.toLowerCase();
+    if (RegExp(
+      r'review|survey|meta[- ]analysis|systematic',
+    ).hasMatch(text)) {
+      return 'review';
+    }
+    if (RegExp(
+      r'experiment|dataset|benchmark|empirical|evaluation|results',
+    ).hasMatch(text)) {
+      return 'empirical';
+    }
+    return 'theoretical';
   }
 
   static List<({ResearchEvidenceCard card, double overlap})> _matchCards(
@@ -794,5 +830,129 @@ class ResearchIntegrityAuditor {
                 'methodological signals found.',
             evidence: evidence,
           );
+  }
+}
+
+
+/// Deterministic source-quality gate for Academic HIGH.
+class SourceQualityResult {
+  final String status;
+  final double peerRatio;
+  final double recentRatio;
+  final double maxVenueShare;
+  final List<String> reasonsEn;
+  final List<String> reasonsAr;
+
+  const SourceQualityResult({
+    required this.status,
+    required this.peerRatio,
+    required this.recentRatio,
+    required this.maxVenueShare,
+    required this.reasonsEn,
+    required this.reasonsAr,
+  });
+
+  bool get passed => status == 'PASS';
+
+  String get summaryEn => reasonsEn.join(' ');
+  String get summaryAr => reasonsAr.join(' ');
+}
+
+class SourceQualityAudit {
+  const SourceQualityAudit();
+
+  SourceQualityResult audit(
+    List<ResearchEvidenceCard> cards, {
+    int? currentYear,
+  }) {
+    final year = currentYear ?? DateTime.now().year;
+    final total = cards.length;
+    if (total == 0) {
+      return const SourceQualityResult(
+        status: 'FAIL',
+        peerRatio: 0,
+        recentRatio: 0,
+        maxVenueShare: 0,
+        reasonsEn: ['No sources were retrieved, so no evidence can be audited.'],
+        reasonsAr: ['لم يُستورد أي مصدر، فلا يمكن تدقيق أي دليل.'],
+      );
+    }
+    var peer = 0;
+    var recent = 0;
+    final venues = <String, int>{};
+    for (final card in cards) {
+      if (card.type == 'academic' ||
+          card.type == 'official' ||
+          card.type == 'file') {
+        peer++;
+      }
+      if (card.year != null && card.year! >= year - 5) recent++;
+      final venue = (card.venue ?? '').trim().toLowerCase();
+      if (venue.isNotEmpty) venues[venue] = (venues[venue] ?? 0) + 1;
+    }
+    final peerRatio = peer / total;
+    final recentRatio = recent / total;
+    final maxVenueShare = venues.isEmpty
+        ? 0.0
+        : venues.values.reduce(math.max) / total;
+    final reasonsEn = <String>[];
+    final reasonsAr = <String>[];
+    var status = 'PASS';
+
+    void fail(String en, String ar) {
+      status = 'FAIL';
+      reasonsEn.add(en);
+      reasonsAr.add(ar);
+    }
+
+    void warn(String en, String ar) {
+      if (status == 'PASS') status = 'WARN';
+      reasonsEn.add(en);
+      reasonsAr.add(ar);
+    }
+
+    if (peerRatio < 0.4) {
+      fail(
+        'Peer-reviewed/official share is ${(peerRatio * 100).round()}% '
+        '(below the 40% hard floor).',
+        'نسبة المصادر المحكّمة/الرسمية ${(peerRatio * 100).round()}% '
+        '(أقل من الحد الأدنى الصارم 40%).',
+      );
+    } else if (peerRatio < 0.6) {
+      warn(
+        'Peer-reviewed/official share is ${(peerRatio * 100).round()}% '
+        '(target: at least 60%).',
+        'نسبة المصادر المحكّمة/الرسمية ${(peerRatio * 100).round()}% '
+        '(المستهدف: 60% على الأقل).',
+      );
+    }
+    if (recentRatio < 0.4) {
+      warn(
+        'Only ${(recentRatio * 100).round()}% of sources were published in '
+        'the last five years (target: at least 40%).',
+        'فقط ${(recentRatio * 100).round()}% من المصادر نُشرت خلال آخر خمس '
+        'سنوات (المستهدف: 40% على الأقل).',
+      );
+    }
+    if (maxVenueShare > 0.4) {
+      warn(
+        'A single venue/publisher accounts for '
+        '${(maxVenueShare * 100).round()}% of sources (limit: 40%).',
+        'دور نشر/ناشر واحد يمثل ${(maxVenueShare * 100).round()}% من المصادر '
+        '(الحد: 40%).',
+      );
+    }
+    if (reasonsEn.isEmpty) {
+      reasonsEn.add('All source-quality thresholds are satisfied.');
+      reasonsAr.add('كل عتبات جودة المصادر مستوفاة.');
+    }
+    return SourceQualityResult(
+      status: status,
+      peerRatio: peerRatio,
+      recentRatio: recentRatio,
+      maxVenueShare: maxVenueShare,
+      reasonsEn: List.unmodifiable(reasonsEn),
+      reasonsAr: List.unmodifiable(reasonsAr),
+    );
   }
 }
