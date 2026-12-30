@@ -465,4 +465,181 @@ model {
       expect(summary, contains('ESS = 5000'));
     });
   });
+
+  group('state-space matrix integrity', () {
+    const blockDiagonalSectionSix = '''```python
+import numpy as np
+import pymc as pm
+import pytensor.tensor as pt
+from pytensor import scan
+
+trend_dim = 2
+p = 4
+F_mat = np.zeros((p, p))
+F_mat[0, 0] = 1.0  # level
+F_mat[1, 1] = 1.0  # slope
+F_mat[2, 2] = 1.0  # seasonal lag 1
+F_mat[3, 2] = 1.0  # seasonal lag 2
+R_mat = np.eye(p)
+Q_cov = np.eye(p)
+sigma_e = pm.HalfNormal("sigma_e", sigma=1.0)
+y = np.zeros(24)
+
+with pm.Model() as model:
+    def step(state):
+        return F_mat @ state
+    states, _ = scan(fn=step, outputs_info=pt.zeros(p), n_steps=y.shape[0])
+    mu = states[:, 0] + sigma_e * 0.0 + Q_cov[0, 0] * 0.0 + R_mat[0, 0] * 0.0
+    y_obs = pm.Normal("y_obs", mu=mu, sigma=sigma_e, observed=y)
+```''';
+
+    test('passes a block-diagonal F_mat with matching dimensions', () {
+      final result =
+          validator.auditStateSpaceMatrix(blockDiagonalSectionSix);
+      expect(result.applicable, isTrue);
+      expect(result.passed, isTrue, reason: result.issues.join('; '));
+      expect(result.status, 'PASS');
+      expect(result.evidenceReason, contains('trend block=0..1'));
+    });
+
+    test('fails when a seasonal row mixes in the trend block', () {
+      final result = validator.auditStateSpaceMatrix('''```python
+import numpy as np
+import pymc as pm
+import pytensor.tensor as pt
+from pytensor import scan
+trend_dim = 2
+p = 4
+F_mat = np.zeros((p, p))
+F_mat[0, 0] = 1.0
+F_mat[1, 1] = 1.0
+F_mat[2, 1] = 1.0  # seasonal row points into the trend block
+F_mat[3, 2] = 1.0
+R_mat = np.eye(p)
+Q_cov = np.eye(p)
+sigma_e = pm.HalfNormal("sigma_e", sigma=1.0)
+y = np.zeros(24)
+with pm.Model() as model:
+    def step(state):
+        return F_mat @ state
+    states, _ = scan(fn=step, outputs_info=pt.zeros(p), n_steps=y.shape[0])
+    mu = states[:, 0] + sigma_e * 0.0
+    y_obs = pm.Normal("y_obs", mu=mu, sigma=sigma_e, observed=y)
+```''');
+      expect(result.applicable, isTrue);
+      expect(result.passed, isFalse);
+      expect(result.issues.join(' '), contains('block-diagonal'));
+      expect(result.issues.join(' '), contains('F=1 mixing'));
+    });
+
+    test('fails when the trend indicator is placed in a seasonal row', () {
+      final result = validator.auditStateSpaceMatrix('''```python
+import numpy as np
+import pymc as pm
+import pytensor.tensor as pt
+from pytensor import scan
+trend_dim = 2
+p = 4
+F_mat = np.zeros((p, p))
+F_mat[0, 0] = 1.0
+F_mat[1, 1] = 1.0
+F_mat[2, 0] = 1.0  # trend F=1 leaking into a seasonal row
+F_mat[3, 2] = 1.0
+R_mat = np.eye(p)
+Q_cov = np.eye(p)
+sigma_e = pm.HalfNormal("sigma_e", sigma=1.0)
+y = np.zeros(24)
+with pm.Model() as model:
+    def step(state):
+        return F_mat @ state
+    states, _ = scan(fn=step, outputs_info=pt.zeros(p), n_steps=y.shape[0])
+    mu = states[:, 0] + sigma_e * 0.0
+    y_obs = pm.Normal("y_obs", mu=mu, sigma=sigma_e, observed=y)
+```''');
+      expect(result.passed, isFalse);
+      expect(result.issues.join(' '), contains('trend block'));
+    });
+
+    test('fails when Q_cov dimension does not match the state dimension', () {
+      final result = validator.auditStateSpaceMatrix('''```python
+import numpy as np
+import pymc as pm
+import pytensor.tensor as pt
+from pytensor import scan
+trend_dim = 2
+p = 4
+F_mat = np.zeros((p, p))
+F_mat[0, 0] = 1.0
+F_mat[1, 1] = 1.0
+F_mat[2, 2] = 1.0
+F_mat[3, 2] = 1.0
+R_mat = np.eye(p)
+Q_cov = np.eye(3)
+sigma_e = pm.HalfNormal("sigma_e", sigma=1.0)
+y = np.zeros(24)
+with pm.Model() as model:
+    def step(state):
+        return F_mat @ state
+    states, _ = scan(fn=step, outputs_info=pt.zeros(p), n_steps=y.shape[0])
+    mu = states[:, 0] + sigma_e * 0.0
+    y_obs = pm.Normal("y_obs", mu=mu, sigma=sigma_e, observed=y)
+```''');
+      expect(result.passed, isFalse);
+      expect(result.issues.join(' '), contains('Q_cov dimension 3'));
+    });
+
+    test('detects mixing inside a literal np.array F_mat', () {
+      final result = validator.auditStateSpaceMatrix('''```python
+import numpy as np
+import pymc as pm
+import pytensor.tensor as pt
+from pytensor import scan
+trend_dim = 2
+F_mat = np.array([
+    [1.0, 1.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 1.0, 1.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+])
+sigma_e = pm.HalfNormal("sigma_e", sigma=1.0)
+y = np.zeros(24)
+with pm.Model() as model:
+    def step(state):
+        return F_mat @ state
+    states, _ = scan(fn=step, outputs_info=pt.zeros(4), n_steps=y.shape[0])
+    mu = states[:, 0] + sigma_e * 0.0
+    y_obs = pm.Normal("y_obs", mu=mu, sigma=sigma_e, observed=y)
+```''');
+      expect(result.applicable, isTrue);
+      expect(result.passed, isFalse);
+      expect(result.issues.join(' '), contains('F_mat[2,1]'));
+    });
+
+    test('is N/A when no F_mat is declared', () {
+      final result = validator.auditStateSpaceMatrix(passingPyMCSectionSix);
+      expect(result.applicable, isFalse);
+      expect(result.status, 'N/A');
+    });
+
+    test('adds a state-space row to the integrity summary', () {
+      final citations = validator.auditCitations(
+        text: 'Claim [Verified] [1].',
+        matrix: matrixWith(),
+        sourceCount: 1,
+      );
+      final equation = validator.auditEquationCode(
+        sectionTwo: passingSectionTwo,
+        sectionSix: blockDiagonalSectionSix,
+      );
+      final summary = validator.buildSummaryMarkdown(
+        citations: citations,
+        equation: equation,
+        isEnglish: true,
+        unmappedCitations: 0,
+        fillerParagraphsRemoved: 0,
+      );
+      expect(summary, contains('State-space matrix integrity'));
+      expect(summary, contains('PASS — `F_mat` is block-diagonal'));
+    });
+  });
 }

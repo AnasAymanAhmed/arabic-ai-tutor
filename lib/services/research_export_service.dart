@@ -130,15 +130,10 @@ class ResearchExportService {
 
   static String? _firstTopLevelHeading(String markdown) {
     final lines = markdown.replaceAll('\r\n', '\n').split('\n');
-    var inCodeBlock = false;
-    for (final line in lines) {
-      final trimmed = line.trimLeft();
-      if (trimmed.startsWith('```')) {
-        inCodeBlock = !inCodeBlock;
-        continue;
-      }
-      if (inCodeBlock) continue;
-      final match = RegExp(r'^#\s+(.+)$').firstMatch(trimmed);
+    final mask = _fenceMask(lines);
+    for (var i = 0; i < lines.length; i++) {
+      if (mask[i]) continue;
+      final match = RegExp(r'^#\s+(.+)$').firstMatch(lines[i].trimLeft());
       if (match != null) {
         return match
             .group(1)!
@@ -247,17 +242,77 @@ class ResearchExportService {
     return slides;
   }
 
+  /// Matches an opening fenced-code marker. Any leading whitespace is allowed
+  /// so fences nested inside Markdown lists are still shielded.
+  static final RegExp _fenceStart = RegExp(r'^\s*(`{3,}|~{3,})(.*)$');
+
+  /// Returns a per-line mask that is `true` for every line belonging to a
+  /// fenced code block (opening fence, body, and closing fence). This is the
+  /// "Code-Fence Shield": a Python `#` comment must never be parsed as a
+  /// heading. Supports ``` and ~~~ fences of arbitrary length.
+  static List<bool> _fenceMask(List<String> lines) {
+    final mask = List<bool>.filled(lines.length, false);
+    String? fenceChar;
+    var fenceLength = 0;
+    for (var i = 0; i < lines.length; i++) {
+      final match = _fenceStart.firstMatch(lines[i]);
+      if (fenceChar == null) {
+        if (match == null) continue;
+        final marker = match.group(1)!;
+        fenceChar = marker[0];
+        fenceLength = marker.length;
+        mask[i] = true;
+        continue;
+      }
+      mask[i] = true;
+      if (match == null) continue;
+      final marker = match.group(1)!;
+      final isClosing = match.group(2)!.trim().isEmpty;
+      if (isClosing &&
+          marker[0] == fenceChar &&
+          marker.length >= fenceLength) {
+        fenceChar = null;
+        fenceLength = 0;
+      }
+    }
+    return mask;
+  }
+
+  /// Blanks out every fenced code block while preserving character offsets and
+  /// line breaks, so regex-based heading/reference detection can never match
+  /// text that lives inside code.
+  static String _maskFencedBlocks(String text) {
+    final lines = text.split('\n');
+    final mask = _fenceMask(lines);
+    final buffer = StringBuffer();
+    for (var i = 0; i < lines.length; i++) {
+      if (i > 0) buffer.write('\n');
+      buffer.write(mask[i] ? _blankLine(lines[i]) : lines[i]);
+    }
+    return buffer.toString();
+  }
+
+  /// Blanks a line while preserving its exact UTF-16 length (so offsets into
+  /// the masked text stay aligned with the original).
+  static String _blankLine(String line) {
+    final buffer = StringBuffer();
+    for (final rune in line.runes) {
+      buffer.write(rune > 0xFFFF ? '  ' : ' ');
+    }
+    return buffer.toString();
+  }
+
   /// Splits a long research document into chapters on level-1/2 headings so
   /// the document can start every chapter on a fresh page and build a clean
-  /// Table of Contents. Tracks fenced code blocks (` ``` `) so `#` comments
-  /// inside code never enter the Table of Contents.
+  /// Table of Contents. The "Code-Fence Shield" keeps every fenced code line
+  /// (including `#` comments) out of both the chapter split and the TOC.
   static List<({String title, String body})> splitChapters(String markdown) {
     final normalized = markdown.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
     final lines = normalized.split('\n');
+    final mask = _fenceMask(lines);
     final chapters = <({String title, String body})>[];
     String? currentTitle;
     final currentBody = StringBuffer();
-    var inCodeBlock = false;
     final headingLine = RegExp(r'^#{1,2}\s+(.+)$');
 
     void flush() {
@@ -273,23 +328,20 @@ class ResearchExportService {
       ));
     }
 
-    for (final line in lines) {
-      final trimmed = line.trimLeft();
-      if (trimmed.startsWith('```')) {
-        inCodeBlock = !inCodeBlock;
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      if (mask[i]) {
         currentBody.writeln(line);
         continue;
       }
-      if (!inCodeBlock) {
-        final match = headingLine.firstMatch(line);
-        if (match != null) {
-          flush();
-          currentTitle = match
-              .group(1)!
-              .replaceAll(RegExp(r'\*\*|__|`'), '')
-              .trim();
-          continue;
-        }
+      final match = headingLine.firstMatch(line.trimLeft());
+      if (match != null) {
+        flush();
+        currentTitle = match
+            .group(1)!
+            .replaceAll(RegExp(r'\*\*|__|`'), '')
+            .trim();
+        continue;
       }
       currentBody.writeln(line);
     }
@@ -436,6 +488,9 @@ class ResearchExportService {
         .replaceAll(r'\(', '')
         .replaceAll(r'\)', '')
         .replaceAll(r'$', '');
+    // Normalize recurring Arabic typographic confusions that break the
+    // Bayesian terminology (e.g. «ببيس» instead of «بايز»).
+    out = out.replaceAll('ببيس', 'بايز').replaceAll('باييس', 'بايز');
     return _sanitizeMathSymbols(out);
   }
 
@@ -667,11 +722,18 @@ class ResearchExportService {
       r'\n{0,3}(?:---\s*\n+)?#{1,4}\s*(?:📚\s*)?(?:قائمة\s+)?(?:المصادر\s+والمراجع|المراجع\s+والمصادر|المصادر|المراجع|References\s*&\s*Verified\s*Sources|References|Bibliography|Works\s+Cited)[^\n]*\n([\s\S]*)$',
       caseSensitive: false,
     );
-    final match = refHeaderPattern.firstMatch(markdown);
+    // The Code-Fence Shield blanks fenced blocks (preserving offsets) so a
+    // `## References` example inside code can never be mistaken for the real
+    // bibliography heading.
+    final masked = _maskFencedBlocks(markdown);
+    final match = refHeaderPattern.firstMatch(masked);
     if (match == null) return markdown;
 
     final body = markdown.substring(0, match.start).trimRight();
-    final rawRefs = (match.group(1) ?? '').trim();
+    final refsLength = match.group(1)?.length ?? 0;
+    final refsStart = match.end - refsLength;
+    final rawRefs =
+        (refsStart < 0 ? '' : markdown.substring(refsStart)).trim();
     if (rawRefs.isEmpty) return body;
 
     final entryBlocks = rawRefs
@@ -749,7 +811,81 @@ class ResearchExportService {
     final heading = isEnglish
         ? '## References & Verified Sources'
         : '## قائمة المصادر والمراجع الموثقة';
-    return '$body\n\n---\n\n$heading\n\n${entries.join('\n\n')}';
+    final guardedBody = _guardCitationBounds(body, entries.length);
+    return '$guardedBody\n\n---\n\n$heading\n\n${entries.join('\n\n')}';
+  }
+
+  /// Removes any `[k]` citation whose index falls outside the pinned
+  /// bibliography `[1]..[sourceCount]`, without touching fenced code blocks.
+  /// This is the "Citation Bounds Guard": no body text may cite a reference
+  /// number that does not exist in the final pinned list.
+  static String _guardCitationBounds(String text, int sourceCount) {
+    final fence = RegExp(r'```[\s\S]*?```|~~~[\s\S]*?~~~');
+    final buffer = StringBuffer();
+    var cursor = 0;
+    void guard(String prose) {
+      buffer.write(
+        prose.replaceAllMapped(RegExp(r'\[(\d+)\](?!\()'), (m) {
+          final value = int.tryParse(m.group(1)!);
+          return value != null && value >= 1 && value <= sourceCount
+              ? m.group(0)!
+              : '';
+        }),
+      );
+    }
+
+    for (final match in fence.allMatches(text)) {
+      guard(text.substring(cursor, match.start));
+      buffer.write(match.group(0));
+      cursor = match.end;
+    }
+    guard(text.substring(cursor));
+    return buffer
+        .toString()
+        .replaceAllMapped(RegExp(r'[ \t]+([.,;:،؛])'), (m) => m.group(1)!)
+        .trimRight();
+  }
+
+  /// Matches a bibliography chapter title exactly (after trimming) so the
+  /// bibliography can be pinned as the final chapter without hijacking a
+  /// content chapter that merely mentions «المصادر».
+  static final RegExp _referencesTitle = RegExp(
+    r'^\s*(?:📚\s*)?'
+    r'(?:(?:قائمة\s+)?(?:المصادر\s+والمراجع(?:\s+الموثقة)?|'
+    r'المراجع\s+والمصادر|المصادر|المراجع)(?:\s+الموثقة)?'
+    r'|References(?:\s*&\s*Verified\s+Sources)?|Bibliography|Works\s+Cited)'
+    r'\s*$',
+    caseSensitive: false,
+  );
+
+  /// Pins the bibliography to the very end of the document, merging any
+  /// duplicate reference chapters. Guarantees references never disappear from
+  /// the last pages of the exported PDF.
+  static void _pinReferencesLast(
+    List<({String title, String body})> chapters,
+  ) {
+    if (chapters.length < 2) return;
+    final indexes = <int>[
+      for (var i = 0; i < chapters.length; i++)
+        if (_referencesTitle.hasMatch(chapters[i].title)) i,
+    ];
+    if (indexes.isEmpty) return;
+    if (indexes.length == 1 && indexes.first == chapters.length - 1) return;
+    final pinned = (
+      title: chapters[indexes.first].title,
+      body: [
+        for (final i in indexes)
+          if (chapters[i].body.trim().isNotEmpty) chapters[i].body.trim(),
+      ].join('\n\n'),
+    );
+    final rest = <({String title, String body})>[
+      for (var i = 0; i < chapters.length; i++)
+        if (!indexes.contains(i)) chapters[i],
+    ];
+    chapters
+      ..clear()
+      ..addAll(rest)
+      ..add(pinned);
   }
 
   static String buildWordHtml(String title, String markdown) =>
@@ -798,6 +934,7 @@ class ResearchExportService {
     }
 
     final chapters = splitChapters(cleanMarkdown);
+    _pinReferencesLast(chapters);
     final body = StringBuffer();
     for (var index = 0; index < chapters.length; index++) {
       final chapter = chapters[index];
@@ -875,6 +1012,8 @@ class ResearchExportService {
     h3 { font-size: 12.5pt; margin-top: 12pt; }
     p, li, blockquote { unicode-bidi: plaintext; }
     table { border-collapse: collapse; width: 100%; direction: $dir; margin: 10pt 0; font-size: 9pt; page-break-inside: auto; }
+    table.short-table, .short-table { page-break-inside: avoid; }
+    thead { display: table-header-group; }
     tr { page-break-inside: avoid; page-break-after: auto; }
     th, td { border: 0.75pt solid #94a3b8; padding: 6px 8px; vertical-align: top; }
     th { background: #e8eef5; font-weight: 700; color: #0f2942; }
@@ -942,8 +1081,24 @@ $bodyContent
     );
     out = _applyMathTypography(out);
     out = _wrapMathStatements(out);
+    out = _markShortTables(out);
     return out;
   }
+
+  /// Short tables (up to 6 rows) must never be split across two PDF pages.
+  /// Long tables keep `page-break-inside: auto` so they can paginate with the
+  /// repeated header from `thead { display: table-header-group }`.
+  static String _markShortTables(String html) => html.replaceAllMapped(
+    RegExp(r'<table([^>]*)>([\s\S]*?)</table>', caseSensitive: false),
+    (match) {
+      final rows = RegExp(
+        r'<tr\b',
+        caseSensitive: false,
+      ).allMatches(match.group(2) ?? '').length;
+      if (rows == 0 || rows > 6) return match.group(0)!;
+      return '<div class="short-table">${match.group(0)!}</div>';
+    },
+  );
 
   static final RegExp _chartBlock = RegExp(
     r'<pre[^>]*>\s*<code[^>]*class="[^"]*language-(?:chart|svg-chart)[^"]*"[^>]*>([\s\S]*?)</code>\s*</pre>',

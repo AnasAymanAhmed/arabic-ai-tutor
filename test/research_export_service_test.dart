@@ -98,6 +98,109 @@ More text.
     expect(chapters.map((c) => c.title).toList(), ['Chapter One', 'Chapter Two']);
   });
 
+  test(
+    'Code-Fence Shield handles ~~~ fences, indented fences and keeps code lines',
+    () {
+      const markdown = '''
+# Paper
+
+## 1. Intro
+Intro text.
+
+   ~~~~python
+   # not a heading
+   ## also not a heading
+   def f(x):
+       return x
+   ~~~~
+
+## 2. References & Verified Sources
+
+[1] Source one. https://example.org/one
+''';
+      final chapters = ResearchExportService.splitChapters(markdown);
+      expect(chapters.map((c) => c.title).toList(), [
+        '1. Intro',
+        '2. References & Verified Sources',
+      ]);
+      final intro = chapters.first.body;
+      expect(intro, contains('# not a heading'));
+      expect(intro, contains('## also not a heading'));
+      expect(intro, contains('def f(x):'));
+      expect(intro, contains('    return x'));
+    },
+  );
+
+  test('Citation Bounds Guard strips citations outside the pinned bibliography',
+      () {
+    const markdown = '''
+# Paper
+
+## 1. Body
+
+Supported claim [1] and an invented claim [5].
+
+```python
+refs = [9]
+```
+
+## References & Verified Sources
+
+[1] First source. https://example.org/a
+
+[2] Second source. https://example.org/b
+''';
+    final html = ResearchExportService.buildDocumentHtml('Paper', markdown);
+    expect(html, contains('Supported claim [1]'));
+    expect(html, isNot(contains('[5]')));
+    expect(html, contains('refs = [9]'));
+  });
+
+  test('pins the bibliography last and never creates a chapter from a code fence',
+      () {
+    const markdown = '''
+# Paper
+
+## 1. Intro
+
+Text.
+
+```python
+# ===== Section 7 (fake heading) =====
+F_mat = [[1, 0], [0, 1]]
+```
+
+## References & Verified Sources
+
+[1] First source. https://example.org/a
+''';
+    final html = ResearchExportService.buildDocumentHtml('Paper', markdown);
+    final headings = RegExp(r'<h2>([^<]*)</h2>')
+        .allMatches(html)
+        .map((m) => m.group(1)!)
+        .toList();
+    expect(headings.last, contains('References'));
+    expect(headings.where((h) => h.contains('fake')), isEmpty);
+  });
+
+  test('wraps short tables so they never split across PDF pages', () {
+    final html = ResearchExportService.buildWordHtml(
+      'Table Report',
+      '# Table Report\n\n| A | B |\n| --- | --- |\n| 1 | 2 |',
+    );
+    expect(html, contains('<div class="short-table">'));
+    expect(html, contains('<table>'));
+    expect(html, contains('.short-table { page-break-inside: avoid; }'));
+  });
+
+  test('normalizes the Arabic Bayesian typo ببيس to بايز', () {
+    final cleaned = ResearchExportService.sanitizeTextForPdf(
+      'نموذج ببيس الهرمي',
+    );
+    expect(cleaned, contains('بايز'));
+    expect(cleaned, isNot(contains('ببيس')));
+  });
+
   test('escapes title markup and strips executable HTML', () {
     final html = ResearchExportService.buildWordHtml(
       '<title>',

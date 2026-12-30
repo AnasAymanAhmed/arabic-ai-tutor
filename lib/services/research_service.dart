@@ -1526,6 +1526,99 @@ class ResearchService {
       missing = missingChapterIndexes();
     }
 
+    if (isAcademicHigh) {
+      // Pre-export self-healing loop: deterministically re-scan every chapter
+      // and regenerate a defective one exactly once before assembly/export.
+      for (var index = 0; index < chapterCount; index++) {
+        final draft = drafts[index];
+        if (draft == null || draft.trim().isEmpty) continue;
+        if (existingDrafts.containsKey(index)) continue;
+        final defects = detectPreExportDefects(
+          chapterIndex: index,
+          chapterText: draft,
+          sectionTwo: drafts[1] ?? '',
+          sectionThree: drafts[2] ?? '',
+          citationBound: cards.length,
+        );
+        if (defects.isEmpty) continue;
+        final chapter = working.plan.chapters[index];
+        chapterStates[index]['status'] = 'healing';
+        emitChapters();
+        progress(
+          isEnglishReport
+              ? 'Pre-export self-healing Section ${index + 1}: '
+                    '${defects.join('; ')}'
+              : '🩹 إصلاح ذاتي قبل التصدير للقسم ${index + 1}: '
+                    '${defects.join('؛ ')}',
+        );
+        final structuralEquation = index == 5
+            ? (canonicalContract.isComplete
+                  ? [
+                      canonicalContract.observationEquation,
+                      if (canonicalContract.stateEquation.trim().isNotEmpty)
+                        canonicalContract.stateEquation,
+                    ].join('\n')
+                  : extractStructuralEquation(
+                      drafts[1] ?? '',
+                      isEnglish: isEnglishReport,
+                    ))
+            : '';
+        try {
+          final healed = await _writeChapter(
+            topic: prompt,
+            chapter: chapter,
+            cards: working.cardsFor(chapter),
+            keys: _chapterKeys(keys, index + chapterCount),
+            index: index,
+            total: chapterCount,
+            path: path,
+            depth: depth,
+            match: working.curriculum,
+            minWords: perChapterMin,
+            maxWords: perChapterMax,
+            planTitles: working.plan.chapters
+                .map((c) => c.title)
+                .toList(growable: false),
+            notationContract: notationContract,
+            evidenceMatrix: evidenceMatrixBlock,
+            canonicalContract: canonicalContract,
+            structuralEquation: structuralEquation,
+            revisionFeedback: defects.join('; '),
+            timeout: _recoveryChapterTimeout,
+            onStage: progress,
+            onProviderUsed: (key) {
+              chapterStates[index]['provider'] = _providerName(key);
+              emitChapters();
+            },
+          );
+          if (healed.trim().isNotEmpty) {
+            drafts[index] = healed;
+            chapterStates[index]['words'] = healed
+                .trim()
+                .split(RegExp(r'\s+'))
+                .where((w) => w.isNotEmpty)
+                .length;
+            chapterStates[index]['preview'] = _extractChapterPreview(healed);
+          }
+          chapterStates[index]['status'] = 'done';
+          chapterStates[index].remove('error');
+          emitChapters();
+        } on Object catch (error) {
+          lastChapterError = error;
+          chapterStates[index]['status'] = 'done';
+          chapterStates[index]['error'] = sanitizeErrorMessage(error);
+          emitChapters();
+          progress(
+            isEnglishReport
+                ? 'Self-healing for Section ${index + 1} failed; keeping the '
+                      'original draft.'
+                : 'تعذر الإصلاح الذاتي للقسم ${index + 1}؛ سيُحتفظ بالمسودة '
+                      'الأصلية.',
+          );
+        }
+      }
+    }
+
     final completedDrafts = <String>[
       for (var i = 0; i < chapterCount; i++)
         if (drafts[i] != null && drafts[i]!.trim().isNotEmpty) drafts[i]!,
@@ -1642,6 +1735,56 @@ class ResearchService {
       onProgress: onProgress,
       onChaptersUpdate: onChaptersUpdate,
     );
+  }
+
+  /// Deterministic pre-export defect scan. Run right before the report is
+  /// assembled and exported so a single regeneration can repair any chapter the
+  /// validator rejects (equation↔code, state-space matrix, placeholders, or
+  /// citations outside the verified bibliography).
+  static List<String> detectPreExportDefects({
+    required int chapterIndex,
+    required String chapterText,
+    required String sectionTwo,
+    required String sectionThree,
+    int citationBound = 0,
+  }) {
+    final trimmed = chapterText.trim();
+    if (trimmed.isEmpty) return const ['chapter is empty'];
+    final defects = <String>[];
+    const validator = AcademicIntegrityValidator();
+    if (chapterIndex == 5) {
+      defects.addAll(
+        validator
+            .auditEquationCode(
+              sectionTwo: sectionTwo,
+              sectionThree: sectionThree,
+              sectionSix: chapterText,
+            )
+            .issues,
+      );
+    }
+    if (RegExp(
+      r'\b(?:TBD|TODO|FIXME)\b|\[\[\s*(?:citation|ref|source|مصدر)',
+      caseSensitive: false,
+    ).hasMatch(trimmed)) {
+      defects.add(
+        'chapter still contains unresolved placeholders (TBD/TODO/[[citation]])',
+      );
+    }
+    if (citationBound > 0) {
+      final prose = trimmed.replaceAll(RegExp(r'```[\s\S]*?```'), ' ');
+      for (final match in RegExp(r'\[(\d+)\](?!\()').allMatches(prose)) {
+        final value = int.tryParse(match.group(1)!);
+        if (value == null || value < 1 || value > citationBound) {
+          defects.add(
+            'citation [${match.group(1)}] is outside the verified '
+            'bibliography [1]..[$citationBound]',
+          );
+          break;
+        }
+      }
+    }
+    return defects;
   }
 
   /// "استكمال البحث لسد النواقص": reruns the adaptive researcher with new
@@ -1765,9 +1908,9 @@ class ResearchService {
         : '';
     final user = [
       if (isEnglish)
-        'LANGUAGE REQUIREMENT: Write the ENTIRE chapter (heading, prose, analysis, tables, and captions) in formal, publication-grade English. Do NOT output Arabic text.'
+        'LANGUAGE REQUIREMENT: Write the ENTIRE chapter (heading, prose, analysis, tables, and captions) in formal, publication-grade English. Do NOT output Arabic text, and do not switch into full Arabic sentences inside English paragraphs.'
       else
-        'اكتب الفصل كاملًا باللغة العربية الفصحى الأكاديمية الرصينة.',
+        'اكتب الفصل كاملًا باللغة العربية الفصحى الأكاديمية الرصينة، ولا تخلط جملًا إنجليزية كاملة داخل الفقرات العربية (يُسمح فقط بالمصطلحات والأسماء والرموز الأجنبية).',
       if (isAcademic)
         isEnglish
             ? 'ANTI-FLUFF & CITATION DISCIPLINE:\n'
@@ -1987,7 +2130,8 @@ class ResearchService {
           '- Define and then actually USE `R_mat`, `Q_cov`, `sigma_e`, and `step` after their definition lines; the audit fails any defined-but-unused variable.\n'
           '- Every matrix and seasonal component MUST enter the expectation `mu` or the variance construction.\n'
           '- Close the model with `pm.Normal("y_obs", mu=mu, sigma=sigma_e, observed=y)` (observed= is mandatory).\n'
-          '- Use standard 4-space Python indentation.';
+          '- Use standard 4-space Python indentation.\n'
+          '- Define the state-transition matrix `F_mat` explicitly as a block-diagonal p×p matrix: the trend block (level/slope) and the seasonal block must occupy disjoint row and column ranges with zeros in the off-diagonal blocks. Declare `trend_dim = <int>` and build `F_mat` from it. Never place the trend indicator (F=1) inside a seasonal row, and keep `R_mat`/`Q_cov` at the same state dimension p.';
     }
     return 'قفل المعادلة الهيكلية مع الشفرة (إجباري):\n'
         'المعادلة الهيكلية الرئيسية المستخرجة من القسم الثاني هي:\n$locked\n'
@@ -2002,7 +2146,8 @@ class ResearchService {
         '- عرّف `R_mat` و`Q_cov` و`sigma_e` و`step` ثم استخدمها فعليًا في سطور لاحقة؛ ويفشل التدقيق أي متغير معرّف دون استخدام.\n'
         '- يجب أن تدخل كل مصفوفة وكل مكوّن موسمي في بناء التوقع `mu` أو التباين.\n'
         '- أغلق النموذج بـ `pm.Normal("y_obs", mu=mu, sigma=sigma_e, observed=y)` (و`observed=` إجباري).\n'
-        '- التزم بمسافات بادئة قياسية 4 مسافات في Python.';
+        '- التزم بمسافات بادئة قياسية 4 مسافات في Python.\n'
+        '- عرّف مصفوفة الانتقال `F_mat` صراحةً كمصفوفة p×p قطرية الكتل: كتلة الاتجاه (المستوى/الميل) وكتلة الموسمية في نطاقي صفوف وأعمدة منفصلين مع أصفار في الكتل خارج القطر. اضبط `trend_dim = <عدد صحيح>` وابنِ `F_mat` منه. يُمنع وضع مؤشر الاتجاه (F=1) داخل صف موسمي، ويجب أن يكون بُعد `R_mat`/`Q_cov` مساويًا لبُعد الحالة p.';
   }
 
   /// Pulls the main structural equation (observation/state equation) out of

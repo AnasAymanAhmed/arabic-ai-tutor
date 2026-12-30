@@ -117,10 +117,48 @@ class ExecutedMetricsAuditResult {
   }
 }
 
+/// Deterministic state-space matrix audit for Section 6 (`F_mat`).
+///
+/// The transition matrix must be block-diagonal: the trend block (level/slope)
+/// and the seasonal block must never share rows or columns. This catches the
+/// real bug where a trend row carrying `F = 1` is mixed into the seasonal rows.
+class StateSpaceMatrixAuditResult {
+  final bool applicable;
+  final List<String> issues;
+  final List<String> checks;
+
+  const StateSpaceMatrixAuditResult({
+    this.applicable = false,
+    this.issues = const [],
+    this.checks = const [],
+  });
+
+  bool get passed => !applicable || issues.isEmpty;
+
+  String get status => !applicable ? 'N/A' : (passed ? 'PASS' : 'FAIL');
+
+  String get statusLine {
+    if (!applicable) {
+      return 'N/A — no `F_mat` state-transition matrix declared in Section 6.';
+    }
+    if (passed) {
+      return 'PASS — `F_mat` is block-diagonal (trend separated from seasonal) '
+          'and its dimensions match the state-covariance matrices.';
+    }
+    return 'FAIL — ${issues.join('; ')}';
+  }
+
+  String get evidenceReason {
+    if (!applicable) return statusLine;
+    return checks.isEmpty ? statusLine : checks.join('; ');
+  }
+}
+
 /// Deterministic equation↔code audit for Section 6 (Stan/PyMC).
 class EquationCodeAuditResult {
   final List<String> issues;
   final DataFlowAuditResult dataFlow;
+  final StateSpaceMatrixAuditResult stateSpace;
   final String modelStructure;
   final String modelStructureStatus;
   final String modelStructureEvidence;
@@ -128,6 +166,7 @@ class EquationCodeAuditResult {
   const EquationCodeAuditResult({
     this.issues = const [],
     this.dataFlow = const DataFlowAuditResult(),
+    this.stateSpace = const StateSpaceMatrixAuditResult(),
     this.modelStructure = 'unknown',
     this.modelStructureStatus = 'N/A',
     this.modelStructureEvidence = 'No additive/multiplicative equation was '
@@ -304,6 +343,14 @@ class AcademicIntegrityValidator {
       evidence.add('PyMC data-flow: not applicable (Stan/other backend)');
     }
 
+    final stateSpace = _auditStateSpaceMatrixRaw(code);
+    if (stateSpace.applicable) {
+      issues.addAll(stateSpace.issues);
+      evidence.add('State-space matrix: ${stateSpace.statusLine}');
+    } else {
+      evidence.add('State-space matrix: not applicable (no F_mat)');
+    }
+
     final structureTwo = detectModelStructure(sectionTwo);
     final structureThree = detectModelStructure(sectionThree);
     final structureSix = detectModelStructure(code);
@@ -359,6 +406,7 @@ class AcademicIntegrityValidator {
     return EquationCodeAuditResult(
       issues: List<String>.unmodifiable(issues),
       dataFlow: dataFlow,
+      stateSpace: stateSpace,
       modelStructure: structureTwo,
       modelStructureStatus: structureStatus,
       modelStructureEvidence: structureEvidence,
@@ -509,6 +557,340 @@ class AcademicIntegrityValidator {
       issues: List<String>.unmodifiable(issues),
       checks: List<String>.unmodifiable(checks),
     );
+  }
+
+  /// Public entry point for the state-space matrix integrity check.
+  StateSpaceMatrixAuditResult auditStateSpaceMatrix(String sectionSix) =>
+      _auditStateSpaceMatrixRaw(_extractCode(sectionSix));
+
+  /// Deterministic block-diagonal audit of `F_mat`. Only applicable when the
+  /// code is PyMC and actually declares an `F_mat` transition matrix.
+  static StateSpaceMatrixAuditResult _auditStateSpaceMatrixRaw(String code) {
+    if (!_isPyMCCode(code)) return const StateSpaceMatrixAuditResult();
+    if (!RegExp(r'\bF_mat\b').hasMatch(code)) {
+      return const StateSpaceMatrixAuditResult();
+    }
+    final issues = <String>[];
+    final checks = <String>[];
+    final constants = _intConstants(code);
+
+    int? rows;
+    int? cols;
+    final nonZero = <(int, int)>{};
+    var literalParsed = false;
+
+    final declaration = RegExp(
+      r'F_mat\s*=\s*([A-Za-z_.]+)\s*\(',
+    ).firstMatch(code);
+    if (declaration != null) {
+      final builder = declaration.group(1)!.toLowerCase();
+      final args = _balancedContent(code, declaration.end - 1);
+      if (args != null) {
+        if (builder.contains('array') || builder.contains('asarray')) {
+          final open = args.indexOf('[');
+          final content = open >= 0 ? _balancedContent(args, open) : null;
+          if (content != null) {
+            final matrix = _parseMatrixLiteral(content);
+            if (matrix.isNotEmpty) {
+              literalParsed = true;
+              rows = matrix.length;
+              var maxCols = 0;
+              for (final row in matrix) {
+                if (row.length > maxCols) maxCols = row.length;
+              }
+              cols = maxCols;
+              for (var r = 0; r < matrix.length; r++) {
+                for (var c = 0; c < matrix[r].length; c++) {
+                  if (!_isZeroToken(matrix[r][c])) nonZero.add((r, c));
+                }
+              }
+            }
+          }
+        } else {
+          final dims = _splitTopLevelArgs(args)
+              .map((token) => _resolveIntToken(token, constants))
+              .whereType<int>()
+              .toList();
+          if (builder.contains('eye') || builder.contains('identity')) {
+            if (dims.isNotEmpty) {
+              rows = dims.first;
+              cols = dims.first;
+              for (var i = 0; i < dims.first; i++) {
+                nonZero.add((i, i));
+              }
+            }
+          } else if (dims.isNotEmpty) {
+            rows = dims.first;
+            cols = dims.length > 1 ? dims[1] : dims.first;
+            if (builder.contains('ones')) {
+              for (var r = 0; r < rows; r++) {
+                for (var c = 0; c < cols; c++) {
+                  nonZero.add((r, c));
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    for (final match in RegExp(
+      r'F_mat\s*\[\s*(\d+)\s*,\s*(\d+)\s*\]\s*(\+=|=)\s*([^#\n]+)',
+    ).allMatches(code)) {
+      final r = int.parse(match.group(1)!);
+      final c = int.parse(match.group(2)!);
+      final rhs = match.group(4)!.trim();
+      if (_isZeroToken(rhs)) {
+        if (match.group(3) == '=') nonZero.remove((r, c));
+      } else {
+        nonZero.add((r, c));
+      }
+    }
+
+    if (rows == null) {
+      // Fall back to the largest index used in F_mat[i, j] assignments.
+      var maxR = -1;
+      var maxC = -1;
+      for (final (r, c) in nonZero) {
+        if (r > maxR) maxR = r;
+        if (c > maxC) maxC = c;
+      }
+      if (maxR >= 0) {
+        rows = maxR + 1;
+        cols = maxC + 1;
+      }
+    }
+
+    final isSquare = rows != null && cols != null && rows == cols;
+    final isColumn = rows != null && cols == 1;
+    final stateDim = isSquare ? rows : (isColumn ? rows : null);
+    final trendDim = _trendDimension(code, stateDim);
+
+    checks.add(
+      'F_mat: ${rows ?? '?'}×${cols ?? '?'}'
+      '${literalParsed ? ' (array literal)' : ''}; '
+      'nonzero cells=${nonZero.length}',
+    );
+
+    if (rows != null && cols != null && !isSquare && !isColumn) {
+      issues.add(
+        'F_mat is $rows×$cols but must be square (p×p) or a p×1 loading '
+        'vector; the trend and seasonal blocks cannot be aligned',
+      );
+    }
+
+    if (stateDim != null) {
+      for (final variable in ['R_mat', 'Q_cov']) {
+        final dim = _declaredMatrixDimension(code, variable);
+        if (dim != null && dim != stateDim) {
+          issues.add(
+            '$variable dimension $dim does not match the state dimension '
+            '$stateDim (F_mat)',
+          );
+        }
+      }
+    }
+
+    if (isSquare && stateDim != null && trendDim != null &&
+        trendDim > 0 && trendDim < stateDim) {
+      checks.add(
+        'trend block=0..${trendDim - 1}, seasonal block=$trendDim..'
+        '${stateDim - 1}',
+      );
+      for (final (r, c) in nonZero) {
+        final rowIsTrend = r < trendDim;
+        final colIsTrend = c < trendDim;
+        if (rowIsTrend != colIsTrend) {
+          issues.add(
+            'F_mat[$r,$c] links the trend block (0..${trendDim - 1}) with the '
+            'seasonal block ($trendDim..${stateDim - 1}); the transition '
+            'matrix must be block-diagonal',
+          );
+        }
+      }
+      for (var r = trendDim; r < stateDim; r++) {
+        final hasSeasonalTransition =
+            nonZero.any((cell) => cell.$1 == r && cell.$2 >= trendDim);
+        if (!hasSeasonalTransition) {
+          issues.add(
+            'seasonal row $r has no within-seasonal transition; its only mass '
+            'comes from the trend block (F=1 mixing)',
+          );
+        }
+      }
+    } else if (isSquare && trendDim == null) {
+      checks.add('trend boundary not declared; block separation not verifiable');
+    }
+
+    final uniqueIssues = <String>[];
+    for (final issue in issues) {
+      if (!uniqueIssues.contains(issue)) uniqueIssues.add(issue);
+    }
+    return StateSpaceMatrixAuditResult(
+      applicable: true,
+      issues: List<String>.unmodifiable(uniqueIssues),
+      checks: List<String>.unmodifiable(checks),
+    );
+  }
+
+  static int? _trendDimension(String code, int? stateDim) {
+    final explicit = RegExp(
+      r'\b(?:trend_dim|n_trend|trend_dimension|trend_states)\s*=\s*(\d+)',
+    ).firstMatch(code);
+    if (explicit != null) return int.parse(explicit.group(1)!);
+    final seasonal = RegExp(
+      r'\b(?:seasonal_dim|n_seasonal|season_dim|n_seasons|seasonal_states)'
+      r'\s*=\s*(\d+)',
+    ).firstMatch(code);
+    if (seasonal != null && stateDim != null) {
+      final s = int.parse(seasonal.group(1)!);
+      if (s > 0 && s < stateDim) return stateDim - s;
+    }
+    if (RegExp(r'\blevel\b', caseSensitive: false).hasMatch(code) &&
+        RegExp(r'\bslope\b', caseSensitive: false).hasMatch(code)) {
+      return 2;
+    }
+    return null;
+  }
+
+  static Map<String, int> _intConstants(String code) {
+    final constants = <String, int>{};
+    for (final match in RegExp(
+      r'^\s*([A-Za-z_]\w*)\s*=\s*(\d+)\s*$',
+      multiLine: true,
+    ).allMatches(code)) {
+      constants[match.group(1)!] = int.parse(match.group(2)!);
+    }
+    return constants;
+  }
+
+  static int? _resolveIntToken(String raw, Map<String, int> constants) {
+    final token = raw.trim().replaceAll(RegExp(r'\s+'), '');
+    if (token.isEmpty) return null;
+    final direct = int.tryParse(token);
+    if (direct != null) return direct;
+    if (token.contains('+')) {
+      var total = 0;
+      for (final part in token.split('+')) {
+        final value = _resolveIntToken(part, constants);
+        if (value == null) return null;
+        total += value;
+      }
+      return total;
+    }
+    return constants[token];
+  }
+
+  static List<String> _splitTopLevelArgs(String raw) {
+    var text = raw.trim();
+    while (text.startsWith('(') && text.endsWith(')')) {
+      text = text.substring(1, text.length - 1).trim();
+    }
+    text = text.replaceAll('shape=', '').replaceAll('shape =', '');
+    final parts = <String>[];
+    final buffer = StringBuffer();
+    var depth = 0;
+    for (var i = 0; i < text.length; i++) {
+      final ch = text[i];
+      if (ch == '(' || ch == '[' || ch == '{') depth++;
+      if (ch == ')' || ch == ']' || ch == '}') depth--;
+      if (ch == ',' && depth == 0) {
+        parts.add(buffer.toString());
+        buffer.clear();
+      } else {
+        buffer.write(ch);
+      }
+    }
+    if (buffer.toString().trim().isNotEmpty) parts.add(buffer.toString());
+    return parts;
+  }
+
+  static int? _declaredMatrixDimension(String code, String variable) {
+    final match = RegExp(
+      '${RegExp.escape(variable)}\\s*=\\s*[A-Za-z_.]*\\s*'
+      r'(?:zeros|ones|eye|identity|asarray)\s*\(',
+    ).firstMatch(code);
+    if (match == null) return null;
+    final args = _balancedContent(code, match.end - 1);
+    if (args == null) return null;
+    final constants = _intConstants(code);
+    for (final token in _splitTopLevelArgs(args)) {
+      final value = _resolveIntToken(token, constants);
+      if (value != null) return value;
+    }
+    return null;
+  }
+
+  static String? _balancedContent(String text, int openIndex) {
+    if (openIndex < 0 || openIndex >= text.length) return null;
+    final open = text[openIndex];
+    final close = open == '[' ? ']' : (open == '(' ? ')' : '}');
+    var depth = 0;
+    for (var i = openIndex; i < text.length; i++) {
+      final ch = text[i];
+      if (ch == open) {
+        depth++;
+      } else if (ch == close) {
+        depth--;
+        if (depth == 0) return text.substring(openIndex + 1, i);
+      }
+    }
+    return null;
+  }
+
+  static List<List<String>> _parseMatrixLiteral(String content) {
+    final rows = <List<String>>[];
+    final rowBuffer = StringBuffer();
+    var depth = 0;
+    for (var i = 0; i < content.length; i++) {
+      final ch = content[i];
+      if (ch == '[') {
+        depth++;
+        if (depth == 1) {
+          rowBuffer.clear();
+        } else {
+          rowBuffer.write(ch);
+        }
+        continue;
+      }
+      if (ch == ']') {
+        depth--;
+        if (depth == 0) {
+          rows.add(
+            rowBuffer
+                .toString()
+                .split(',')
+                .map((t) => t.trim())
+                .where((t) => t.isNotEmpty)
+                .toList(),
+          );
+          rowBuffer.clear();
+        } else {
+          rowBuffer.write(ch);
+        }
+        continue;
+      }
+      if (depth >= 1) rowBuffer.write(ch);
+    }
+    if (rows.isEmpty) {
+      final flat = content
+          .split(',')
+          .map((t) => t.trim())
+          .where((t) => t.isNotEmpty)
+          .toList();
+      if (flat.isNotEmpty) rows.add(flat);
+    }
+    return rows;
+  }
+
+  static bool _isZeroToken(String token) {
+    var cleaned = token.replaceAll(RegExp(r'\s+'), '');
+    final paren = RegExp(r'^\((.*)\)$').firstMatch(cleaned);
+    if (paren != null) cleaned = paren.group(1)!;
+    if (cleaned.isEmpty) return false;
+    final value = double.tryParse(cleaned);
+    if (value != null) return value == 0;
+    return cleaned == 'False' || cleaned == '0j';
   }
 
   static Set<String> _pyMCSeasonalVariables(String code) {
@@ -837,6 +1219,15 @@ class AcademicIntegrityValidator {
             'No PyMC code block was audited.',
         evidenceAr: eq?.dataFlow.evidenceReason ??
             'لم تُدقَّق أي كتلة شفرة PyMC.',
+      ),
+      IntegritySummaryRow(
+        dimensionEn: 'State-space matrix integrity',
+        dimensionAr: 'سلامة مصفوفة فضاء الحالة',
+        result: eq?.stateSpace.status ?? 'N/A',
+        evidenceEn: eq?.stateSpace.evidenceReason ??
+            'No `F_mat` state-transition matrix was audited.',
+        evidenceAr: eq?.stateSpace.evidenceReason ??
+            'لم تُدقَّق أي مصفوفة انتقال `F_mat`.',
       ),
       IntegritySummaryRow(
         dimensionEn: 'Model structure consistency (2/3/6)',

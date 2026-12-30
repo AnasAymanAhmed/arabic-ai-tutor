@@ -665,6 +665,155 @@ We assume ε_t ~ N(0, σ²).
       expect(result.text, isNot(contains('Academic Research Report')));
     },
   );
+
+  test('detectPreExportDefects flags bad Section 6 code and citation overflow',
+      () {
+    final codeDefects = ResearchService.detectPreExportDefects(
+      chapterIndex: 5,
+      chapterText: '```python\nimport pymc as pm\nF_mat = np.zeros((4, 4))\n```',
+      sectionTwo: '',
+      sectionThree: '',
+      citationBound: 2,
+    );
+    expect(codeDefects, isNotEmpty);
+    expect(codeDefects.join(' '), contains('observed'));
+
+    final citationDefects = ResearchService.detectPreExportDefects(
+      chapterIndex: 2,
+      chapterText: 'Analysis with an invented citation [9].',
+      sectionTwo: '',
+      sectionThree: '',
+      citationBound: 2,
+    );
+    expect(citationDefects.single, contains('[9]'));
+
+    final placeholderDefects = ResearchService.detectPreExportDefects(
+      chapterIndex: 2,
+      chapterText: 'Draft with TODO: fill this in.',
+      sectionTwo: '',
+      sectionThree: '',
+    );
+    expect(placeholderDefects.join(' '), contains('placeholders'));
+  });
+
+  test(
+    'pre-export self-healing regenerates only the defective chapter once',
+    () async {
+      final attempts = <int, int>{};
+      final client = MockClient((request) async {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        final userContent = (body['messages'] as List)
+            .whereType<Map>()
+            .map((m) => m['content']?.toString() ?? '')
+            .join('\n');
+        final match = RegExp(r'الفصل (\d+) من 7').firstMatch(userContent);
+        if (match == null) {
+          return httpResponse({
+            'choices': [
+              {
+                'message': {
+                  'content': '- y_t: observation\n- θ_t: latent state',
+                },
+              },
+            ],
+          });
+        }
+        final chapter = int.parse(match.group(1)!);
+        final attempt = (attempts[chapter] ?? 0) + 1;
+        attempts[chapter] = attempt;
+        if (chapter == 3 && attempt == 1) {
+          return httpResponse({
+            'choices': [
+              {
+                'message': {
+                  'content':
+                      '## Section 3 Title\n\nDRAFT-BAD with invented [9].',
+                },
+              },
+            ],
+          });
+        }
+        if (chapter == 3) {
+          return httpResponse({
+            'choices': [
+              {
+                'message': {
+                  'content': '## Section 3 Title\n\nHEALED-GOOD with [1].',
+                },
+              },
+            ],
+          });
+        }
+        return httpResponse({
+          'choices': [
+            {
+              'message': {
+                'content':
+                    '## Section $chapter Title\n\nAnalysis for section $chapter with y_t = θ_t + ε_t [1].',
+              },
+            },
+          ],
+        });
+      });
+      final service = ResearchService(client: client);
+      addTearDown(service.close);
+
+      const plan = '''
+# Research Plan: Bayesian Time Series
+
+## 7-Section Conference Paper Outline
+1. Problem Formulation
+2. Model Specification
+3. Posterior Inference
+4. Methodological Comparison
+5. Empirical Validation
+6. Reproducible Pipeline
+7. Critical Limitations
+''';
+      const card = ResearchEvidenceCard(
+        number: 1,
+        title: 'Bayesian hierarchical priors stabilize seasonal components',
+        type: 'academic',
+        kind: 'fulltext',
+        authors: ['A. Researcher', 'B. Scientist'],
+        year: 2025,
+        venue: 'Journal of Bayesian Time Series',
+        uri: 'https://doi.org/10.1000/bsts.2025.1',
+        fullText: 'Hierarchical priors stabilize seasonal components.',
+        score: 0.9,
+        credibility: 'عالية',
+      );
+
+      final stages = <String>[];
+      final result = await service.executePlan(
+        prompt: 'Bayesian Time Series Analysis',
+        plan: plan,
+        path: ResearchPath.academic,
+        depth: ResearchDepth.high,
+        keys: const ResearchKeys(groq: ['gsk-key-1', 'gsk-key-2']),
+        sources: const [],
+        evidenceCards: const [card],
+        onProgress: stages.add,
+      );
+
+      expect(attempts[3], 2, reason: 'defective chapter is healed once');
+      expect(attempts[1], 1, reason: 'clean chapters are not rewritten');
+      expect(attempts[2], 1);
+      expect(attempts[4], 1);
+      expect(attempts[7], 1);
+      expect(result.text, contains('HEALED-GOOD'));
+      expect(result.text, isNot(contains('DRAFT-BAD')));
+      expect(
+        stages.any(
+          (stage) =>
+              stage.contains('Pre-export self-healing') ||
+              stage.contains('إصلاح ذاتي قبل التصدير'),
+        ),
+        isTrue,
+        reason: 'the pre-export self-healing pass must announce itself',
+      );
+    },
+  );
 }
 
 const normalizerProfile = {
