@@ -510,6 +510,21 @@ class ResearchService {
     _health.reset();
   }
 
+  /// The academic deep path is one automatic three-engine pipeline, so the level
+  /// is always the deepest one; every other path keeps what the user picked.
+  static ResearchDepth effectiveDepth(
+    ResearchPath path,
+    ResearchDepth requested,
+  ) => path == ResearchPath.academic ? ResearchDepth.high : requested;
+
+  /// Only the non-academic paths still stop at the plan approval gate.
+  static bool requiresPlanApproval(
+    ResearchPath path,
+    ResearchDepth requested,
+  ) =>
+      path != ResearchPath.academic &&
+      effectiveDepth(path, requested) != ResearchDepth.low;
+
   void close() {
     _client.close();
     _searchProviders.close();
@@ -1211,8 +1226,8 @@ class ResearchService {
     if (depth == ResearchDepth.high &&
         (keys.google + keys.groq + keys.openRouter).toSet().length < 2) {
       throw StateError(
-        'مستوى High يحتاج مفتاحين مستقلين على الأقل لتوزيع الفصول '
-        'والتدقيق العلمي. أضف مفتاحًا ثانيًا أو اختر Medium.',
+        'مستوى البحث المعمّق يحتاج مفتاحين مستقلين على الأقل لتوزيع الفصول '
+        'والتدقيق العلمي. أضف مفتاحًا ثانيًا من الإعدادات.',
       );
     }
     final log = <String>[];
@@ -2811,12 +2826,14 @@ class ResearchService {
       return 'STRICT ANTI-FABRICATION PROTOCOL (Sections 4–6):\n'
           '- Any table that shows numeric performance values (e.g. ESS = 5000, ESS = 63, runtimes in hours, numeric CRPS/MASE/ELPD) is FORBIDDEN unless every value is quoted verbatim with its source marker [N] from the verified bibliography, including the dataset attribution.\n'
           '- When no matching published experiment exists, the table MUST contain only theoretical computational complexity O(·) and target diagnostic thresholds (R̂ < 1.01, ESS_bulk > 400, interval coverage ≈ 0.90), and the table caption MUST state "(Theoretical Protocol — Not Executed)".\n'
-          '- Never turn a protocol into an executed-result narrative, and never fabricate convergence numbers.';
+          '- Never turn a protocol into an executed-result narrative, and never fabricate convergence numbers.\n'
+          '- Tag every simulated or illustrative number that is not taken verbatim from an approved source with the literal marker `[Synthetic]` right next to the value, and say in the surrounding sentence that it is an illustrative simulation, not a published result.';
     }
     return 'بروتوكول صارم لمنع التلفيق (الأقسام 4–6):\n'
         '- يُمنع منعًا باتًا أي جدول يعرض أرقام أداء تجريبية محددة (مثل ESS = 5000 أو ESS = 63 أو أزمنة تشغيل بالساعات أو قيم CRPS/MASE/ELPD رقمية) ما لم تكن منقولة حرفيًا برقم مرجع [N] من القائمة المعتمدة مع نسبة البيانات.\n'
         '- في غياب تجارب منشورة مطابقة، يجب أن يعرض الجدول التعقيد الحسابي النظري O(·) وعتبات التشخيص المستهدفة فقط (R̂ < 1.01، ESS_bulk > 400، تغطية الفترة ≈ 0.90)، ويجب أن ينص عنوان الجدول صراحة على «(Theoretical Protocol — Not Executed)».\n'
-        '- لا تحوّل أي بروتوكول إلى سرد نتيجة منفذة، ولا تختلق أرقام تقارب.';
+        '- لا تحوّل أي بروتوكول إلى سرد نتيجة منفذة، ولا تختلق أرقام تقارب.\n'
+        '- ضع الوسم الحرفي `[Synthetic]` بجوار أي رقم محاكاة أو توضيحي غير منقول حرفيًا من مصدر معتمد، ونصّ في الجملة المحيطة على أن الرقم محاكاة توضيحية وليس نتيجة منشورة.';
   }
 
   static String _equationCodeLock(String equation, bool isEnglish) {

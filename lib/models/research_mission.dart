@@ -52,6 +52,70 @@ class ResearchStation {
   }
 }
 
+/// The three specialised engines of the academic deep path. They run back to
+/// back — Literature & Evidence (the old Low level), Synthesis & Modeling (the
+/// old High level) and Verification & Publishing (the old Medium level) — with
+/// no user decision between them.
+class ResearchEngine {
+  ResearchEngine._();
+
+  static const int literature = 0;
+  static const int synthesis = 1;
+  static const int verification = 2;
+
+  static const int count = 3;
+
+  static const String arrow = '➔';
+
+  static String label(int engine) {
+    switch (engine) {
+      case literature:
+        return 'البحث والتوثيق';
+      case synthesis:
+        return 'الصياغة والتحليل';
+      default:
+        return 'التدقيق والإخراج';
+    }
+  }
+
+  static String description(int engine) {
+    switch (engine) {
+      case literature:
+        return 'OpenAlex + Tavily + Google ثم تثبيت المراجع والعقد المقفول';
+      case synthesis:
+        return 'كتابة الفصول الـ 11 + مهندس الكود (الفصل 10) على العقد المقفول';
+      default:
+        return 'مطابقة الاستشهادات + الترقيم والفهارس + توليد الـ PDF';
+    }
+  }
+
+  /// The engine that owns a given [ResearchStation].
+  static int forStation(int station) {
+    if (station >= ResearchStation.audit) return verification;
+    if (station == ResearchStation.writing) return synthesis;
+    return literature;
+  }
+
+  static List<int> stationsOf(int engine) {
+    switch (engine) {
+      case literature:
+        return const [ResearchStation.discovery, ResearchStation.contract];
+      case synthesis:
+        return const [ResearchStation.writing];
+      default:
+        return const [ResearchStation.audit, ResearchStation.delivery];
+    }
+  }
+
+  /// Chapters are written — and repaired — by the synthesis engine alone.
+  static bool ownsChapters(int engine) => engine == synthesis;
+
+  /// `البحث والتوثيق ➔ الصياغة والتحليل ➔ التدقيق والإخراج`
+  static String get flowLabel =>
+      [for (var engine = 0; engine < count; engine++) label(engine)]
+          .join(' $arrow ');
+}
+
 /// One timestamped behind-the-scenes line of the live mission card.
 class ResearchTraceEvent {
   /// Milliseconds since the run started.
@@ -114,6 +178,10 @@ class ResearchTraceEvent {
 /// produced it. Used for runs stored before structured trace events existed.
 int researchStationForStatus(String status) {
   final text = status.toLowerCase();
+  // Engine milestone lines carry no stage keywords of their own.
+  if (text.contains('المحرك الثالث')) return ResearchStation.audit;
+  if (text.contains('المحرك الثاني')) return ResearchStation.writing;
+  if (text.contains('المحرك الأول')) return ResearchStation.discovery;
   if (text.contains('pdf') ||
       text.contains('وثيقة') ||
       text.contains('تنسيق') ||

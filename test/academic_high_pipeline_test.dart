@@ -482,7 +482,7 @@ void main() {
       expect(find.text('01:32'), findsOneWidget);
       expect(find.byTooltip('إيقاف البحث بأمان'), findsNothing);
       await tester.tap(
-        find.text('اكتملت محطات البحث الخمس وتوليد وثيقة الـ PDF'),
+        find.text('اكتملت المحركات الثلاثة وتوليد وثيقة الـ PDF'),
       );
       await tester.pump(const Duration(milliseconds: 600));
       expect(find.text('100%'), findsWidgets);

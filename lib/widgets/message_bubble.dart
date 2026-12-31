@@ -390,9 +390,13 @@ class MessageBubble extends StatelessWidget {
                         (msg['researchChapters'] as List).isNotEmpty) ||
                     _recoveryMissingChapters().isNotEmpty))
               _buildResearchLiveCanvas(msg, colorScheme),
+            // The academic deep path never stops for a manual approval: its
+            // three engines are chained automatically from the first query to
+            // the final PDF.
             if (isResearchResponse &&
                 msg['researchPlanPending'] == true &&
-                msg['researchStatus'] == null)
+                msg['researchStatus'] == null &&
+                msg['researchPath'] != 'academic')
               _buildResearchApprovalGate(context, msg, colorScheme),
             if (isResearchResponse &&
                 msg['researchPackage'] is Map &&
@@ -1729,7 +1733,6 @@ class MessageBubble extends StatelessWidget {
         ? msg['researchPackage'] as Map
         : null;
     final academic = msg['researchPath'] == 'academic';
-    final isAcademicHigh = academic && msg['researchDepth'] == 'high';
     return Padding(
       padding: const EdgeInsets.only(top: 12),
       child: Column(
@@ -1757,9 +1760,7 @@ class MessageBubble extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        isAcademicHigh
-                            ? 'بوابة اعتماد خطة البحث المحكّم (11 محاور)'
-                            : 'بوابة اعتماد الخطة والأدلة',
+                        'بوابة اعتماد الخطة والأدلة',
                         style: TextStyle(
                           fontFamily: 'Cairo',
                           fontWeight: FontWeight.w700,
@@ -1768,9 +1769,7 @@ class MessageBubble extends StatelessWidget {
                         ),
                       ),
                       Text(
-                        isAcademicHigh
-                            ? 'بعد الاعتماد سيُكتب البحث في الخلفية وتُولّد وثيقة PDF أكاديمية جاهزة للتحميل مباشرة.'
-                            : 'راجع الخطة والمصادر المستخلصة، ثم اعتمد البدء أو اطلب استكمال النواقص.',
+                        'راجع الخطة والمصادر المستخلصة، ثم اعتمد البدء أو اطلب استكمال النواقص.',
                         style: TextStyle(
                           fontFamily: 'Cairo',
                           color: colorScheme.onSurfaceVariant,
@@ -1794,9 +1793,7 @@ class MessageBubble extends StatelessWidget {
                     : () => onResearchAction?.call('execute-plan'),
                 icon: const Icon(Icons.check_circle_outline_rounded),
                 label: Text(
-                  isAcademicHigh
-                      ? 'اعتماد الخطة وبدء البحث'
-                      : academic
+                  academic
                       ? 'اعتماد الخطة والمصادر (بدء الكتابة)'
                       : 'ابدأ تنفيذ البحث',
                 ),

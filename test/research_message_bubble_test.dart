@@ -246,7 +246,9 @@ void main() {
     expect(triggeredAction, 'share-file');
   });
 
-  testWidgets('shows Academic HIGH approval button text', (tester) async {
+  testWidgets('never stops the academic deep path for a manual approval', (
+    tester,
+  ) async {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -269,6 +271,35 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('اعتماد الخطة وبدء البحث'), findsOneWidget);
+    // The three engines run back to back, so no approval button is offered.
+    expect(find.text('اعتماد الخطة وبدء البحث'), findsNothing);
+    expect(find.text('ابدأ تنفيذ البحث'), findsNothing);
+    expect(find.text('اعتماد الخطة والمصادر (بدء الكتابة)'), findsNothing);
+  });
+
+  testWidgets('keeps the approval gate on the school path', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MessageBubble(
+            msg: {
+              'role': 'ai',
+              'modelId': 'research-mode',
+              'researchPath': 'school',
+              'researchDepth': 'medium',
+              'text': '# خطة البحث',
+              'researchPlanPending': true,
+            },
+            isLastAi: true,
+            isLoading: false,
+            onEdit: () {},
+            onRegenerate: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('ابدأ تنفيذ البحث'), findsOneWidget);
   });
 }
