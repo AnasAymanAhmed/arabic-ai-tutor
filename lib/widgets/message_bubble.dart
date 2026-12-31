@@ -1112,7 +1112,11 @@ class MessageBubble extends StatelessWidget {
                   TextButton.icon(
                     onPressed: () => _copyWithFeedback(context, code),
                     icon: const Icon(Icons.copy_rounded, size: 16),
-                    label: const Text('نسخ الكود'),
+                    label: Text(
+                      language.toLowerCase() == 'python'
+                          ? 'نسخ كود Python'
+                          : 'نسخ الكود',
+                    ),
                     style: TextButton.styleFrom(
                       foregroundColor: const Color(0xFF93C5FD),
                       visualDensity: VisualDensity.compact,

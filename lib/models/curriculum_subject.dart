@@ -10,8 +10,8 @@ class CurriculumSubject {
     required this.emoji,
     required this.label,
     required this.arabicName,
-    required List<String> matchKeywords,
-  }) : _matchKeywords = matchKeywords;
+    required this._matchKeywords,
+  });
 
   String get displayName => '$emoji $label';
 

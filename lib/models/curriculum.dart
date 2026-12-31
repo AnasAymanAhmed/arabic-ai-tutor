@@ -858,7 +858,7 @@ class AppCurriculum {
       if (word.startsWith('ال') && word.length > 2) return word.substring(2);
       if (word.length > 3 &&
           const ['و', 'ف', 'ب', 'ك'].any(
-            (prefix) => word.startsWith('${prefix}ال'),
+            (prefix) => word.startsWith('$prefixال'),
           )) {
         return word.substring(3);
       }

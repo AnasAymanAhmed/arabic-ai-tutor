@@ -56,6 +56,7 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
   late final AnimationController _entranceController;
   final Set<int> _expandedStations = {};
   final Set<int> _expandedEngines = {};
+  final Set<int> _expandedFiveEngines = {};
   final Set<int> _expandedChapters = {};
   final Set<int> _autoOpenedChapters = {};
   Timer? _elapsedTimer;
@@ -104,7 +105,8 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.isRunning && !widget.isRunning) {
       _stopLiveAnimations();
-      _expanded = widget.phase == 'partial' && widget.missingChapters.isNotEmpty;
+      _expanded =
+          widget.phase == 'partial' && widget.missingChapters.isNotEmpty;
     } else if (!oldWidget.isRunning && widget.isRunning) {
       _expanded = true;
       _startLiveAnimations();
@@ -202,9 +204,8 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
       )
       .length;
 
-  int get _failedCount => widget.chapters
-      .where((chapter) => chapter['status'] == 'failed')
-      .length;
+  int get _failedCount =>
+      widget.chapters.where((chapter) => chapter['status'] == 'failed').length;
 
   int get _unresolvedCount {
     final total = _total;
@@ -220,7 +221,9 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
         return 1.0;
       }
       if (_total == 0) {
-        return widget.phase == 'stopped' || widget.phase == 'failed' ? 0.0 : 0.99;
+        return widget.phase == 'stopped' || widget.phase == 'failed'
+            ? 0.0
+            : 0.99;
       }
       return (_doneCount / _total).clamp(0.0, 1.0);
     }
@@ -254,9 +257,12 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
     }
     for (final entry in widget.log) {
       final station = researchStationForStatus(entry);
-      grouped
-          .putIfAbsent(station, () => [])
-          .add({'t': 0, 's': station, 'c': 0, 'x': entry});
+      grouped.putIfAbsent(station, () => []).add({
+        't': 0,
+        's': station,
+        'c': 0,
+        'x': entry,
+      });
     }
     return grouped;
   }
@@ -278,12 +284,13 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
     final cs = widget.colorScheme;
     final collapsed = !widget.isRunning && !_expanded;
     return SlideTransition(
-      position: Tween<Offset>(
-        begin: const Offset(0, 0.06),
-        end: Offset.zero,
-      ).animate(
-        CurvedAnimation(parent: _entranceController, curve: Curves.easeOutCubic),
-      ),
+      position: Tween<Offset>(begin: const Offset(0, 0.06), end: Offset.zero)
+          .animate(
+            CurvedAnimation(
+              parent: _entranceController,
+              curve: Curves.easeOutCubic,
+            ),
+          ),
       child: FadeTransition(
         opacity: _entranceController,
         child: AnimatedSwitcher(
@@ -296,8 +303,7 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
     );
   }
 
-  bool get _stopped =>
-      widget.phase == 'stopped' || widget.phase == 'partial';
+  bool get _stopped => widget.phase == 'stopped' || widget.phase == 'partial';
 
   Widget _buildCollapsedSummary(ColorScheme cs) {
     final failed = _unresolvedCount;
@@ -406,13 +412,237 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
     );
   }
 
+  static final List<({String label, String description, RegExp match})>
+  _fiveEngines = [
+    (
+      label: 'البحث والتوثيق',
+      description: 'OpenAlex + CrossRef + Semantic Scholar + arXiv',
+      match: RegExp(
+        r'المحرك الأول|البحث والتوثيق|OpenAlex|CrossRef|Semantic Scholar|arXiv',
+        caseSensitive: false,
+      ),
+    ),
+    (
+      label: 'التأسيس وعقد الرموز',
+      description: 'PRISMA 2020 + ModelContract + القسمان 1–2',
+      match: RegExp(
+        r'المحرك الثاني|التأسيس|عقد النموذج|Contract|Notation|PRISMA',
+        caseSensitive: false,
+      ),
+    ),
+    (
+      label: 'الرياضيات والخوارزميات',
+      description: 'LaTeX validator + البراهين والخوارزميات',
+      match: RegExp(
+        r'المحرك الثالث|الرياضيات|LaTeX|المعادلات|الخوارزميات',
+        caseSensitive: false,
+      ),
+    ),
+    (
+      label: 'التجارب والتنفيذ',
+      description: 'Pyodide headless + Matplotlib + stdout',
+      match: RegExp(
+        r'المحرك الرابع|التجارب|Pyodide|Python|Matplotlib|stdout',
+        caseSensitive: false,
+      ),
+    ),
+    (
+      label: 'التدقيق والإخراج',
+      description: 'Citation / Symbol / Semantic guards + PDF',
+      match: RegExp(
+        r'المحرك الخامس|التدقيق|الإخراج|PDF|quality gates|الملخص التنفيذي',
+        caseSensitive: false,
+      ),
+    ),
+  ];
+
+  List<String> get _traceLines => [
+    for (final entry in widget.trace)
+      if (entry['text'] != null) entry['text'].toString(),
+  ];
+
+  int get _activeFiveEngine {
+    if (!widget.isRunning) return _fiveEngines.length - 1;
+    for (final line in _traceLines.reversed) {
+      for (var index = 0; index < _fiveEngines.length; index++) {
+        if (_fiveEngines[index].match.hasMatch(line)) return index;
+      }
+    }
+    return _activeStation <= 1
+        ? 0
+        : _activeStation == ResearchStation.writing
+        ? 1
+        : _fiveEngines.length - 1;
+  }
+
+  String? get _activeProviderBadge {
+    final pattern = RegExp(
+      r'\b(openrouter|openRouter|groq|google|gemini)\b',
+      caseSensitive: false,
+    );
+    for (final line in _traceLines.reversed) {
+      final match = pattern.firstMatch(line);
+      if (match != null) return match.group(1)!.toLowerCase();
+    }
+    return null;
+  }
+
+  Widget _buildFiveEngineStrip(ColorScheme cs) {
+    final active = _activeFiveEngine;
+    final provider = _activeProviderBadge;
+    final selected = _expandedFiveEngines.isEmpty
+        ? null
+        : _expandedFiveEngines.last;
+    final selectedLogs = selected == null
+        ? const <String>[]
+        : [
+            for (final line in _traceLines)
+              if (_fiveEngines[selected].match.hasMatch(line)) line,
+          ];
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerHighest.withValues(alpha: 0.5),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.6)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Text(
+                'المحركات الخمسة',
+                style: TextStyle(
+                  fontFamily: 'Cairo',
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: cs.onSurface,
+                ),
+              ),
+              const Spacer(),
+              if (provider != null)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: cs.primary.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Text(
+                    provider,
+                    textDirection: TextDirection.ltr,
+                    style: TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: cs.primary,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (var index = 0; index < _fiveEngines.length; index++)
+                _buildFiveEngineChip(
+                  cs,
+                  index: index,
+                  active: index == active,
+                  done: index < active || !widget.isRunning,
+                ),
+            ],
+          ),
+          if (selectedLogs.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final line in selectedLogs.reversed.take(3))
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 2),
+                      child: Text(
+                        '• $line',
+                        style: TextStyle(
+                          fontFamily: 'Cairo',
+                          fontSize: 10.5,
+                          height: 1.45,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFiveEngineChip(
+    ColorScheme cs, {
+    required int index,
+    required bool active,
+    required bool done,
+  }) {
+    final engine = _fiveEngines[index];
+    final color = done
+        ? cs.primary
+        : active
+        ? cs.tertiary
+        : cs.onSurfaceVariant.withValues(alpha: 0.5);
+    final expanded = _expandedFiveEngines.contains(index);
+    return InkWell(
+      onTap: () => setState(() {
+        if (!_expandedFiveEngines.remove(index)) {
+          _expandedFiveEngines.add(index);
+        }
+      }),
+      borderRadius: BorderRadius.circular(20),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: active ? 0.2 : 0.09),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: color.withValues(alpha: expanded || active ? 1 : 0.5),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              done ? Icons.check_rounded : Icons.circle_outlined,
+              size: 11,
+              color: color,
+            ),
+            const SizedBox(width: 4),
+            Text(
+              engine.label,
+              style: TextStyle(
+                fontFamily: 'Cairo',
+                fontSize: 10.5,
+                fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+                color: color,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildMissionCard(ColorScheme cs) {
     final station = _activeStation;
     final stages = widget.isAcademicHigh
-        ? [
-            for (var engine = 0; engine < ResearchEngine.count; engine++)
-              ResearchEngine.label(engine),
-          ]
+        ? [for (final engine in _fiveEngines) engine.label]
         : <String>[
             for (var index = 0; index < ResearchStation.count; index++)
               ResearchStation.label(index, isAcademicHigh: false),
@@ -468,6 +698,7 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
             ),
           ),
           const SizedBox(height: 12),
+          if (widget.isAcademicHigh) _buildFiveEngineStrip(cs),
           if (widget.isAcademicHigh)
             for (var engine = 0; engine < ResearchEngine.count; engine++)
               _buildEngineBlock(
@@ -536,7 +767,7 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
                   widget.status.isNotEmpty
                       ? widget.status
                       : stages[widget.isAcademicHigh
-                            ? _activeEngine.clamp(0, stages.length - 1)
+                            ? _activeFiveEngine.clamp(0, stages.length - 1)
                             : station.clamp(0, stages.length - 1)],
                   key: ValueKey(widget.status),
                   maxLines: 1,
@@ -657,10 +888,7 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
                 }
               }),
               child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 6,
-                ),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                 child: Row(
                   children: [
                     _buildStatusDot(cs, isDone: isDone, isActive: isActive),
@@ -749,9 +977,11 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
                     ),
                   if (chapters.isNotEmpty) ...[
                     const SizedBox(height: 4),
-                    for (var chapterIndex = 0;
-                        chapterIndex < chapters.length;
-                        chapterIndex++)
+                    for (
+                      var chapterIndex = 0;
+                      chapterIndex < chapters.length;
+                      chapterIndex++
+                    )
                       _buildChapterRow(
                         chapters[chapterIndex],
                         cs,
@@ -809,10 +1039,7 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
                 }
               }),
               child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 5,
-                ),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
                 child: Row(
                   children: [
                     _buildStatusDot(cs, isDone: isDone, isActive: isActive),
@@ -897,9 +1124,11 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
                     ),
                   if (hasChapters && widget.chapters.isNotEmpty) ...[
                     const SizedBox(height: 4),
-                    for (var chapterIndex = 0;
-                        chapterIndex < widget.chapters.length;
-                        chapterIndex++)
+                    for (
+                      var chapterIndex = 0;
+                      chapterIndex < widget.chapters.length;
+                      chapterIndex++
+                    )
                       _buildChapterRow(
                         widget.chapters[chapterIndex],
                         cs,
@@ -970,8 +1199,9 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
                 const SizedBox(width: 6),
                 Expanded(
                   child: Directionality(
-                    textDirection:
-                        isEnTitle ? TextDirection.ltr : TextDirection.rtl,
+                    textDirection: isEnTitle
+                        ? TextDirection.ltr
+                        : TextDirection.rtl,
                     child: Text(
                       title,
                       maxLines: 1,

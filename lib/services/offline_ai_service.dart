@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_edge_ai/flutter_edge_ai.dart';
@@ -193,8 +192,9 @@ class OfflineAiService {
   }
 
   static Future<void> deleteModel() async {
-    if (_isGenerating)
+    if (_isGenerating) {
       throw StateError('لا يمكن إلغاء ربط النموذج أثناء تشغيله.');
+    }
     await _releaseLoadedModel();
     final installedId = _installedModelId;
     _installedModelId = null;
@@ -331,8 +331,9 @@ class OfflineAiService {
       fullResponse += chunk;
       if (_containsStopToken(fullResponse)) {
         final cleaned = _trimAtStopToken(fullResponse);
-        if (cleaned.isNotEmpty)
+        if (cleaned.isNotEmpty) {
           yield AssistantText.formatOfflineResponse(cleaned);
+        }
         break;
       }
       yield AssistantText.formatOfflineResponse(fullResponse);

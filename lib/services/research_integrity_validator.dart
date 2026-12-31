@@ -182,8 +182,9 @@ class NotationConsistencyAuditResult {
     if (!applicable) {
       return 'N/A — Section 2 notation or Section 10 code is missing.';
     }
-    if (passed)
+    if (passed) {
       return 'PASS — Section 2 symbols map to Section 10 identifiers.';
+    }
     return 'FAIL — ${issues.join('; ')}';
   }
 

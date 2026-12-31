@@ -52,12 +52,12 @@ void main() {
       );
       expect(result.report.weak, 1);
       expect(result.report.strong, 1);
-      expect(result.chapters[0], contains('[Weak Attribution]'));
-      final tagged = result.chapters[0]!;
-      expect(
-        tagged.indexOf('[Weak Attribution]'),
-        greaterThan(tagged.indexOf('superconducting qubits [1]')),
+      expect(result.chapters[0], isNot(contains('[Weak Attribution]')));
+      final auditLog = result.report.detailLines(
+        isEnglish: true,
       );
+      expect(auditLog.join('\n'), contains('[Weak Attribution]'));
+      expect(auditLog.join('\n'), contains('superconducting qubits'));
       expect(result.report.passes, isFalse);
       expect(result.report.status, 'WARN');
     });

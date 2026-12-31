@@ -52,10 +52,12 @@ class AttributionReport {
   List<String> detailLines({required bool isEnglish}) => [
     for (final sample in samples)
       isEnglish
-          ? 'Section ${sample.chapter} · [${sample.source}] lexical overlap '
-                '${(sample.score * 100).round()}% — ${_clip(sample.sentence)}'
-          : 'القسم ${sample.chapter} · [${sample.source}] تقاطع لفظي '
-                '${(sample.score * 100).round()}% — ${_clip(sample.sentence)}',
+          ? '[Weak Attribution] Section ${sample.chapter} · [${sample.source}] '
+                'lexical overlap ${(sample.score * 100).round()}% — '
+                '${_clip(sample.sentence)}'
+          : '[Weak Attribution] القسم ${sample.chapter} · [${sample.source}] '
+                'تقاطع لفظي ${(sample.score * 100).round()}% — '
+                '${_clip(sample.sentence)}',
   ];
 
   static String _clip(String text) {
@@ -207,7 +209,6 @@ class CitationAttributionAuditor {
           sentence: sentence,
         ),
       );
-      output.write(weakTag);
     }
     output.write(line.substring(cursor));
     return output.toString();

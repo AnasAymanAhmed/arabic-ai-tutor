@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:share_plus/share_plus.dart';
@@ -211,8 +210,9 @@ class ChatController extends ChangeNotifier {
     }
     await cleanupImages(messages);
     removeSession(session);
-    if (identical(activeChat, session))
+    if (identical(activeChat, session)) {
       activeSession = ChatSession(_newEmptyChat());
+    }
     await AppStorage.deleteSession(sessionId);
     if (!_disposed) notifyListeners();
   }
@@ -1050,6 +1050,7 @@ class ChatController extends ChangeNotifier {
         evidenceCards: package?.cards ?? const [],
         package: package,
         cancellation: cancellation,
+        runId: message['researchRunId']?.toString(),
         onProgress: (stage) => _setResearchStage(message, stage, generation),
         onTrace: (event) => _recordTrace(message, event, generation),
         onChaptersUpdate: (chapters) {
@@ -1155,10 +1156,13 @@ class ChatController extends ChangeNotifier {
     void trace(ResearchTraceEvent event) =>
         _recordTrace(message, event, generation, chat: chat);
 
-    // ---- Engine 1 — Literature & Evidence (the old Low level) ----
+    // ---- Engine 1 — Literature & Evidence ----
+    message['researchRunId'] ??=
+        '${chat['id']}-${DateTime.now().microsecondsSinceEpoch}';
+    final runId = message['researchRunId'].toString();
     stage(
       '🔎 المحرك الأول — البحث والتوثيق: استعلامات إنجليزية قصيرة على '
-      'OpenAlex + Tavily + Google ثم استبعاد الأوراق خارج التخصص',
+      'OpenAlex وCrossRef وSemantic Scholar وarXiv مع تنقية خارج التخصص',
       station: ResearchStation.discovery,
     );
     final prepared = await _researchService.prepare(
@@ -1168,6 +1172,7 @@ class ChatController extends ChangeNotifier {
       keys: keys,
       attachments: attachments,
       cancellation: cancellation,
+      runId: runId,
       onProgress: progress,
       onTrace: trace,
     );
@@ -1404,6 +1409,7 @@ class ChatController extends ChangeNotifier {
         evidenceCards: package?.cards ?? const [],
         package: package,
         cancellation: cancellation,
+        runId: message['researchRunId']?.toString(),
         onProgress: (stage) => _setResearchStage(message, stage, generation),
         onTrace: (event) => _recordTrace(message, event, generation),
         onChaptersUpdate: (chapters) {
