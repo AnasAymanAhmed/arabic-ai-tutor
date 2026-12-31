@@ -51,6 +51,17 @@ class ArabicTutorApp extends StatefulWidget {
 class _ArabicTutorAppState extends State<ArabicTutorApp> {
   bool isDark = true;
 
+  /// The chat controller lives for the whole application lifetime, so an active
+  /// research run keeps executing while the user moves between screens or
+  /// backgrounds the app. It is never disposed by a route.
+  final ChatController chatController = ChatController();
+
+  @override
+  void dispose() {
+    chatController.dispose();
+    super.dispose();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -137,20 +148,33 @@ class _ArabicTutorAppState extends State<ArabicTutorApp> {
           alpha: isDark ? 0.25 : 0.45,
         ),
       ),
-      home: ChatScreen(onThemeChanged: updateTheme),
+      home: ChatScreen(
+        onThemeChanged: updateTheme,
+        controller: chatController,
+      ),
     );
   }
 }
 
 class ChatScreen extends StatefulWidget {
   final Function(bool) onThemeChanged;
-  const ChatScreen({super.key, required this.onThemeChanged});
+
+  /// App-level controller. When omitted (widget tests, previews) the screen
+  /// owns a private instance.
+  final ChatController? controller;
+
+  const ChatScreen({super.key, required this.onThemeChanged, this.controller});
   @override
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
 class _ChatScreenState extends State<ChatScreen> {
-  final ChatController _chatController = ChatController();
+  late final ChatController _chatController =
+      widget.controller ?? ChatController();
+
+  /// Only a controller created here is disposed with the screen; the app-level
+  /// one outlives every route so research keeps running.
+  bool get _ownsController => widget.controller == null;
   String get selectedModel => _chatController.selectedModel;
   set selectedModel(String value) => _chatController.selectedModel = value;
   ResearchPath get _researchPath => _chatController.researchPath;
@@ -249,9 +273,8 @@ class _ChatScreenState extends State<ChatScreen> {
     _controller.removeListener(_scheduleDraftSave);
     _controller.dispose();
     _scrollController.dispose();
-    _chatController
-      ..removeListener(_onChatControllerChanged)
-      ..dispose();
+    _chatController.removeListener(_onChatControllerChanged);
+    if (_ownsController) _chatController.dispose();
     super.dispose();
   }
 

@@ -712,11 +712,12 @@ class ChatInputState extends State<ChatInput> {
                         hintMaxLines: 2,
                         hintStyle: TextStyle(fontFamily: 'Cairo'),
                         filled: false,
-                        // RTL hint needs a start (right) inset so the first
-                        // glyph is never clipped by the field border.
+                        // RTL hint needs a generous start (right) inset so the
+                        // leading «ا» of «اكتب موضوع البحث...» is never clipped
+                        // on narrow screens.
                         contentPadding: const EdgeInsetsDirectional.only(
-                          start: 10,
-                          end: 4,
+                          start: 16,
+                          end: 12,
                           top: 12,
                           bottom: 12,
                         ),

@@ -13,9 +13,11 @@ import '../models/skill.dart';
 import '../models/answer_style.dart';
 import '../services/ai_service.dart';
 import '../services/offline_ai_service.dart';
+import '../services/research_background_service.dart';
 import '../services/research_cancellation.dart';
 import '../services/research_evidence_engine.dart';
 import '../models/research_mission.dart';
+import '../models/research_pdf_style.dart';
 import '../services/research_service.dart';
 import '../services/research_export_service.dart';
 import '../storage/app_storage.dart';
@@ -656,6 +658,9 @@ class ChatController extends ChangeNotifier {
     notifyListeners();
     await AppStorage.saveDraft('');
     if (_disposed) return;
+    // The run is owned by the app-level background service, not by this chat
+    // screen: leaving the chat or backgrounding the app never pauses it.
+    await _beginBackgroundResearch(chat, aiMessage);
     unawaited(AppStorage.saveSession(chat));
     scrollToBottom();
 
@@ -754,6 +759,8 @@ class ChatController extends ChangeNotifier {
       isLoading = false;
       notifyListeners();
       await AppStorage.saveSession(chat);
+    } finally {
+      await _endBackgroundResearch();
     }
   }
 
@@ -803,6 +810,27 @@ class ChatController extends ChangeNotifier {
     );
   }
 
+  /// Registers the run with the app-level background service, which holds the
+  /// partial wake lock and the persistent progress notification until
+  /// [_endBackgroundResearch] runs.
+  Future<void> _beginBackgroundResearch(
+    Map<String, dynamic> chat,
+    Map<String, dynamic> message,
+  ) async {
+    final runId = message['researchRunId']?.toString() ?? '';
+    final chatId = chat['id']?.toString() ?? '';
+    if (runId.isEmpty || chatId.isEmpty) return;
+    await ResearchBackgroundService.instance.beginRun(
+      runId: runId,
+      chatId: chatId,
+      title: _researchTitle(message, chat['title']?.toString() ?? 'بحث ذاكري'),
+      stage: message['researchStatus']?.toString() ?? '',
+    );
+  }
+
+  Future<void> _endBackgroundResearch() =>
+      ResearchBackgroundService.instance.endRun();
+
   void _setResearchStage(
     Map<String, dynamic> message,
     String stage,
@@ -836,6 +864,10 @@ class ChatController extends ChangeNotifier {
     if (log.length > 40) log.removeRange(0, log.length - 40);
     message['researchLog'] = log;
     message['researchStatus'] = stage;
+    final background = ResearchBackgroundService.instance;
+    if (background.isRunning) {
+      unawaited(background.updateStage(stage));
+    }
     _appendTrace(
       message,
       ResearchTraceEvent(
@@ -945,6 +977,9 @@ class ChatController extends ChangeNotifier {
 
   void cancelResearch(Map<String, dynamic> chat) {
     _researchCancellation?.cancel();
+    // Manual stop: the wake lock is released and the persistent notification is
+    // dismissed right away.
+    unawaited(ResearchBackgroundService.instance.endRun());
     _researchGeneration++;
     isLoading = false;
     final messages = chat['messages'] as List? ?? const [];
@@ -965,6 +1000,8 @@ class ChatController extends ChangeNotifier {
   /// then the card is persisted with everything completed so far.
   Future<void> stopResearch(Map<String, dynamic> message) async {
     _researchCancellation?.cancel();
+    await ResearchBackgroundService.instance.requestStop();
+    await _endBackgroundResearch();
     message
       ..['researchStopRequested'] = true
       ..['researchStatus'] = '⏹️ جاري إيقاف البحث بأمان...';
@@ -1022,6 +1059,7 @@ class ChatController extends ChangeNotifier {
     final generation = ++_researchGeneration;
     final cancellation = ResearchCancellation();
     _researchCancellation = cancellation;
+    await _beginBackgroundResearch(chat, message);
     isLoading = true;
     message
       ..['researchPrompt'] = prompt
@@ -1119,6 +1157,8 @@ class ChatController extends ChangeNotifier {
       notifyListeners();
       await AppStorage.saveSession(chat);
       showMessage('تعذر تنفيذ خطة البحث: $safeError');
+    } finally {
+      await _endBackgroundResearch();
     }
   }
 
@@ -1306,6 +1346,7 @@ class ChatController extends ChangeNotifier {
           title: exportTitle,
           markdown: exportMarkdown,
           landscapeSlides: false,
+          style: ResearchPdfStyle.fromSettings(settings),
         );
         if (!_isCurrentResearch(chat, message, generation)) return;
         message['researchExport'] = {
@@ -1384,6 +1425,7 @@ class ChatController extends ChangeNotifier {
     final generation = ++_researchGeneration;
     final cancellation = ResearchCancellation();
     _researchCancellation = cancellation;
+    await _beginBackgroundResearch(chat, message);
     isLoading = true;
     message
       ..['researchPhase'] = 'writing'
@@ -1472,6 +1514,8 @@ class ChatController extends ChangeNotifier {
       notifyListeners();
       await AppStorage.saveSession(chat);
       showMessage('تعذر استكمال الفصول الناقصة: $safeError');
+    } finally {
+      await _endBackgroundResearch();
     }
   }
 
@@ -1773,6 +1817,7 @@ class ChatController extends ChangeNotifier {
           title: exportTitle,
           markdown: markdown,
           landscapeSlides: isPresentation,
+          style: ResearchPdfStyle.fromSettings(settings),
         );
         message['researchExport'] = {
           'path': file.path,

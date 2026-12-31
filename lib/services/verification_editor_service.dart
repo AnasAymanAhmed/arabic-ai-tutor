@@ -643,6 +643,24 @@ class VerificationEditorService {
     r'لا\s+تتوفر\s+بيانات\s+حية',
     r'بيانات\s+اصطناعية\s+بديلة',
     r'نقص\s+في\s+المصادر',
+    // Execution-status tags: an unpublished protocol marker is internal
+    // bookkeeping, not a scientific statement.
+    r'\(?\s*theoretical\s+protocol\s*[—–\-:]\s*not\s+executed\s*\)?',
+    r'\btheoretical\s+protocol\b',
+    r'\bno\s+executed\s+outcomes?\s+(?:are|is)\s+reported\b',
+    r'\bno\s+executed\s+outcomes?\b',
+    r'\ball\s+numeric\s+values\s+are\s+tagged\b',
+    r'\bnumeric\s+values\s+are\s+tagged\b',
+    r'\[\s*synthetic\s*\]',
+    r'\(\s*synthetic\s*\)',
+    r'\bnot\s+executed\b',
+    r'بروتوكول\s+نظري',
+    r'غير\s+منفذ',
+    r'لا\s+توجد\s+نتائج\s+منفذة',
+    r'لم\s+تُسجل\s+نتائج\s+منفذة',
+    r'\[\s*اصطناعي\s*\]',
+    r'القيم\s+الرقمية\s+موسومة',
+    r'وُسمت\s+جميع\s+القيم',
   ];
 
   static final List<RegExp> _selfReferenceRegexes = [
@@ -666,6 +684,36 @@ class VerificationEditorService {
       text,
       (title) => isInternalAuditTitle(title),
     );
+  }
+
+  /// Titles of Section 12 (`Research Integrity & Verification Summary`) and
+  /// its bilingual variants. The audit table is a run diagnostic, so it never
+  /// belongs to the published paper.
+  static final RegExp _verificationSummaryTitle = RegExp(
+    r'^(?:\d{1,2}\s*[.)\-:–—]?\s*)?'
+    r'(?:(?:research|internal)\s+)?'
+    r'(?:integrity\s*(?:&|and)\s*verification\s*summary'
+    r'|verification\s*(?:&|and)\s*integrity\s*summary'
+    r'|integrity\s+summary|verification\s+summary'
+    r'|research\s+integrity\s+summary'
+    r'|integrity\s*(?:&|and)\s*verification'
+    r'|verification\s*(?:&|and)\s*integrity'
+    r'|audit\s+summary|verification\s+report)'
+    r'|^(?:\d{1,2}\s*[.)\-:–—]?\s*)?'
+    r'(?:ملخص\s+(?:النزاهة|التحقق)(?:\s+والتحقق(?:\s+العلمي)?)?'
+    r'|ملخص\s+النزاهة\s+والتحقق\s+العلمي'
+    r'|ملخص\s+التحقق\s+والنزاهة)',
+    caseSensitive: false,
+  );
+
+  /// True when [title] names Section 12.
+  static bool isVerificationSummaryTitle(String title) =>
+      _verificationSummaryTitle.hasMatch(title.trim().replaceAll('*', ''));
+
+  /// Removes Section 12 (heading, table and body) from [text].
+  String stripVerificationSummary(String text) {
+    if (text.isEmpty) return text;
+    return _stripSections(text, isVerificationSummaryTitle);
   }
 
   /// Strips AI self-reference, pipeline meta-commentary and apologetic
@@ -820,12 +868,13 @@ class VerificationEditorService {
     return output.join('\n').replaceAll(RegExp(r'\n{3,}'), '\n\n').trim();
   }
 
-  /// One publication-grade pass: no internal audit appendix, no AI
-  /// self-reference, no apologetic data disclaimer, and a scientific
-  /// limitations section.
+  /// One publication-grade pass: no internal audit appendix, no Section 12
+  /// verification summary, no AI self-reference or execution-status tag, no
+  /// apologetic data disclaimer, and a scientific limitations section.
   String sanitizeForPublication(String text, {required bool isEnglish}) {
     if (text.isEmpty) return text;
     var output = stripInternalAuditAppendix(text);
+    output = stripVerificationSummary(output);
     output = sanitizeSelfReference(output);
     output = ensureScientificLimitations(output, isEnglish: isEnglish);
     return output;

@@ -393,7 +393,7 @@ Let the state be θ_t = F^\\top θ_{t-1} + ε_t and the ratio \\frac{a+b}{c}.
     expect(html, isNot(contains('language-chart')));
   });
 
-  test('includes chapter 7, integrity summary and references in the export', () {
+  test('includes chapter 7 and references and omits Section 12', () {
     const markdown = '''
 # Full Paper
 
@@ -417,7 +417,10 @@ Text seven.
       markdown,
     );
     expect(html, contains('Critical Limitations'));
-    expect(html, contains('Research Integrity &amp; Verification Summary'));
+    // Section 12 is a run diagnostic: the paper ends at Section 11 and goes
+    // straight to the appendices and the references.
+    expect(html, isNot(contains('Research Integrity')));
+    expect(html, isNot(contains('Audit Dimension')));
     expect(html, contains('References &amp; Verified Sources'));
     expect(html, contains('example.org/bsts'));
   });

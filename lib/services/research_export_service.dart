@@ -9,9 +9,11 @@ import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
 import 'package:printing/printing.dart';
 
+import '../models/research_pdf_style.dart';
 import '../utils/research_text.dart';
 import 'math_formalism_validator.dart';
 import 'pdf_exporter.dart';
+import 'research_pdf_template.dart';
 
 class ResearchExportService {
   static final RegExp _slideHeading = RegExp(
@@ -44,6 +46,7 @@ class ResearchExportService {
     required String title,
     required String markdown,
     bool landscapeSlides = false,
+    ResearchPdfStyle style = ResearchPdfStyle.standard,
     String? fileName,
     String? outputDirectory,
   }) async {
@@ -51,6 +54,7 @@ class ResearchExportService {
       title: title,
       markdown: markdown,
       landscapeSlides: landscapeSlides,
+      style: style,
     );
     final resolvedTitle = resolveReportTitle(title, markdown);
     final directory = outputDirectory == null
@@ -77,14 +81,22 @@ class ResearchExportService {
     required String title,
     required String markdown,
     bool landscapeSlides = false,
+    ResearchPdfStyle style = ResearchPdfStyle.standard,
     Uint8List? mathFontBytes,
   }) async {
     final fontBytes = mathFontBytes ?? await loadMathFontBytes();
+    // Engine 4 figures are embedded for both templates: the pipeline below is
+    // style-independent and only the wrapping stylesheet changes.
     final htmlDocument = PdfExporter.softWrapReferences(
       PdfExporter.injectMathFont(
         PdfExporter.normalizeFigureParagraphs(
           PdfExporter.embedFigures(
-            buildDocumentHtml(title, markdown, landscapeSlides: landscapeSlides),
+            buildDocumentHtml(
+              title,
+              markdown,
+              landscapeSlides: landscapeSlides,
+              style: style,
+            ),
             isEnglish: isEnglishReport(markdown),
           ),
         ),
@@ -1176,6 +1188,7 @@ class ResearchExportService {
     String title,
     String markdown, {
     bool landscapeSlides = false,
+    ResearchPdfStyle style = ResearchPdfStyle.standard,
     Map<String, String>? figures,
   }) {
     final isEn = isEnglishReport(markdown);
@@ -1221,6 +1234,7 @@ class ResearchExportService {
         title: resolvedTitle,
         isEn: isEn,
         bodyContent: slidesHtml.toString(),
+        style: style,
       );
     }
 
@@ -1309,6 +1323,7 @@ class ResearchExportService {
       title: resolvedTitle,
       isEn: isEn,
       bodyContent: '$cover\n${contents.toString()}\n${body.toString()}',
+      style: style,
     );
   }
 
@@ -1322,67 +1337,102 @@ class ResearchExportService {
     required String title,
     required bool isEn,
     required String bodyContent,
-  }) =>
-      '''<!doctype html>
+    ResearchPdfStyle style = ResearchPdfStyle.standard,
+  }) {
+    final css = ResearchPdfTemplate.stylesheetFor(
+      style,
+      isEn: isEn,
+      dir: dir,
+      align: align,
+      pageSize: pageSize,
+    );
+    // The luxury sheet adds KaTeX and shades theorem/hypothesis blocks; the
+    // standard sheet keeps the classic monochrome academic typesetting.
+    final headAssets = style.isLuxury
+        ? ResearchPdfTemplate.luxuryHeadAssets()
+        : '';
+    final bodyClass = style.isLuxury
+        ? ' class="${ResearchPdfTemplate.luxuryBodyClass}"'
+        : ' class="standard"';
+    final styledBody = style.isLuxury
+        ? _luxuryCallouts(bodyContent)
+        : bodyContent;
+    final tailScripts = style.isLuxury
+        ? ResearchPdfTemplate.luxuryMathBootstrap()
+        : '';
+    return """<!doctype html>
 <html lang="$lang" dir="$dir">
 <head>
   <meta charset="utf-8">
   <meta name="ProgId" content="Word.Document">
   <meta name="Generator" content="${isEn ? 'Zakerly Research Engine' : 'ذاكرلي'}">
-  <title>${_escapeHtml(title)}</title>
+  <title>${_escapeHtml(title)}</title>$headAssets
   <style>
-    @page { size: $pageSize; margin: 18mm 16mm; mso-page-orientation: ${pageSize.contains('landscape') ? 'landscape' : 'portrait'}; }
-    body { direction: $dir; text-align: $align; font-family: Cairo, 'Noto Sans', 'NotoSansMath', 'Noto Sans Math', 'Noto Sans Symbols 2', 'Segoe UI', 'Segoe UI Symbol', 'DejaVu Sans', 'Arial Unicode MS', Arial, sans-serif; line-height: 1.75; font-size: 10.5pt; color: #1e293b; }
-    .cover { text-align: center; padding-top: 2.4cm; page-break-after: auto; }
-    .cover-card { border: 1.5pt solid #1e3a5f; border-radius: 10pt; padding: 28pt 24pt; margin: 0 auto; max-width: 85%; background: #f8fafc; }
-    .cover h1 { font-size: 24pt; color: #143252; margin: 0 0 14pt 0; line-height: 1.35; }
-    .cover .subtitle { color: #334155; font-size: 12pt; margin: 0 0 6pt 0; }
-    .cover .date { color: #64748b; font-size: 10pt; margin: 0; }
-    .chapter-break { page-break-before: always; }
-    .slide { page-break-after: always; padding: 14pt; }
-    h1, h2, h3, h4 { color: #143252; page-break-after: avoid; }
-    h2 { font-size: 15.5pt; border-bottom: 1pt solid #cbd5e1; padding-bottom: 4pt; margin-top: 4pt; }
-    h3 { font-size: 12.5pt; margin-top: 12pt; }
-    p, li, blockquote { unicode-bidi: plaintext; }
-    table { border-collapse: collapse; width: 100%; direction: $dir; margin: 10pt 0; font-size: 9pt; page-break-inside: auto; }
-    table.short-table, .short-table { page-break-inside: avoid; }
-    thead { display: table-header-group; }
-    tr { page-break-inside: avoid; page-break-after: auto; }
-    th, td { border: 0.75pt solid #94a3b8; padding: 6px 8px; vertical-align: top; }
-    th { background: #e8eef5; font-weight: 700; color: #0f2942; }
-    pre { font-family: Consolas, 'DejaVu Sans Mono', 'Noto Sans Mono', 'Courier New', monospace; direction: ltr; text-align: left; background: #f1f5f9; border: 0.75pt solid #cbd5e1; border-radius: 4pt; padding: 8pt 10pt; font-size: 8.5pt; line-height: 1.45; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
-    code { font-family: Consolas, 'Courier New', monospace; direction: ltr; unicode-bidi: embed; background: #f1f5f9; padding: 1px 3px; border-radius: 2pt; font-size: 9pt; white-space: pre-wrap; }
-    pre code { background: transparent; padding: 0; }
-    .code-block { break-inside: avoid; page-break-inside: avoid; }
-    .code-block pre { white-space: pre; overflow-x: hidden; font-size: 8.5pt; }
-    blockquote { $borderSide: 3pt solid #3b6ea5; $marginSide: 0; padding: 6pt 12pt; color: #334155; background: #f8fafc; margin-top: 8pt; margin-bottom: 8pt; }
-    a { color: #0b5cad; text-decoration: none; word-break: break-all; }
-    .ref-url { word-break: break-all; overflow-wrap: anywhere; unicode-bidi: plaintext; }
-    .math, .math-callout, .frac { font-family: 'NotoSansMath', 'Noto Sans Math', 'DejaVu Sans', serif; }
-    ol.toc li { margin-bottom: 6pt; font-size: 11pt; }
-    ol.toc li.appendix { list-style: none; }
-    ol.toc li.unnumbered { list-style: none; }
-    h2.appendix-heading { border-bottom-style: dashed; }
-    .toc-block { margin-top: 18pt; page-break-inside: auto; }
-    .toc-block h1 { page-break-after: avoid; }
-    li { margin-bottom: 3pt; }
-    sub, sup { font-size: 70%; line-height: 0; }
-    .frac { display: inline-flex; flex-direction: column; vertical-align: middle; text-align: center; margin: 0 2px; }
-    .frac .num { border-bottom: 1pt solid #1e293b; padding: 0 3px; line-height: 1.1; }
-    .frac .den { padding: 0 3px; line-height: 1.1; }
-    .math-callout { border: 1pt solid #3b6ea5; border-${isEn ? 'left' : 'right'}: 4pt solid #3b6ea5; background: #eef4fb; border-radius: 4pt; padding: 8pt 12pt; margin: 10pt 0; page-break-inside: avoid; }
-    .math-callout p { margin: 0; }
-    .chart-figure { margin: 12pt 0; text-align: center; page-break-inside: avoid; }
-    .chart-figure img { max-width: 100%; height: auto; }
-    .chart-figure figcaption { margin-top: 6pt; font-size: 9pt; color: #334155; font-style: italic; }
-    svg.chart { display: inline-block; max-width: 100%; height: auto; }
-    hr { border: 0; border-top: 0.75pt solid #cbd5e1; margin: 14pt 0; }
-  </style>
+$css  </style>
 </head>
-<body>
-$bodyContent
+<body$bodyClass>
+$styledBody
 </body>
-</html>''';
+$tailScripts
+</html>""";
+  }
+
+  static final RegExp _blockquoteBlock = RegExp(
+    r'<blockquote[^>]*>([\s\S]*?)</blockquote>',
+  );
+
+  static final RegExp _tagPattern = RegExp(r'<[^>]+>');
+
+  /// Wraps quotes and theorem-like statements in the shaded luxury callouts.
+  /// Only block-level `<blockquote>` blocks are rewritten, so inline markup and
+  /// fenced code stay untouched.
+  static String _luxuryCallouts(String html) {
+    if (!html.contains('<blockquote')) return html;
+    return html.replaceAllMapped(_blockquoteBlock, (match) {
+      final inner = match.group(1) ?? '';
+      final kind = _calloutKind(inner);
+      final title = kind == null
+          ? ''
+          : '<span class="callout-title">'
+                '${_escapeHtml(_calloutLabel(kind))}</span>';
+      return '<div class="callout callout-${kind ?? 'note'}">$title$inner</div>';
+    });
+  }
+
+  /// Classifies a quote by its leading word once the inline markup is gone; an
+  /// ordinary quotation stays an unlabelled note.
+  static String? _calloutKind(String inner) {
+    final text = inner
+        .replaceAll(_tagPattern, ' ')
+        .replaceAll(RegExp(r'[*_#>`]'), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim()
+        .toLowerCase();
+    final word = text.split(RegExp(r'[^a-z\u0600-\u06FF]+')).firstWhere(
+      (part) => part.isNotEmpty,
+      orElse: () => '',
+    );
+    return switch (word) {
+      'theorem' ||
+      'lemma' ||
+      'proposition' ||
+      'corollary' ||
+      'axiom' ||
+      'نظرية' ||
+      'مبرهنة' ||
+      'مقولة' ||
+      'بديهية' => 'theorem',
+      'hypothesis' || 'فرضية' => 'hypothesis',
+      'definition' || 'تعريف' => 'definition',
+      _ => null,
+    };
+  }
+
+  static String _calloutLabel(String kind) => switch (kind) {
+    'hypothesis' => 'Hypothesis',
+    'definition' => 'Definition',
+    _ => 'Theorem',
+  };
 
   /// Placeholders for the math tokens that must reach the PDF unchanged.
   /// `∝` and the `N` of a `~ N(0, Q)` law are masked before parsing and

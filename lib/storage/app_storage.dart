@@ -22,6 +22,27 @@ class AppStorage {
   static const String _curriculumFilesKey = 'curriculum_synced_files';
   static const String _migrationKey = 'storage_migration_v1';
   static const String _dictionaryIndexVersion = '3';
+
+  /// Maximum number of keys stored per additive research provider
+  /// (SambaNova, Mistral). Users typically hold 3–5 keys each.
+  static const int maxResearchKeysPerProvider = 5;
+
+  /// Splits, trims, de-duplicates and caps a multi-key research field. Keys may
+  /// be separated by commas, semicolons, newlines or spaces, which is how the
+  /// settings fields are pasted in practice.
+  static List<String> normalizeResearchKeys(
+    Object? value, {
+    int maxKeys = maxResearchKeysPerProvider,
+  }) {
+    final keys = <String>[];
+    for (final raw in (value?.toString() ?? '').split(RegExp(r'[\s,;]+'))) {
+      final key = raw.trim();
+      if (key.isEmpty || keys.contains(key)) continue;
+      keys.add(key);
+      if (keys.length >= maxKeys) break;
+    }
+    return List<String>.unmodifiable(keys);
+  }
   static const String _repositoryRawBase =
       'https://raw.githubusercontent.com/AnasAymanAhmed/arabic-ai-tutor/main/';
   static final Uri _curriculumUrl = Uri.parse(
@@ -1096,7 +1117,10 @@ class AppStorage {
       'researchGoogleKeys': prefs.getString('researchGoogleKeys') ?? '',
       'researchGroqKeys': prefs.getString('researchGroqKeys') ?? '',
       'researchOpenRouterKeys': prefs.getString('researchOpenRouterKeys') ?? '',
+      'researchSambaNovaKeys': prefs.getString('researchSambaNovaKeys') ?? '',
+      'researchMistralKeys': prefs.getString('researchMistralKeys') ?? '',
       'researchTavilyKeys': prefs.getString('researchTavilyKeys') ?? '',
+      'researchPdfStyle': prefs.getString('researchPdfStyle') ?? '',
       'customInstruction': prefs.getString('customInstruction') ?? '',
       'replyLanguageEnglishSubjects':
           prefs.getString('replyLanguageEnglishSubjects') ?? '',
@@ -1143,8 +1167,20 @@ class AppStorage {
       settings['researchOpenRouterKeys'] ?? '',
     );
     await prefs.setString(
+      'researchSambaNovaKeys',
+      normalizeResearchKeys(settings['researchSambaNovaKeys']).join(','),
+    );
+    await prefs.setString(
+      'researchMistralKeys',
+      normalizeResearchKeys(settings['researchMistralKeys']).join(','),
+    );
+    await prefs.setString(
       'researchTavilyKeys',
       settings['researchTavilyKeys'] ?? '',
+    );
+    await prefs.setString(
+      'researchPdfStyle',
+      settings['researchPdfStyle'] ?? '',
     );
     await prefs.setString(
       'customInstruction',

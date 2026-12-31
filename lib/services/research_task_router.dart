@@ -42,20 +42,73 @@ class ResearchTaskRouter {
     'llama-3.3-70b-versatile',
   ];
 
+  /// SambaNova Cloud serves the same open weights on its own fast inference
+  /// stack; `DeepSeek-R1` leads the heavy class, the Llama instruct model
+  /// leads the light class.
+  static const List<String> sambaNovaHeavyModels = [
+    'DeepSeek-R1',
+    'Meta-Llama-3.3-70B-Instruct',
+  ];
+
+  static const List<String> sambaNovaLightModels = [
+    'Meta-Llama-3.3-70B-Instruct',
+    'DeepSeek-R1',
+  ];
+
+  static const List<String> mistralHeavyModels = [
+    'mistral-large-latest',
+    'codestral-latest',
+  ];
+
+  static const List<String> mistralLightModels = [
+    'mistral-large-latest',
+    'codestral-latest',
+  ];
+
+  /// OpenAI-compatible chat-completions endpoint of each provider. `google`
+  /// uses its own generateContent API, so it has no entry here.
+  static const Map<ResearchProvider, String> chatCompletionEndpoints = {
+    ResearchProvider.groq: 'https://api.groq.com/openai/v1/chat/completions',
+    ResearchProvider.openRouter:
+        'https://openrouter.ai/api/v1/chat/completions',
+    ResearchProvider.sambaNova:
+        'https://api.sambanova.ai/v1/chat/completions',
+    ResearchProvider.mistral: 'https://api.mistral.ai/v1/chat/completions',
+  };
+
+  /// Provider identifier used in logs, checkpoints and health keys.
+  static String label(ResearchProvider provider) => switch (provider) {
+    ResearchProvider.google => 'google',
+    ResearchProvider.groq => 'groq',
+    ResearchProvider.openRouter => 'openrouter',
+    ResearchProvider.sambaNova => 'sambanova',
+    ResearchProvider.mistral => 'mistral',
+  };
+
+  /// SambaNova rejects `response_format` for several of its hosted models, so
+  /// the JSON mode field is only sent to providers that accept it.
+  static bool supportsJsonResponse(ResearchProvider provider) =>
+      provider != ResearchProvider.sambaNova;
+
   /// Provider preference per class. Google serves the fast
   /// `gemini-3.5-flash-lite` model, so it leads the light class and closes the
-  /// heavy class.
+  /// heavy class. SambaNova and Mistral are appended so the original three
+  /// keep their exact priority.
   static List<ResearchProvider> preference(ResearchTaskClass task) =>
       task == ResearchTaskClass.heavy
       ? const [
           ResearchProvider.openRouter,
           ResearchProvider.groq,
           ResearchProvider.google,
+          ResearchProvider.sambaNova,
+          ResearchProvider.mistral,
         ]
       : const [
           ResearchProvider.google,
           ResearchProvider.groq,
           ResearchProvider.openRouter,
+          ResearchProvider.sambaNova,
+          ResearchProvider.mistral,
         ];
 
   /// First available provider for [task], or `null` when the pool is empty.
@@ -86,6 +139,24 @@ class ResearchTaskRouter {
 
   static List<String> groqModels(ResearchTaskClass task) =>
       task == ResearchTaskClass.heavy ? groqHeavyModels : groqLightModels;
+
+  static List<String> sambaNovaModels(ResearchTaskClass task) =>
+      task == ResearchTaskClass.heavy
+      ? sambaNovaHeavyModels
+      : sambaNovaLightModels;
+
+  static List<String> mistralModels(ResearchTaskClass task) =>
+      task == ResearchTaskClass.heavy ? mistralHeavyModels : mistralLightModels;
+
+  /// Every model a provider tries, in routing order.
+  static List<String> modelsFor(ResearchProvider provider, ResearchTaskClass task) =>
+      switch (provider) {
+        ResearchProvider.google => const [],
+        ResearchProvider.groq => groqModels(task),
+        ResearchProvider.openRouter => openRouterModels(task),
+        ResearchProvider.sambaNova => sambaNovaModels(task),
+        ResearchProvider.mistral => mistralModels(task),
+      };
 
   /// Engine 3 (Formal Math) and Engine 4 (simulation + self-healing) always run
   /// heavy; the literature and conclusion sections of the same pipeline run
