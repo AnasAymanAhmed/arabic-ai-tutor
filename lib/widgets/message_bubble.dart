@@ -1651,7 +1651,19 @@ class MessageBubble extends StatelessWidget {
     final chapters = rawChapters is List
         ? rawChapters.whereType<Map>().toList(growable: false)
         : const <Map>[];
-    final startedAtMs = msg['researchStartedAt'] as int?;
+    final startedAtMs = msg['researchStartedAt'] is num
+        ? (msg['researchStartedAt'] as num).toInt()
+        : null;
+    final finishedAtMs = msg['researchFinishedAt'] is num
+        ? (msg['researchFinishedAt'] as num).toInt()
+        : null;
+    final rawTrace = msg['researchTrace'];
+    final trace = rawTrace is List
+        ? rawTrace
+              .whereType<Map>()
+              .map((entry) => Map<String, dynamic>.from(entry))
+              .toList(growable: false)
+        : const <Map<String, dynamic>>[];
     final isAcademicHigh =
         msg['researchPath'] == 'academic' && msg['researchDepth'] == 'high';
     final missingChapters = _recoveryMissingChapters();
@@ -1663,9 +1675,15 @@ class MessageBubble extends StatelessWidget {
       log: log,
       chapters: chapters,
       startedAtMs: startedAtMs,
+      finishedAtMs: finishedAtMs,
       colorScheme: colorScheme,
       isAcademicHigh: isAcademicHigh,
+      phase: msg['researchPhase'] as String? ?? '',
+      trace: trace,
       missingChapters: missingChapters,
+      onStop: isRunning && onResearchAction != null
+          ? () => onResearchAction?.call('stop-research')
+          : null,
       onRetryRemaining: missingChapters.isNotEmpty && !isRunning
           ? () => onResearchAction?.call(
               canTrueResume ? 'resume-missing' : 'execute-plan',
@@ -1833,10 +1851,6 @@ class MessageBubble extends StatelessWidget {
     final curriculum = package['curriculum'] is Map
         ? package['curriculum'] as Map
         : null;
-    final rawLog = msg['researchLog'];
-    final log = rawLog is List
-        ? rawLog.whereType<String>().toList(growable: false)
-        : const <String>[];
     return Card(
       margin: const EdgeInsets.only(top: 12),
       color: colorScheme.surfaceContainerLow,
@@ -1970,37 +1984,6 @@ class MessageBubble extends StatelessWidget {
                       ),
                   ],
                 ),
-              ),
-            if (log.isNotEmpty)
-              ExpansionTile(
-                tilePadding: EdgeInsets.zero,
-                childrenPadding: EdgeInsets.zero,
-                leading: Icon(
-                  Icons.timeline_rounded,
-                  size: 19,
-                  color: colorScheme.onSurfaceVariant,
-                ),
-                title: const Text(
-                  'سجل التتبع الحي',
-                  style: TextStyle(fontFamily: 'Cairo', fontSize: 13),
-                ),
-                children: [
-                  for (final entry in log)
-                    Align(
-                      alignment: AlignmentDirectional.centerStart,
-                      child: Padding(
-                        padding: const EdgeInsets.only(bottom: 4),
-                        child: Text(
-                          '• $entry',
-                          style: TextStyle(
-                            fontFamily: 'Cairo',
-                            color: colorScheme.onSurfaceVariant,
-                            fontSize: 11,
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
               ),
           ],
         ),

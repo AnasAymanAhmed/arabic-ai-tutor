@@ -1020,12 +1020,14 @@ Closing note about reproducibility.
       }
       final chapter = int.parse(match.group(1)!);
       attempts[chapter] = (attempts[chapter] ?? 0) + 1;
-      if (chapter == 6) {
+      if (chapter == 4) {
+        // A prose chapter below the word floor: the deterministic gates flag it
+        // and the bounded heal must run exactly once.
         return httpResponse({
           'choices': [
             {
               'message': {
-                'content': '## Section 6 Title\n\nStill broken [9].',
+                'content': '## Section 4 Title\n\nStill broken [9].',
               },
             },
           ],
@@ -1082,10 +1084,13 @@ Closing note about reproducibility.
     );
 
     expect(
-      attempts[6],
+      attempts[4],
       2,
       reason: 'one initial attempt plus a single capped heal',
     );
+    // Section 6 is the code station: the locked skeleton is injected during the
+    // first pass, so it must never need a second attempt.
+    expect(attempts[6], 1, reason: 'the code station is compliant on write');
   });
 
   test('Academic HIGH output pins references after Appendix C', () async {

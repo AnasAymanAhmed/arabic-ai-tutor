@@ -534,6 +534,10 @@ class _ChatScreenState extends State<ChatScreen> {
       unawaited(_executeResearchPlan(message));
       return;
     }
+    if (action == 'stop-research') {
+      unawaited(_chatController.stopResearch(message));
+      return;
+    }
     if (action == 'resume-missing') {
       unawaited(_resumeMissingChapters(message));
       return;
