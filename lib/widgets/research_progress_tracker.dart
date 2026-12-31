@@ -203,6 +203,24 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
   int get _failedCount =>
       widget.chapters.where((chapter) => chapter['status'] == 'failed').length;
 
+  /// A finished or paused run whose chapter list is still short of the locked
+  /// plan: the "complete remaining chapters" action is offered for it.
+  bool get _needsCompletion =>
+      !widget.isRunning && _total > 0 && _doneCount < _total;
+
+  /// One-based indices of the chapters that still have no written draft.
+  List<int> get _pendingChapterNumbers {
+    final pending = <int>[
+      for (final chapter in widget.chapters)
+        if (chapter['status'] != 'done' &&
+            chapter['status'] != 'review' &&
+            chapter['index'] is num)
+          (chapter['index'] as num).toInt() + 1,
+    ];
+    if (pending.isNotEmpty) return pending..sort();
+    return [...widget.missingChapters]..sort();
+  }
+
   int get _unresolvedCount {
     final total = _total;
     if (total == 0) return _failedCount;
@@ -391,15 +409,17 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
               ),
             ),
           ),
-          if (failed > 0 && widget.onRetryRemaining != null)
+          if (_needsCompletion && widget.onRetryRemaining != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
               child: FilledButton.tonalIcon(
                 onPressed: widget.onRetryRemaining,
-                icon: const Icon(Icons.refresh_rounded, size: 16),
-                label: const Text(
-                  'إعادة محاولة الفصول المتبقية',
-                  style: TextStyle(fontFamily: 'Cairo', fontSize: 12),
+                icon: const Icon(Icons.playlist_add_check_rounded, size: 16),
+                label: Text(
+                  _pendingChapterNumbers.isEmpty
+                      ? 'إكمال الفصول الناقصة'
+                      : 'إكمال الفصول الناقصة (${_pendingChapterNumbers.join('، ')})',
+                  style: const TextStyle(fontFamily: 'Cairo', fontSize: 12),
                 ),
               ),
             ),
@@ -664,15 +684,17 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
                 station: station,
                 isLast: index == ResearchStation.count - 1,
               ),
-          if (widget.missingChapters.isNotEmpty &&
+          if ((_needsCompletion || widget.missingChapters.isNotEmpty) &&
               widget.onRetryRemaining != null)
             Padding(
               padding: const EdgeInsets.only(top: 10),
               child: FilledButton.tonalIcon(
                 onPressed: widget.onRetryRemaining,
-                icon: const Icon(Icons.refresh_rounded, size: 16),
+                icon: const Icon(Icons.playlist_add_check_rounded, size: 16),
                 label: Text(
-                  'إعادة محاولة الفصول المتبقية (${widget.missingChapters.join('، ')})',
+                  _pendingChapterNumbers.isEmpty
+                      ? 'إكمال الفصول الناقصة'
+                      : 'إكمال الفصول الناقصة (${_pendingChapterNumbers.join('، ')})',
                   style: const TextStyle(fontFamily: 'Cairo', fontSize: 12),
                 ),
               ),

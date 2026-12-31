@@ -512,16 +512,22 @@ class PythonRunnerService {
           }
         },
       );
+      // Mounted only for the lifetime of this execution: a fully transparent
+      // 1x1 texture keeps the Pyodide WebView alive without painting a second
+      // surface, and the entry is removed in `finally` the moment the run ends
+      // so HyperOS floating windows never blank the Flutter texture.
       entry = OverlayEntry(
         builder: (_) => Positioned(
           left: 0,
           bottom: 0,
-          width: 1,
-          height: 1,
           child: IgnorePointer(
-            child: Opacity(
-              opacity: 0.01,
-              child: WebViewWidget(controller: controller),
+            child: SizedBox(
+              width: 1,
+              height: 1,
+              child: Opacity(
+                opacity: 0.0,
+                child: WebViewWidget(controller: controller),
+              ),
             ),
           ),
         ),

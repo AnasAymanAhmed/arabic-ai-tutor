@@ -50,6 +50,75 @@ class PdfFigure {
 class PdfExporter {
   PdfExporter._();
 
+  /// Figures captured by Engine 4 during the current run, keyed by file name.
+  /// Report text keeps `![Caption](fig_1_forecast_uncertainty.png)` markers, so
+  /// the export resolves them back to the base64 PNG the sandbox produced.
+  static Map<String, String> _engineFigures = const {};
+
+  static void registerEngineFigures(Map<String, String> figures) {
+    _engineFigures = Map<String, String>.unmodifiable({
+      for (final entry in figures.entries)
+        if (entry.value.trim().isNotEmpty) entry.key: entry.value,
+    });
+  }
+
+  static void clearEngineFigures() => _engineFigures = const {};
+
+  static Map<String, String> get engineFigures => _engineFigures;
+
+  /// Markdown images that must survive link/reference sanitisation: Engine 4's
+  /// inline PNG buffers and its publication figure file names.
+  static final RegExp _protectedImage = RegExp(
+    r'!\[[^\]\n]{0,400}\]\(\s*'
+    r'(?:data:image/[a-zA-Z0-9.+-]+;base64,[^)\s]+'
+    r'|[^)\s]*fig_[0-9][^)\s]*\.png)\s*\)',
+  );
+
+  static final RegExp _figureFileNameImage = RegExp(
+    r'!\[([^\]\n]{0,400})\]\(\s*([^)\s]*fig_[0-9][^)\s]*\.(?:png|jpe?g))\s*\)',
+  );
+
+  /// Replaces every protected image with an inert token so no link sanitiser
+  /// can strip its payload, then [restoreImageMarkers] puts it back verbatim.
+  static ({String text, List<String> images}) protectImageMarkers(String text) {
+    final images = <String>[];
+    final protected = text.replaceAllMapped(_protectedImage, (match) {
+      images.add(match.group(0)!);
+      return '\u0001IMG${images.length - 1}\u0001';
+    });
+    return (text: protected, images: images);
+  }
+
+  static String restoreImageMarkers(String text, List<String> images) {
+    var result = text;
+    for (var index = 0; index < images.length; index++) {
+      result = result.replaceFirst('\u0001IMG$index\u0001', images[index]);
+    }
+    return result;
+  }
+
+  /// Rewrites `![Caption](fig_N.png)` markers into inline PNG data URIs using
+  /// the figures Engine 4 captured for this run (or an explicit [figures] map).
+  static String resolveFigureMarkers(
+    String markdown, {
+    Map<String, String>? figures,
+  }) {
+    final store = <String, String>{..._engineFigures, ...?figures};
+    if (store.isEmpty) return markdown;
+    return markdown.replaceAllMapped(_figureFileNameImage, (match) {
+      final caption = match.group(1) ?? '';
+      final name = match.group(2)!;
+      final data = store[name];
+      if (data == null || data.trim().isEmpty) return match.group(0)!;
+      final mime = name.toLowerCase().endsWith('.jpg') ||
+              name.toLowerCase().endsWith('.jpeg')
+          ? 'image/jpeg'
+          : 'image/png';
+      final payload = data.replaceAll(RegExp(r'\s+'), '');
+      return '![$caption](data:$mime;base64,$payload)';
+    });
+  }
+
   static final RegExp _imageTag = RegExp(
     r'''<img\b[^>]*?src\s*=\s*["'](data:image/png;base64,([^"']+))["'][^>]*>''',
     caseSensitive: false,

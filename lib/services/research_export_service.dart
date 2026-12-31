@@ -10,6 +10,7 @@ import 'package:pdf/pdf.dart';
 import 'package:printing/printing.dart';
 
 import '../utils/research_text.dart';
+import 'math_formalism_validator.dart';
 import 'pdf_exporter.dart';
 
 class ResearchExportService {
@@ -615,7 +616,9 @@ class ResearchExportService {
   );
 
   static String _sanitizeProseSegment(String text) {
-    var out = text
+    // Matrix environments become `[ a, b ; c, d ]` before any delimiter is
+    // stripped, so a raw `pmatrix` artifact can never reach the PDF.
+    var out = LatexCanonicalizer.normalizeMatrices(text)
         .replaceAll(_delimiterArtifact, '')
         .replaceAll('&quot;', '"')
         .replaceAll('&amp;', '&')
@@ -1117,12 +1120,24 @@ class ResearchExportService {
     caseSensitive: false,
   );
 
+  /// A model-written table of contents is replaced by the canonical one the
+  /// exporter generates, so it never numbers itself or repeats `1. 1. …`.
+  static final RegExp _tocTitle = RegExp(
+    r'^\s*(?:(?:Table\s+of\s+)?Contents|(?:فهرس|جدول|قائمة)\s+المحتويات)\s*$',
+    caseSensitive: false,
+  );
+
+  static bool _isTocTitle(String title) => _tocTitle.hasMatch(title.trim());
+
   static bool _isAppendixTitle(String title) => _appendixTitle.hasMatch(title);
 
-  /// Appendices and the bibliography carry their own heading, so they never
-  /// receive a numeric chapter prefix in the TOC or the PDF body.
+  /// Appendices, the bibliography and a model-written table of contents carry
+  /// their own heading, so they never receive a numeric chapter prefix in the
+  /// TOC or the PDF body.
   static bool _isUnnumberedTitle(String title) =>
-      _isAppendixTitle(title) || _referencesTitle.hasMatch(title);
+      _isAppendixTitle(title) ||
+      _isTocTitle(title) ||
+      _referencesTitle.hasMatch(title);
 
   /// Pins the bibliography to the very end of the document, merging any
   /// duplicate reference chapters. Guarantees references never disappear from
@@ -1161,10 +1176,14 @@ class ResearchExportService {
     String title,
     String markdown, {
     bool landscapeSlides = false,
+    Map<String, String>? figures,
   }) {
     final isEn = isEnglishReport(markdown);
     final resolvedTitle = resolveReportTitle(title, markdown);
-    final titled = ensureTitleHeading(markdown, resolvedTitle);
+    final titled = ensureTitleHeading(
+      PdfExporter.resolveFigureMarkers(markdown, figures: figures),
+      resolvedTitle,
+    );
     // Un-fenced Python `#` comments would otherwise be parsed as chapters and
     // pollute the Table of Contents.
     final fenced = ResearchText.fenceUnfencedPython(titled);
@@ -1203,6 +1222,10 @@ class ResearchExportService {
     }
 
     final chapters = splitChapters(cleanMarkdown);
+    // The exporter always renders its own canonical Table of Contents, so a
+    // model-written one is dropped instead of repeating (and double-numbering)
+    // the chapter list inside the body.
+    chapters.removeWhere((chapter) => _isTocTitle(chapter.title));
     _pinReferencesLast(chapters);
     final numbering = <int, int>{};
     var chapterNumber = 0;

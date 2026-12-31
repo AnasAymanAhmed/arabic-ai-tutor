@@ -17,7 +17,7 @@ class MathematicsEngine {
   const MathematicsEngine();
 
   static const double temperature = 0.15;
-  static const Duration timeout = Duration(seconds: 180);
+  static const Duration timeout = Duration(seconds: 240);
 
   static final RegExp _begin = RegExp(r'\\begin\{([^}]+)\}');
   static final RegExp _end = RegExp(r'\\end\{([^}]+)\}');

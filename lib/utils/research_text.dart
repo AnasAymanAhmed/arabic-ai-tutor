@@ -291,8 +291,11 @@ class ResearchText {
     out = out
         .replaceAll(r'\begin{bmatrix}', '[')
         .replaceAll(r'\end{bmatrix}', ']')
+        .replaceAll(r'\begin{pmatrix}', '[')
+        .replaceAll(r'\end{pmatrix}', ']')
         .replaceAll(r'\begin{matrix}', '[')
         .replaceAll(r'\end{matrix}', ']')
+        .replaceAll(RegExp(r'\bpmatrix\b'), '')
         .replaceAll(r'\\', '؛ ')
         .replaceAll(RegExp(r'\\([A-Za-z]+)'), '')
         .replaceAllMapped(

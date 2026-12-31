@@ -449,6 +449,32 @@ Text.
     expect(html, contains('language-python'));
   });
 
+  test('a title that already carries two numbers yields one TOC number', () {
+    const markdown = '''
+# Report
+
+## 1. 1. Problem Formulation, Literature Gap & Unified Notation
+Body one.
+
+## 2. 2. Mathematical Framework
+Body two.
+
+## 3. 3. 3. Simulation Protocol
+Body three.
+''';
+    final html = ResearchExportService.buildDocumentHtml('Report', markdown);
+    final toc = RegExp(
+      r'<ol class="toc">([\s\S]*?)</ol>',
+    ).firstMatch(html)!.group(1)!;
+    expect(toc, contains('1. Problem Formulation, Literature Gap'));
+    expect(toc, contains('2. Mathematical Framework'));
+    expect(toc, contains('3. Simulation Protocol'));
+    expect(toc, isNot(contains('1. 1.')));
+    expect(toc, isNot(contains('2. 2.')));
+    expect(toc, isNot(contains('3. 3.')));
+    expect(html, isNot(contains('1. 1. Problem Formulation')));
+  });
+
   test('indented Python comments are shielded from chapter splitting', () {
     const markdown = '''
 # Report

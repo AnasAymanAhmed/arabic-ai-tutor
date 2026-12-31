@@ -401,9 +401,14 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('تمت كتابة 2 من 7 فصول (5 غير مكتمل)'), findsOneWidget);
-      expect(find.text('إعادة محاولة الفصول المتبقية'), findsOneWidget);
+      final completionButton = find.textContaining('إكمال الفصول الناقصة');
+      expect(completionButton, findsOneWidget);
+      expect(
+        find.text('إكمال الفصول الناقصة (3، 4، 5، 6، 7)'),
+        findsOneWidget,
+      );
 
-      await tester.tap(find.text('إعادة محاولة الفصول المتبقية'));
+      await tester.tap(completionButton);
       await tester.pumpAndSettle();
       expect(action, 'resume-missing');
     },

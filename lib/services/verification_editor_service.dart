@@ -118,6 +118,8 @@ class VerificationEditorService {
 
   /// The standard English words the symbol guard never reports.
   static const List<String> whitelistedWords = [
+    'Ac',
+    'Ad',
     'As',
     'By',
     'In',
@@ -138,6 +140,12 @@ class VerificationEditorService {
   /// The standard acronyms the symbol guard never reports.
   static const List<String> whitelistedAcronyms = [
     'AR',
+    'BMA',
+    'BSTS',
+    'SARIMA',
+    'WAIC',
+    'AIC',
+    'BIC',
     'CV',
     'IG',
     'VI',

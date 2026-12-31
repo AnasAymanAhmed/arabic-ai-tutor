@@ -132,6 +132,30 @@ void main() {
       expect(report.passed, isTrue, reason: report.undefinedSymbols.join(','));
     });
 
+    test('every statistical acronym and prose word stays unflagged', () {
+      const text =
+          r'BMA, BSTS, SARIMA, AR, CV, IG, VI, HMC, MCMC, RMSE, MAE, CRPS, '
+          r'MASE, ELPD, LOO, LFO, PSIS, ESS, ODE, SDE, NDE, PINN, KL, AIC, '
+          r'BIC and WAIC are reported. Ac Ad As By In To We If For An It On '
+          r'Of Or At are prose.';
+      final report = editor.checkSymbols(chapters: const {0: text});
+      expect(report.passed, isTrue, reason: report.undefinedSymbols.join(','));
+      for (final acronym in const [
+        'BMA',
+        'BSTS',
+        'SARIMA',
+        'CRPS',
+        'ELPD',
+        'PSIS',
+        'PINN',
+        'WAIC',
+      ]) {
+        expect(report.undefinedSymbols, isNot(contains(acronym)));
+      }
+      expect(report.undefinedSymbols, isNot(contains('Ac')));
+      expect(report.undefinedSymbols, isNot(contains('Ad')));
+    });
+
     test('a genuinely undeclared variable is still reported', () {
       const text = r'The nuisance kernel $B_t$ and the latent mark $ξ$ stay '
           r'undefined while $Z$ is whitelisted.';

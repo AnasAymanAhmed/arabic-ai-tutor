@@ -118,6 +118,79 @@ class LatexCanonicalizer {
   static final RegExp _tildeCommand = RegExp(r'\\tilde\{([A-Za-z])\}');
   static final RegExp _leftRight = RegExp(r'\\(left|right)(?![a-zA-Z])');
 
+  static final RegExp _matrixEnvironment = RegExp(
+    r'\\begin\{([bpvVB]?matrix|array)\}([\s\S]*?)\\end\{\1\}',
+  );
+  static final RegExp _matrixBegin = RegExp(r'\\begin\{[bpvVB]?matrix\}');
+  static final RegExp _matrixEnd = RegExp(r'\\end\{[bpvVB]?matrix\}');
+  static final RegExp _bareMatrixArtifact = RegExp(
+    r'\bpmatrix\b([\s\S]*?)\bpmatrix\b',
+    caseSensitive: false,
+  );
+  static final RegExp _looseMatrixWord = RegExp(
+    r'\bpmatrix\b',
+    caseSensitive: false,
+  );
+  static final RegExp _singleMatrixWord = RegExp(
+    r'\bpmatrix\b([^\n]*)',
+    caseSensitive: false,
+  );
+
+  /// Rewrites every matrix environment into bracketed notation
+  /// (`\begin{pmatrix} a & b \\ c & d \end{pmatrix}` → `[ a, b ; c, d ]`) and
+  /// removes raw `pmatrix` artifacts left by an earlier sanitiser, so the word
+  /// `pmatrix` can never leak into the exported PDF.
+  static String normalizeMatrices(String text) {
+    if (!text.contains('matrix') && !text.contains('array')) return text;
+    var changed = false;
+    var result = text.replaceAllMapped(_matrixEnvironment, (match) {
+      changed = true;
+      var body = match.group(2) ?? '';
+      // `\begin{array}{cc}` carries a column spec before the first cell.
+      if (match.group(1) == 'array') {
+        body = body.replaceFirst(RegExp(r'^\s*\{[^}]*\}'), '');
+      }
+      return _matrixBody(body);
+    });
+    result = result.replaceAllMapped(_bareMatrixArtifact, (match) {
+      changed = true;
+      return _matrixBody(match.group(1) ?? '');
+    });
+    // A single stray `pmatrix` token (no closing one) still owns the rest of
+    // its line as the matrix body.
+    result = result.replaceAllMapped(_singleMatrixWord, (match) {
+      final body = match.group(1) ?? '';
+      if (body.trim().isEmpty) return '';
+      changed = true;
+      return _matrixBody(body);
+    });
+    if (result.contains('pmatrix')) {
+      result = result
+          .replaceAll(_matrixBegin, '[')
+          .replaceAll(_matrixEnd, ']')
+          .replaceAll(_looseMatrixWord, '');
+      changed = true;
+    }
+    if (!changed) return text;
+    return result
+        .replaceAll(RegExp(r'\[\s*\]'), '')
+        .replaceAll(RegExp(r'[ \t]{2,}'), ' ');
+  }
+
+  static String _matrixBody(String body) {
+    final rows = <String>[];
+    for (final row in body.split(RegExp(r'\\\\(?:\[[^\]]*\])?'))) {
+      final cells = [
+        for (final cell in row.split('&'))
+          if (cell.trim().isNotEmpty) cell.trim(),
+      ];
+      if (cells.isEmpty) continue;
+      rows.add(cells.join(', '));
+    }
+    if (rows.isEmpty) return '';
+    return '[ ${rows.join(' ; ')} ]';
+  }
+
   static List<String> _sortLongestFirst(Iterable<String> commands) {
     final sorted = [for (final command in commands) '\\$command'];
     sorted.sort((a, b) {
@@ -131,19 +204,31 @@ class LatexCanonicalizer {
   LatexCanonicalResult canonicalize(String text) {
     final repairs = <String>[];
     final output = <String>[];
+    final prose = <String>[];
     var inFence = false;
+    void flushProse() {
+      if (prose.isEmpty) return;
+      final normalised = normalizeMatrices(prose.join('\n'));
+      for (final line in normalised.split('\n')) {
+        output.add(_canonicalizeLine(line, repairs));
+      }
+      prose.clear();
+    }
+
     for (final line in text.replaceAll('\r\n', '\n').split('\n')) {
       if (line.trimLeft().startsWith('```')) {
-        inFence = !inFence;
+        flushProse();
         output.add(line);
+        inFence = !inFence;
         continue;
       }
       if (inFence) {
         output.add(line);
         continue;
       }
-      output.add(_canonicalizeLine(line, repairs));
+      prose.add(line);
     }
+    flushProse();
     return LatexCanonicalResult(text: output.join('\n'), repairs: repairs);
   }
 
@@ -927,7 +1012,7 @@ class MathFormalismValidator {
 
   static const double temperature = 0.10;
   static const int maxTokens = 8192;
-  static const Duration timeout = Duration(seconds: 180);
+  static const Duration timeout = Duration(seconds: 240);
 
   static const int maxReportedIssues = 8;
 

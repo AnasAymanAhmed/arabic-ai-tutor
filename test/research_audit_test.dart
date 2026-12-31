@@ -233,7 +233,11 @@ A real claim is supported [1].
       ),
     );
     expect(outcome.summaryMarkdown, contains('Reported-results guard'));
-    expect(outcome.summaryMarkdown, contains('WARN'));
+    // Section 12's body table never carries raw status banners: every granular
+    // flag is delegated to Appendix C.
+    expect(outcome.summaryMarkdown, isNot(contains('WARN')));
+    expect(outcome.summaryMarkdown, isNot(contains('NEEDS REVISION')));
+    expect(outcome.summaryMarkdown, contains('Appendix C'));
     expect(
       outcome.notes.join(' '),
       contains('relabelled as Target Acceptance Criteria'),
@@ -299,6 +303,56 @@ Prose only, no code block at all.
           'Mathematical proof rigor'),
     );
     expect(outcome.summaryMarkdown, isNot(contains('OVERALL VERDICT')));
+  });
+
+  test('Section 12 reports the live Pyodide execution, not a static scan', () {
+    const text = """
+# Paper
+
+## 1. Introduction
+
+A real claim is supported [Verified] [1].
+
+## 10. Reproducible Pipeline
+
+```python
+import numpy as np
+SEED = 42
+```
+""";
+    const auditor = ResearchIntegrityAuditor();
+    final executed = auditor.audit(
+      text: text,
+      drafts: const [text],
+      sourceCount: 1,
+      matrix: verifiedMatrix,
+      isEnglish: true,
+      pyodideExecuted: true,
+    );
+    expect(
+      executed.summaryMarkdown,
+      contains('Executed Live via Pyodide Sandbox (SEED = 42)'),
+    );
+    expect(
+      executed.summaryMarkdown,
+      isNot(contains('No Live Runtime Execution')),
+    );
+
+    final staticScan = auditor.audit(
+      text: text,
+      drafts: const [text],
+      sourceCount: 1,
+      matrix: verifiedMatrix,
+      isEnglish: true,
+    );
+    expect(
+      staticScan.summaryMarkdown,
+      contains('No Live Runtime Execution'),
+    );
+    expect(
+      staticScan.summaryMarkdown,
+      isNot(contains('Executed Live via Pyodide Sandbox')),
+    );
   });
 
   test('chapter gate failures are merged into the overall verdict', () {

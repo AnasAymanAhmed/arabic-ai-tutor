@@ -501,6 +501,7 @@ class ResearchIntegrityAuditor {
     required EvidenceMatrix matrix,
     required bool isEnglish,
     List<String> chapterFailures = const [],
+    bool pyodideExecuted = false,
   }) {
     var unmapped = 0;
     final cleaned = text.replaceAllMapped(RegExp(r'\[(\d+)\](?!\()'), (match) {
@@ -623,8 +624,14 @@ class ResearchIntegrityAuditor {
       methodology: methodology,
       failures: failures,
       warnings: warnings,
+      pyodideExecuted: pyodideExecuted,
     );
 
+    final executionNote = pyodideExecuted
+        ? (isEnglish
+              ? 'Executed Live via Pyodide Sandbox (SEED = 42).'
+              : 'نُفّذ فعليًا عبر Pyodide (SEED = 42).')
+        : 'STATICALLY VERIFIED (No Live Runtime Execution).';
     final notes = <String>[
       isEnglish
           ? '🔬 Peer-Review & Integrity Audit: ${citations.vouched} '
@@ -632,12 +639,12 @@ class ResearchIntegrityAuditor {
                 '$unmapped unmapped citations removed, '
                 '${filler.removed} filler paragraphs removed. '
                 'Equation↔code: ${equationAudit.status}. '
-                'Execution: STATICALLY VERIFIED (No Live Runtime Execution).'
+                'Execution: $executionNote'
           : '🔬 التحكيم العلمي وتدقيق النزاهة: ${citations.vouched} ادعاء '
                 'موثق/مدعوم، ${citations.contested} متعارض، أُزيلت $unmapped '
                 'إحالة غير مطابقة، وحُذفت ${filler.removed} فقرة حشو. '
                 'المعادلات↔الشفرة: ${equationAudit.status}. '
-                'التنفيذ: STATICALLY VERIFIED (No Live Runtime Execution).',
+                'التنفيذ: $executionNote',
     ];
     if (!metricsAudit.passed) {
       notes.add(
@@ -687,7 +694,31 @@ class ResearchIntegrityAuditor {
     required ({String result, String evidence}) methodology,
     List<String> failures = const [],
     List<String> warnings = const [],
+    bool pyodideExecuted = false,
   }) {
+    final reviewPointer = isEnglish
+        ? 'Granular flags are listed in Appendix C.'
+        : 'التفاصيل الدقيقة مدرجة في الملحق ج.';
+    final warningsPointer = warnings.isEmpty
+        ? ''
+        : ' ${warnings.length} granular warning(s) are listed in Appendix C.';
+    final executionStatus = pyodideExecuted
+        ? (isEnglish
+              ? 'Executed Live via Pyodide Sandbox (SEED = 42)'
+              : 'نُفّذ فعليًا عبر Pyodide (SEED = 42)')
+        : 'STATICALLY VERIFIED (No Live Runtime Execution)';
+    final executionEvidence = pyodideExecuted
+        ? (isEnglish
+              ? 'Engine 4 ran the 10-pillar protocol in the headless Pyodide '
+                    'sandbox; stdout metrics, hypothesis verdicts and figures '
+                    'come from that executed run.'
+              : 'نفّذ المحرك الرابع بروتوكول الأعمدة العشرة داخل صندوق Pyodide '
+                    'الآلي؛ المقاييس والأحكام والأشكال مصدرها ذلك التنفيذ.')
+        : (isEnglish
+              ? 'No live runtime execution occurred; all results are static '
+                    'verification outcomes, not measured experiments.'
+              : 'لم يحدث تنفيذ فعلي؛ كل النتائج حصيلة تحقق ساكن وليست تجارب '
+                    'مقاسة.');
     final rows = <IntegritySummaryRow>[
       IntegritySummaryRow(
         dimensionEn: 'Verification status',
@@ -703,21 +734,14 @@ class ResearchIntegrityAuditor {
                         'review.'
                   : '${failures.length} بُعدًا أساسيًا يحتاج مراجعة المؤلف.'),
         evidenceEn: failures.isEmpty
-            ? (warnings.isEmpty
-                  ? 'All deterministic audits passed without a granular warning.'
-                  : 'Core validation passed. Granular audit warnings are listed '
-                        'in Appendix C: ${warnings.join('; ')}')
+            ? 'All deterministic audits passed.$warningsPointer'
             : 'Dimensions under review: '
-                  '${failures.map(_failureHeadline).join('; ')}'
-                  '${warnings.isEmpty ? '' : ' Granular warnings (Appendix C): ${warnings.join('; ')}'}',
+                  '${failures.map(_failureHeadline).join('; ')}$warningsPointer',
         evidenceAr: failures.isEmpty
-            ? (warnings.isEmpty
-                  ? 'نجحت كل عمليات التدقيق الحتمية دون أي تحذير تفصيلي.'
-                  : 'نجح التحقق الأساسي. التحذيرات التفصيلية مدرجة في الملحق ج: '
-                        '${warnings.join('؛ ')}')
+            ? 'نجحت كل عمليات التدقيق الحتمية.${_warningsPointerAr(warnings)}'
             : 'أبعاد قيد المراجعة: '
                   '${failures.map(_failureHeadline).join('؛ ')}'
-                  '${warnings.isEmpty ? '' : ' تحذيرات تفصيلية (الملحق ج): ${warnings.join('؛ ')}'}',
+                  '${_warningsPointerAr(warnings)}',
       ),
       IntegritySummaryRow(
         dimensionEn: 'Verified / Supported claims',
@@ -785,21 +809,29 @@ class ResearchIntegrityAuditor {
       IntegritySummaryRow(
         dimensionEn: 'Mathematical & proof rigor',
         dimensionAr: 'الصرامة الرياضية والبرهانية',
-        result: proofRigor.result,
-        evidenceEn: proofRigor.evidence,
-        evidenceAr: proofRigor.evidence,
+        result: _verdictToken(proofRigor.result, isEnglish: isEnglish),
+        evidenceEn: proofRigor.result.startsWith('PASS')
+            ? proofRigor.evidence
+            : reviewPointer,
+        evidenceAr: proofRigor.result.startsWith('PASS')
+            ? proofRigor.evidence
+            : reviewPointer,
       ),
       IntegritySummaryRow(
         dimensionEn: 'Methodological validation',
         dimensionAr: 'التحقق المنهجي',
-        result: methodology.result,
-        evidenceEn: methodology.evidence,
-        evidenceAr: methodology.evidence,
+        result: _verdictToken(methodology.result, isEnglish: isEnglish),
+        evidenceEn: methodology.result.startsWith('PASS')
+            ? methodology.evidence
+            : reviewPointer,
+        evidenceAr: methodology.result.startsWith('PASS')
+            ? methodology.evidence
+            : reviewPointer,
       ),
       IntegritySummaryRow(
         dimensionEn: 'Equation ↔ code consistency',
         dimensionAr: 'اتساق المعادلات مع الشفرة',
-        result: equationAudit.statusLine,
+        result: _verdictToken(equationAudit.statusLine, isEnglish: isEnglish),
         evidenceEn: equationAudit.issues.isEmpty
             ? 'Standard functions only; every declared seasonal/trend parameter '
                   'enters the likelihood; model structure preserved.'
@@ -826,29 +858,37 @@ class ResearchIntegrityAuditor {
       IntegritySummaryRow(
         dimensionEn: 'Reproducibility',
         dimensionAr: 'إعادة الإنتاج',
-        result: equationAudit.reproducibility,
-        evidenceEn:
-            'Static protocol inspection only: no Stan compilation, PyMC '
-            'execution, MCMC sampling or ArviZ run occurred.',
-        evidenceAr:
-            'فحص بروتوكول ساكن فقط: لم يحدث تجميع Stan ولا تنفيذ PyMC '
-            'ولا أخذ عينات MCMC ولا تشغيل ArviZ.',
+        result: pyodideExecuted
+            ? (isEnglish
+                  ? 'EXECUTED — figures, stdout metrics and verdicts captured'
+                  : 'نُفّذ — التُقطت الأشكال والمقاييس والأحكام')
+            : equationAudit.reproducibility,
+        evidenceEn: pyodideExecuted
+            ? 'Engine 4 executed the protocol with SEED = 42 in the headless '
+                  'Pyodide sandbox; every reported metric comes from stdout.'
+            : 'Static protocol inspection only: no Stan compilation, PyMC '
+                  'execution, MCMC sampling or ArviZ run occurred.',
+        evidenceAr: pyodideExecuted
+            ? 'نفّذ المحرك الرابع البروتوكول بـ SEED = 42 داخل صندوق Pyodide '
+                  'الآلي؛ كل مقياس معلن مصدره stdout.'
+            : 'فحص بروتوكول ساكن فقط: لم يحدث تجميع Stan ولا تنفيذ PyMC '
+                  'ولا أخذ عينات MCMC ولا تشغيل ArviZ.',
       ),
       IntegritySummaryRow(
         dimensionEn: 'Execution mode',
         dimensionAr: 'نمط التنفيذ',
-        result: 'STATICALLY VERIFIED (No Live Runtime Execution)',
-        evidenceEn:
-            'No live runtime execution occurred; all results are static '
-            'verification outcomes, not measured experiments.',
-        evidenceAr:
-            'لم يحدث تنفيذ فعلي؛ كل النتائج حصيلة تحقق ساكن وليست تجارب '
-            'مقاسة.',
+        result: executionStatus,
+        evidenceEn: executionEvidence,
+        evidenceAr: executionEvidence,
       ),
       IntegritySummaryRow(
         dimensionEn: 'Target acceptance criteria',
         dimensionAr: 'معايير القبول المستهدفة',
-        result: 'TARGETS ONLY — NOT EXECUTED',
+        result: pyodideExecuted
+            ? (isEnglish
+                  ? 'TARGETS + EXECUTED PROTOCOL RESULTS'
+                  : 'أهداف + نتائج بروتوكول منفذ')
+            : 'TARGETS ONLY — NOT EXECUTED',
         evidenceEn:
             'R̂ < 1.01, ESS_bulk > 400, interval coverage ≈ 0.90 and '
             'CRPS/ELPD-LOO/MASE are acceptance targets; numeric values are '
@@ -861,7 +901,7 @@ class ResearchIntegrityAuditor {
       IntegritySummaryRow(
         dimensionEn: 'Reported-results guard',
         dimensionAr: 'حارس النتائج المعلنة',
-        result: metricsAudit.statusLine,
+        result: _verdictToken(metricsAudit.statusLine, isEnglish: isEnglish),
         evidenceEn: metricsAudit.passed
             ? 'No unquoted ESS/R̂/CRPS/MASE diagnostic was presented as an '
                   'executed measurement.'
@@ -875,6 +915,25 @@ class ResearchIntegrityAuditor {
     ];
     return renderIntegrityTable(rows, isEnglish: isEnglish);
   }
+
+  /// Section 12 keeps a single verdict token per dimension; every granular
+  /// diagnostic flag lives in Appendix C only.
+  static String _verdictToken(String raw, {required bool isEnglish}) {
+    final value = raw.trim();
+    if (value.isEmpty) return value;
+    final upper = value.toUpperCase();
+    if (upper.startsWith('PASS')) return 'PASS';
+    if (upper.startsWith('FAIL')) return 'FAIL';
+    if (upper.startsWith('N/A')) return 'N/A';
+    if (upper.startsWith('WARN') || upper.startsWith('NEEDS REVISION')) {
+      return isEnglish ? 'REVIEW — Appendix C' : 'مراجعة — الملحق ج';
+    }
+    return value.split(RegExp(r'\s+—\s+')).first.trim();
+  }
+
+  static String _warningsPointerAr(List<String> warnings) => warnings.isEmpty
+      ? ''
+      : ' ${warnings.length} تحذيرًا تفصيليًا مدرجًا في الملحق ج.';
 
   ({String text, int removed}) _stripFiller(String text) {
     var removed = 0;
