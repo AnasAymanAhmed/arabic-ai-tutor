@@ -831,14 +831,13 @@ class _SettingsPageState extends State<SettingsPage> {
                     alignment: AlignmentDirectional.centerEnd,
                     child: TextButton.icon(
                       onPressed: () async {
+                        final messenger = ScaffoldMessenger.of(context);
                         await _saveSettings();
-                        if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('تم حفظ مفاتيح وضع البحوث.'),
-                            ),
-                          );
-                        }
+                        messenger.showSnackBar(
+                          const SnackBar(
+                            content: Text('تم حفظ مفاتيح وضع البحوث.'),
+                          ),
+                        );
                       },
                       icon: const Icon(Icons.save_outlined),
                       label: const Text('حفظ المفاتيح'),

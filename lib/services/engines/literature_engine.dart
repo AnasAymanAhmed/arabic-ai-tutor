@@ -17,7 +17,11 @@ class LiteratureOutcome {
     this.queries = const [],
     this.errors = const [],
     this.discarded = 0,
+    this.negativeFiltered = 0,
   });
+
+  /// Sources removed by the domain negative-keyword filter alone.
+  final int negativeFiltered;
 
   int get evaluated => cards.length + discarded;
 }
@@ -33,6 +37,44 @@ class LiteratureEngine {
 
   static const double minRelevance = 0.10;
   static const double offDomainFloor = 0.06;
+
+  /// Domain terms that have nothing to do with the statistical/engineering
+  /// scope of the pipeline. A retrieved paper is rejected whenever one of them
+  /// appears in its title/abstract unless the user asked for that domain.
+  static const List<String> negativeDomainKeywords = [
+    'intravenous',
+    'medicines',
+    'nursing',
+    'clinical',
+    'cratering',
+    'asteroid',
+    'salmon',
+    'fishery',
+    'stock assessment',
+  ];
+
+  /// True when [card] belongs to an unrelated domain the user never asked for.
+  static bool isNegativeDomain(
+    ResearchEvidenceCard card, {
+    required Iterable<String> requested,
+  }) {
+    if (card.type == 'file') return false;
+    final haystack =
+        '${card.title} ${card.abstractText ?? ''} ${card.excerpt ?? ''}'
+            .toLowerCase();
+    final wanted = requested
+        .map((value) => value.toLowerCase())
+        .where((value) => value.trim().isNotEmpty)
+        .toList(growable: false);
+    for (final keyword in negativeDomainKeywords) {
+      if (!haystack.contains(keyword)) continue;
+      final explicitlyAsked = wanted.any(
+        (value) => value.contains(keyword),
+      );
+      if (!explicitlyAsked) return true;
+    }
+    return false;
+  }
 
   /// Normalises arbitrary prompts into 3–5 word English retrieval queries.
   List<String> englishQueries({
@@ -104,6 +146,10 @@ class LiteratureEngine {
         .map((query) => query.trim())
         .where((query) => query.isNotEmpty)
         .toList(growable: false);
+    final requested = <String>[
+      ...queryList,
+      if (topic != null) topic,
+    ];
     final domainHints = <String>[
       ...ReferenceCurator.methodologicalKeywords,
       if (topicProfile != null) ...topicProfile.keywords,
@@ -112,6 +158,7 @@ class LiteratureEngine {
 
     final scored = <({ResearchEvidenceCard card, double score, int index})>[];
     var discarded = 0;
+    var negativeFiltered = 0;
     var index = 0;
     for (final card in cards) {
       final position = index++;
@@ -125,6 +172,11 @@ class LiteratureEngine {
       }
       if (ReferenceCurator.isClinicalOnlyReference(card)) {
         discarded++;
+        continue;
+      }
+      if (isNegativeDomain(card, requested: requested)) {
+        discarded++;
+        negativeFiltered++;
         continue;
       }
       final haystack =
@@ -168,6 +220,7 @@ class LiteratureEngine {
           : filtered.take(limit).toList(growable: false),
       queries: queryList,
       discarded: discarded,
+      negativeFiltered: negativeFiltered,
     );
   }
 

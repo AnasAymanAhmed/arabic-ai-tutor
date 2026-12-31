@@ -29,6 +29,19 @@ def configure_manifest(manifest_path):
     if main_activity is None:
         raise RuntimeError("Generated AndroidManifest.xml has no MainActivity.")
     main_activity.set(android_attr("launchMode"), "singleTask")
+    # MIUI / HyperOS floating windows resize the activity; without these flags
+    # the window is letterboxed and renders black.
+    main_activity.set(android_attr("resizeableActivity"), "true")
+    main_activity.set(android_attr("supportsPictureInPicture"), "false")
+    has_multi_resume = any(
+        meta.get(android_attr("name")) == "android.allow_multiple_resumed_activities"
+        for meta in application.findall("meta-data")
+    )
+    if not has_multi_resume:
+        multi_resume = ET.Element("meta-data")
+        multi_resume.set(android_attr("name"), "android.allow_multiple_resumed_activities")
+        multi_resume.set(android_attr("value"), "true")
+        application.insert(0, multi_resume)
 
     share_targets = [
         ("android.intent.action.SEND", "image/*"),

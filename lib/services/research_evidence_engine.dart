@@ -381,6 +381,9 @@ class ResearchPackage {
   final List<String> errors;
   final SearchProtocolStats? protocolStats;
 
+  /// Sources Engine 1 threw away as out-of-domain, clinical or non-academic.
+  final int discardedSources;
+
   const ResearchPackage({
     required this.plan,
     required this.cards,
@@ -391,6 +394,7 @@ class ResearchPackage {
     this.queries = const [],
     this.errors = const [],
     this.protocolStats,
+    this.discardedSources = 0,
   });
 
   int get fullTextCount => cards.where((card) => card.hasFullText).length;
@@ -413,6 +417,7 @@ class ResearchPackage {
     List<String>? queries,
     List<String>? errors,
     SearchProtocolStats? protocolStats,
+    int? discardedSources,
   }) => ResearchPackage(
     plan: plan ?? this.plan,
     cards: cards ?? this.cards,
@@ -423,6 +428,7 @@ class ResearchPackage {
     queries: queries ?? this.queries,
     errors: errors ?? this.errors,
     protocolStats: protocolStats ?? this.protocolStats,
+    discardedSources: discardedSources ?? this.discardedSources,
   );
 
   List<ResearchChapter> assignCards() {

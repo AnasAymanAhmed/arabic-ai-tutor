@@ -96,7 +96,67 @@ class NotationContractEnforcer {
     'sde',
     'nde',
     'pinn',
+    // English function words and every-day prose tokens that the 1–2 letter
+    // candidate pattern would otherwise report as "used but never defined".
+    'a',
+    'ad',
+    'al',
+    'and',
+    'are',
+    'be',
+    'can',
+    'did',
+    'do',
+    'does',
+    'eg',
+    'he',
+    'ie',
+    'is',
+    'its',
+    'no',
+    'not',
+    'our',
+    'per',
+    'so',
+    'the',
+    'up',
+    'us',
+    'via',
+    'was',
+    'were',
+    'vs',
   };
+
+  /// Standard set, matrix, metric and space identifiers. They are either
+  /// declared by `ModelContract` or denote canonical spaces/operators, so they
+  /// are never listed as "used but never defined" in Appendix C.
+  static const Set<String> standardIdentifiers = {
+    'A',
+    'C',
+    'E',
+    'F',
+    'H',
+    'I',
+    'K',
+    'L',
+    'KL',
+    'M',
+    'N',
+    'O',
+    'P',
+    'Q',
+    'R',
+    'S',
+    'T',
+    'V',
+    'W',
+    'X',
+    'Z',
+  };
+
+  static bool isStandardIdentifier(String base) =>
+      standardIdentifiers.contains(base) ||
+      standardIdentifiers.contains(base.toUpperCase());
 
   NotationReport run({
     required String text,
@@ -155,6 +215,7 @@ class NotationContractEnforcer {
         continue;
       }
       if (_proseWhitelist.contains(base.toLowerCase())) continue;
+      if (isStandardIdentifier(base)) continue;
       if (reportUndefined) undefined.add(token);
     }
   }

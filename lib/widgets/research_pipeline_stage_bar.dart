@@ -2,13 +2,14 @@ import 'package:flutter/material.dart';
 
 import '../models/research_mission.dart';
 
-/// The always-on stage bar of the academic deep path:
-/// `البحث والتوثيق ➔ الصياغة والتحليل ➔ التدقيق والإخراج`.
+/// The always-on five-engine stage bar of the academic deep path:
+/// `البحث والتوثيق ➔ التأسيس وعقد الرموز ➔ الرياضيات والخوارزميات ➔ التجارب
+/// والتنفيذ ➔ التدقيق والإخراج`.
 ///
 /// The engine that is executing right now lights up by itself — there is no
 /// button to press — so the whole pipeline can be followed visually.
 class ResearchPipelineStageBar extends StatelessWidget {
-  /// Engine currently executing (`0..2`), or `-1` when nothing is running.
+  /// Engine currently executing (`0..4`), or `-1` when nothing is running.
   final int activeEngine;
   final bool isRunning;
   final ColorScheme colorScheme;
@@ -26,12 +27,16 @@ class ResearchPipelineStageBar extends StatelessWidget {
       scrollDirection: Axis.horizontal,
       child: Row(
         children: [
-          for (var engine = 0; engine < ResearchEngine.count; engine++) ...[
+          for (
+            var engine = 0;
+            engine < ResearchEngineStage.count;
+            engine++
+          ) ...[
             if (engine > 0)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 4),
                 child: Text(
-                  ResearchEngine.arrow,
+                  ResearchEngineStage.arrow,
                   style: TextStyle(
                     fontSize: 12,
                     color: colorScheme.onSurfaceVariant.withValues(alpha: 0.55),
@@ -94,7 +99,7 @@ class ResearchPipelineStageBar extends StatelessWidget {
           ),
           const SizedBox(width: 4),
           Text(
-            ResearchEngine.label(engine),
+            ResearchEngineStage.labelOf(engine),
             style: TextStyle(
               fontFamily: 'Cairo',
               fontSize: 11,

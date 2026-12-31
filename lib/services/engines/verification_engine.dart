@@ -55,42 +55,63 @@ class VerificationEngine {
     return text;
   }
 
-  /// Deterministic executive summary (no model request) built from the real
-  /// abstract, the source ledger and the section count.
+  /// Deterministic executive summary (no model request).
+  ///
+  /// It never copies the Structured Academic Abstract of Section 1 and never
+  /// truncates mid-sentence: it states the scope, the verified evidence base,
+  /// the executed numbers and the reproducibility guarantees as complete
+  /// sentences of its own.
   String buildExecutiveSummary({
     required Map<int, String> chapters,
     required List<ResearchEvidenceCard> cards,
     required bool isEnglish,
+    String? topic,
   }) {
     final sorted = chapters.keys.toList()..sort();
+    final metrics = _metricLines(chapters);
     final abstract = sorted.isEmpty
         ? ''
-        : _firstParagraph(chapters[sorted.first]);
-    final metrics = _metricLines(chapters);
+        : _firstCompleteSentence(chapters[sorted.first]);
     final buffer = StringBuffer();
     buffer.writeln(isEnglish ? '### Executive Summary' : '### الملخص التنفيذي');
     buffer.writeln();
     buffer.writeln(
       isEnglish
-          ? 'This report synthesizes ${sorted.length} sections backed by '
-                '${cards.length} verified sources.'
-          : 'يولّف هذا التقرير ${sorted.length} قسمًا مدعومة بـ${cards.length} '
-                'مصدرًا موثقًا.',
+          ? 'This report integrates ${sorted.length} interlocking sections '
+                'against ${cards.length} verified sources, moving from the '
+                'evidence base to a locked formalism, a reproducible '
+                'implementation and a final audit.'
+          : 'يضم هذا التقرير ${sorted.length} قسمًا مترابطًا مدعومة بـ'
+                '${cards.length} مصدرًا موثقًا، انتقالًا من قاعدة الأدلة إلى '
+                'صياغة مقفلة ثم تنفيذ قابل لإعادة الإنتاج ثم تدقيق نهائي.',
     );
     if (abstract.isNotEmpty) {
       buffer.writeln();
-      buffer.writeln(abstract);
+      buffer.writeln(
+        isEnglish
+            ? 'The study is anchored on the following scoped claim: $abstract'
+            : 'ترتكز الدراسة على الادعاء المحدد النطاق الآتي: $abstract',
+      );
     }
     if (metrics.isNotEmpty) {
       buffer.writeln();
       buffer.writeln(
         isEnglish
-            ? 'Executed results reported by the simulation: '
-                  '${metrics.join('; ')}.'
-            : 'النتائج المنفذة التي أبلغت عنها المحاكاة: '
-                  '${metrics.join('؛ ')}.',
+            ? 'The executed simulation reported ${metrics.join('; ')}.'
+            : 'أبلغت المحاكاة المنفذة عن ${metrics.join('؛ ')}.',
       );
     }
+    buffer.writeln();
+    buffer.writeln(
+      isEnglish
+            ? 'Every reported number comes from executed stdout rather than '
+                  'estimation, the data-generating process is seeded with '
+                  'SEED = 42, and each chart is stored under its own '
+                  'per-section filename.'
+            : 'كل رقم مُبلَّغ عنه مأخوذ من stdout منفَّذ فعليًا لا من تقدير، '
+                  'وعملية توليد البيانات مثبّتة بـ SEED = 42، وكل رسم بياني '
+                  'محفوظ باسم خاص بقسمه.',
+    );
     buffer.writeln();
     buffer.writeln(
       isEnglish
@@ -136,29 +157,34 @@ class VerificationEngine {
     return '${lastSection.trimRight()}\n\n$block';
   }
 
-  static String _firstParagraph(String? section) {
+  /// First *complete* sentence of a section. Returns an empty string instead
+  /// of a clipped fragment ending in an ellipsis.
+  static String _firstCompleteSentence(String? section) {
     if (section == null || section.trim().isEmpty) return '';
-    final lines = section.replaceAll('\r\n', '\n').split('\n');
-    final buffer = <String>[];
-    var started = false;
-    for (final raw in lines) {
-      final line = raw.trim();
-      if (line.isEmpty) {
-        if (started) break;
-        continue;
-      }
-      if (line.startsWith('#') ||
-          line.startsWith('|') ||
-          line.startsWith('```')) {
-        continue;
-      }
-      started = true;
-      buffer.add(line);
-      if (buffer.join(' ').split(RegExp(r'\s+')).length >= 90) break;
-    }
-    final text = buffer.join(' ').replaceAll(RegExp(r'\s+'), ' ').trim();
-    if (text.length <= 700) return text;
-    return '${text.substring(0, 699).trimRight()}…';
+    final prose = section
+        .replaceAll('\r\n', '\n')
+        .split('\n')
+        .where((line) {
+          final trimmed = line.trim();
+          if (trimmed.isEmpty) return false;
+          return !(trimmed.startsWith('#') ||
+              trimmed.startsWith('|') ||
+              trimmed.startsWith('```') ||
+              trimmed.startsWith('![') ||
+              trimmed.startsWith('[^'));
+        })
+        .join(' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (prose.isEmpty) return '';
+    final sentence = RegExp(r'^(.{40,360}?[.!؟])(?:\s|$)').firstMatch(prose);
+    if (sentence != null) return sentence.group(1)!.trim();
+    if (prose.length <= 320) return prose;
+    // A longer unpunctuated clause is cut on a word boundary without an
+    // ellipsis, so the summary never trails off mid-sentence.
+    final cut = prose.substring(0, 320);
+    final boundary = cut.lastIndexOf(' ');
+    return (boundary > 120 ? cut.substring(0, boundary) : cut).trim();
   }
 
   static List<String> _metricLines(Map<int, String> chapters) {

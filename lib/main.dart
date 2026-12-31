@@ -10,6 +10,7 @@ import 'models/research_mission.dart';
 import 'models/skill.dart';
 import 'controllers/chat_controller.dart';
 import 'services/research_service.dart';
+import 'services/python_runner_service.dart';
 import 'storage/app_storage.dart';
 import 'screens/settings_page.dart';
 import 'widgets/message_bubble.dart';
@@ -18,6 +19,7 @@ import 'widgets/research_pipeline_stage_bar.dart';
 import 'widgets/welcome_view.dart';
 import 'widgets/chat_input.dart';
 import 'widgets/integrity_warning_dialog.dart';
+import 'utils/responsive_layout.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 
 void main() {
@@ -82,6 +84,9 @@ class _ArabicTutorAppState extends State<ArabicTutorApp> {
     final textTheme = baseTextTheme;
     return MaterialApp(
       debugShowCheckedModeBanner: false,
+      // Engine 4 mounts its headless Pyodide WebView into this navigator's
+      // overlay, so the key must be attached here.
+      navigatorKey: PythonRunnerService.navigatorKey,
       builder: (context, child) => Directionality(
         textDirection: TextDirection.rtl,
         child: child ?? const SizedBox.shrink(),
@@ -949,24 +954,31 @@ class _ChatScreenState extends State<ChatScreen> {
       required String label,
       required bool selected,
       required VoidCallback onSelected,
+      double fontSize = 12,
     }) =>
         Padding(
           padding: const EdgeInsetsDirectional.only(end: 8),
           child: ChoiceChip(
-            label: Text(label, style: const TextStyle(fontSize: 12)),
+            label: Text(label, style: TextStyle(fontSize: fontSize)),
             selected: selected,
             onSelected: (_) => onSelected(),
             visualDensity: VisualDensity.compact,
           ),
         );
 
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 420),
-      curve: Curves.easeInOut,
-      width: double.infinity,
-      height: 104,
-      padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
-      decoration: BoxDecoration(
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = ResponsiveLayout.isCompact(constraints.maxWidth);
+        final chipFontSize = compact ? 11.0 : 12.0;
+        return AnimatedContainer(
+          duration: const Duration(milliseconds: 420),
+          curve: Curves.easeInOut,
+          width: double.infinity,
+          height: ResponsiveLayout.researchControlsHeight(
+            constraints.maxWidth,
+          ),
+          padding: EdgeInsets.fromLTRB(compact ? 8 : 12, 4, compact ? 8 : 12, 6),
+          decoration: BoxDecoration(
         boxShadow: [
           BoxShadow(
             color: pathColor.withValues(alpha: 0.08),
@@ -979,76 +991,88 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
         ),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const Text(
-            'مسار البحث',
-            style: TextStyle(fontFamily: 'Cairo', fontSize: 11),
-          ),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                chip(
-                  label: '🎓 مدرسي وعروض',
-                  selected: _researchPath == ResearchPath.school,
-                  onSelected: () => setState(() {
-                    _researchPath = ResearchPath.school;
-                    if (_researchDepth == ResearchDepth.high) {
-                      _researchDepth = ResearchDepth.medium;
-                    }
-                  }),
+                const Text(
+                  'مسار البحث',
+                  style: TextStyle(fontFamily: 'Cairo', fontSize: 11),
                 ),
-                chip(
-                  label: '🏛️ أكاديمي ومعمّق',
-                  selected: _researchPath == ResearchPath.academic,
-                  onSelected: () => setState(() {
-                    _researchPath = ResearchPath.academic;
-                    // The deep academic path is one automatic three-engine
-                    // pipeline, so there is no manual level to pick anymore.
-                    _researchDepth = ResearchDepth.high;
-                  }),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      chip(
+                        label: '🎓 مدرسي وعروض',
+                        fontSize: chipFontSize,
+                        selected: _researchPath == ResearchPath.school,
+                        onSelected: () => setState(() {
+                          _researchPath = ResearchPath.school;
+                          if (_researchDepth == ResearchDepth.high) {
+                            _researchDepth = ResearchDepth.medium;
+                          }
+                        }),
+                      ),
+                      chip(
+                        label: '🏛️ أكاديمي ومعمّق',
+                        fontSize: chipFontSize,
+                        selected: _researchPath == ResearchPath.academic,
+                        onSelected: () => setState(() {
+                          _researchPath = ResearchPath.academic;
+                          // The deep academic path is one automatic five-engine
+                          // pipeline, so there is no manual level to pick.
+                          _researchDepth = ResearchDepth.high;
+                        }),
+                      ),
+                    ],
+                  ),
                 ),
+                if (_researchPath == ResearchPath.academic)
+                  Flexible(
+                    child: Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: ResearchPipelineStageBar(
+                        activeEngine: _liveResearchStage.engine,
+                        isRunning: _liveResearchStage.running,
+                        colorScheme: colorScheme,
+                      ),
+                    ),
+                  )
+                else ...[
+                  const Flexible(
+                    child: Text(
+                      'مستوى التفكير',
+                      style: TextStyle(fontFamily: 'Cairo', fontSize: 11),
+                    ),
+                  ),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          for (final depth in ResearchDepth.values)
+                            if (depth != ResearchDepth.high)
+                              chip(
+                                label: switch (depth) {
+                                  ResearchDepth.low => 'Low',
+                                  ResearchDepth.medium => 'Medium',
+                                  ResearchDepth.high => 'High',
+                                },
+                                fontSize: chipFontSize,
+                                selected: _researchDepth == depth,
+                                onSelected: () =>
+                                    setState(() => _researchDepth = depth),
+                              ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
-          ),
-          if (_researchPath == ResearchPath.academic) ...[
-            const Text(
-              'خط الإنتاج الأوتوماتيكي — 3 محركات متسلسلة',
-              style: TextStyle(fontFamily: 'Cairo', fontSize: 11),
-            ),
-            ResearchPipelineStageBar(
-              activeEngine: _liveResearchStage.engine,
-              isRunning: _liveResearchStage.running,
-              colorScheme: colorScheme,
-            ),
-          ] else ...[
-            const Text(
-              'مستوى التفكير',
-              style: TextStyle(fontFamily: 'Cairo', fontSize: 11),
-            ),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  for (final depth in ResearchDepth.values)
-                    if (depth != ResearchDepth.high)
-                      chip(
-                        label: switch (depth) {
-                          ResearchDepth.low => 'Low',
-                          ResearchDepth.medium => 'Medium',
-                          ResearchDepth.high => 'High',
-                        },
-                        selected: _researchDepth == depth,
-                        onSelected: () => setState(() => _researchDepth = depth),
-                      ),
-                ],
-              ),
-            ),
-          ],
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -1071,7 +1095,11 @@ class _ChatScreenState extends State<ChatScreen> {
           station = last.toInt().clamp(0, ResearchStation.count - 1);
         }
       }
-      return (engine: ResearchEngine.forStation(station), running: true);
+      final engine = ResearchEngineStage.forTrace(
+        ResearchTraceEvent.parseList(trace).map((event) => event.text),
+        fallback: ResearchEngineStage.forStation(station),
+      );
+      return (engine: engine, running: true);
     }
     return (engine: -1, running: false);
   }
@@ -1099,7 +1127,11 @@ class _ChatScreenState extends State<ChatScreen> {
         centerTitle: true,
         bottom: selectedModel == 'research-mode'
             ? PreferredSize(
-                preferredSize: const Size.fromHeight(104),
+                preferredSize: Size.fromHeight(
+                  ResponsiveLayout.researchControlsHeight(
+                    MediaQuery.sizeOf(context).width,
+                  ),
+                ),
                 child: _buildResearchControls(colorScheme),
               )
             : _isScrolled
@@ -1112,48 +1144,55 @@ class _ChatScreenState extends State<ChatScreen> {
                 ),
               )
             : null,
-        title: InkWell(
-          key: _modePillKey,
-          borderRadius: BorderRadius.circular(24),
-          onTap: _showModeMenu,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 220),
-            padding: const EdgeInsetsDirectional.only(
-              start: 14,
-              end: 10,
-              top: 6,
-              bottom: 6,
+        title: LayoutBuilder(
+          builder: (context, constraints) => ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: ResponsiveLayout.titleBudget(constraints.maxWidth),
             ),
-            decoration: BoxDecoration(
-              color: colorScheme.surfaceContainerHigh,
+            child: InkWell(
+              key: _modePillKey,
               borderRadius: BorderRadius.circular(24),
-              border: Border.all(
-                color: colorScheme.outlineVariant.withValues(alpha: 0.4),
-              ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Flexible(
-                  child: Text(
-                    _currentModePillTitle(),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: colorScheme.onSurface,
-                      fontFamily: 'Cairo',
-                      fontWeight: FontWeight.w600,
-                      fontSize: 14,
-                    ),
+              onTap: _showModeMenu,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 220),
+                padding: const EdgeInsetsDirectional.only(
+                  start: 14,
+                  end: 10,
+                  top: 6,
+                  bottom: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: colorScheme.surfaceContainerHigh,
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(
+                    color: colorScheme.outlineVariant.withValues(alpha: 0.4),
                   ),
                 ),
-                const SizedBox(width: 4),
-                Icon(
-                  Icons.keyboard_arrow_down_rounded,
-                  size: 20,
-                  color: colorScheme.onSurfaceVariant,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        _currentModePillTitle(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: colorScheme.onSurface,
+                          fontFamily: 'Cairo',
+                          fontWeight: FontWeight.w600,
+                          fontSize: 14,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      size: 20,
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
         ),
@@ -1269,6 +1308,7 @@ class _ChatScreenState extends State<ChatScreen> {
                             'تعديل السؤال',
                             messages[userIndex]['text'] as String? ?? '',
                             (val) async {
+                              final messenger = ScaffoldMessenger.of(context);
                               try {
                                 final oldAttachments =
                                     await _attachmentsFromMessage(
@@ -1280,15 +1320,13 @@ class _ChatScreenState extends State<ChatScreen> {
                                   attachments: oldAttachments,
                                 );
                               } catch (_) {
-                                if (mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(
-                                      content: Text(
-                                        'تعذر فتح المرفقات المحفوظة لتعديل السؤال.',
-                                      ),
+                                messenger.showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                      'تعذر فتح المرفقات المحفوظة لتعديل السؤال.',
                                     ),
-                                  );
-                                }
+                                  ),
+                                );
                               }
                             },
                           );

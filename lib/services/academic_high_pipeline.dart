@@ -1155,8 +1155,12 @@ class DeterministicResearchCompiler {
       final match = _numberedHeading.firstMatch(lines[index])!;
       final expected = position + 1;
       final current = int.tryParse(match.group(1) ?? match.group(3) ?? '');
-      if (current == expected) continue;
-      final title = (match.group(4) ?? '').trim();
+      final rawTitle = (match.group(4) ?? '').trim();
+      // A writer that types its own number into the title would leave
+      // `## 1. 1. Problem Formulation` in the body even when the leading
+      // number is already correct.
+      final title = _stripLeadingNumber(rawTitle);
+      if (current == expected && title == rawTitle) continue;
       final label = match.group(1) != null
           ? '$expected.'
           : '${match.group(2)} $expected';
@@ -1175,6 +1179,20 @@ class DeterministicResearchCompiler {
 
   static final RegExp _tocEntry = RegExp(r'^\s*(\d+)[.)]\s+(.+)$');
 
+  /// Strips the numbering a writer may already have typed into a heading so the
+  /// Table of Contents never renders `1. 1. Problem Formulation`.
+  static String _stripLeadingNumber(String title) {
+    var result = title.trim();
+    for (var pass = 0; pass < 3; pass++) {
+      final match = RegExp(r'^\d+(?:\.\d+)*[.)::\-–—]?\s+').firstMatch(result);
+      if (match == null) break;
+      final rest = result.substring(match.end).trim();
+      if (rest.isEmpty) break;
+      result = rest;
+    }
+    return result;
+  }
+
   /// Rewrites a stale table of contents so it lists the real chapter titles.
   static String _syncTableOfContents(String text, bool isEnglish) {
     final lines = text.replaceAll('\r\n', '\n').split('\n');
@@ -1192,7 +1210,7 @@ class DeterministicResearchCompiler {
     for (final line in lines) {
       final match = _numberedHeading.firstMatch(line);
       if (match != null && (match.group(4) ?? '').trim().isNotEmpty) {
-        titles.add(match.group(4)!.trim());
+        titles.add(_stripLeadingNumber(match.group(4)!.trim()));
       }
     }
     if (titles.isEmpty) return lines.join('\n');

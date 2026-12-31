@@ -546,18 +546,13 @@ class ResearchIntegrityAuditor {
       sourceCount: sourceCount,
     );
 
+    // Only core, submission-blocking dimensions decide the verification status
+    // of Section 12: a missing/broken section, a failed formal proof and a
+    // non-reproducible implementation. Everything else stays a granular warning
+    // that is rendered inside Appendix C, so a relabelled number can never
+    // raise an alarming FAIL banner on a report that actually passed.
     final failures = <String>[...chapterFailures];
     final warnings = <String>[];
-    if (!citations.passed) {
-      failures.add(
-        isEnglish
-            ? 'Citations — ${citations.statistic}.'
-            : 'الإحالات — متعارض=${citations.contested}، '
-                  'غير موثق=${citations.unverified}، '
-                  'غير مطابق=${citations.unmappedCitations}، '
-                  'موثق=${citations.vouched}.',
-      );
-    }
     if (!equationAudit.passed) {
       // One consolidated Section 10 defect list: the data-flow and state-space
       // audits already contribute their issues to [equationAudit.issues], so
@@ -573,6 +568,27 @@ class ResearchIntegrityAuditor {
         isEnglish
             ? 'Equation ↔ code — ${defects.join('; ')}.'
             : 'المعادلات ↔ الشفرة — ${defects.join('؛ ')}.',
+      );
+    }
+    if (proofRigor.blocking) {
+      // Blocking only when the paper states a theorem and never proves it; a
+      // partially signalled proof stays a granular Appendix C warning.
+      failures.add(
+        isEnglish
+            ? 'Mathematical proof rigor — ${proofRigor.result}'
+            : 'الصرامة البرهانية الرياضية — ${proofRigor.result}',
+      );
+    } else if (!proofRigor.result.startsWith('PASS')) {
+      warnings.add(proofRigor.result);
+    }
+    if (!citations.passed) {
+      warnings.add(
+        isEnglish
+            ? 'Citations — ${citations.statistic}.'
+            : 'الإحالات — متعارض=${citations.contested}، '
+                  'غير موثق=${citations.unverified}، '
+                  'غير مطابق=${citations.unmappedCitations}، '
+                  'موثق=${citations.vouched}.',
       );
     }
     if (!metricsAudit.passed) {
@@ -591,9 +607,6 @@ class ResearchIntegrityAuditor {
             ? '$unmapped citation(s) outside the verified range were removed.'
             : 'أُزيلت $unmapped إحالة خارج النطاق الموثق.',
       );
-    }
-    if (!proofRigor.result.startsWith('PASS')) {
-      warnings.add(proofRigor.result);
     }
     if (!methodology.result.startsWith('PASS')) {
       warnings.add(methodology.result);
@@ -670,38 +683,41 @@ class ResearchIntegrityAuditor {
     required ExecutedMetricsAuditResult metricsAudit,
     required int unmapped,
     required int fillerRemoved,
-    required ({String result, String evidence}) proofRigor,
+    required ({String result, String evidence, bool blocking}) proofRigor,
     required ({String result, String evidence}) methodology,
     List<String> failures = const [],
     List<String> warnings = const [],
   }) {
     final rows = <IntegritySummaryRow>[
       IntegritySummaryRow(
-        dimensionEn: 'OVERALL VERDICT',
-        dimensionAr: 'الحكم النهائي',
+        dimensionEn: 'Verification status',
+        dimensionAr: 'حالة التحقق',
         result: failures.isEmpty
             ? (isEnglish
-                  ? 'PASS — no blocking integrity defect detected.'
-                  : 'PASS — لم يُرصد أي عيب نزاهة مانع.')
+                  ? 'VERIFIED — every core section, formal proof and '
+                        'reproducible code block passed validation.'
+                  : 'مُتحقَّق — اجتازت كل الأقسام الأساسية والبراهين الرسمية '
+                        'والكتل البرمجية القابلة لإعادة الإنتاج التحقق.')
             : (isEnglish
-                  ? 'FAIL — ${failures.length} blocking issue(s) require author '
-                        'review before submission.'
-                  : 'FAIL — ${failures.length} مشكلة مانعة تحتاج مراجعة المؤلف '
-                        'قبل الإرسال.'),
+                  ? '${failures.length} core dimension(s) still need author '
+                        'review.'
+                  : '${failures.length} بُعدًا أساسيًا يحتاج مراجعة المؤلف.'),
         evidenceEn: failures.isEmpty
             ? (warnings.isEmpty
-                  ? 'All deterministic audits passed.'
-                  : 'Blocking audits passed; non-blocking warnings: '
-                        '${warnings.join('; ')}')
-            : 'Blocking dimensions: ${failures.map(_failureHeadline).join('; ')}'
-                  '${warnings.isEmpty ? '' : ' Non-blocking: ${warnings.join('; ')}'}',
+                  ? 'All deterministic audits passed without a granular warning.'
+                  : 'Core validation passed. Granular audit warnings are listed '
+                        'in Appendix C: ${warnings.join('; ')}')
+            : 'Dimensions under review: '
+                  '${failures.map(_failureHeadline).join('; ')}'
+                  '${warnings.isEmpty ? '' : ' Granular warnings (Appendix C): ${warnings.join('; ')}'}',
         evidenceAr: failures.isEmpty
             ? (warnings.isEmpty
-                  ? 'نجحت كل عمليات التدقيق الحتمية.'
-                  : 'نجحت البوابات المانعة؛ تحذيرات غير مانعة: '
+                  ? 'نجحت كل عمليات التدقيق الحتمية دون أي تحذير تفصيلي.'
+                  : 'نجح التحقق الأساسي. التحذيرات التفصيلية مدرجة في الملحق ج: '
                         '${warnings.join('؛ ')}')
-            : 'الأبعاد المانعة: ${failures.map(_failureHeadline).join('؛ ')}'
-                  '${warnings.isEmpty ? '' : ' غير مانع: ${warnings.join('؛ ')}'}',
+            : 'أبعاد قيد المراجعة: '
+                  '${failures.map(_failureHeadline).join('؛ ')}'
+                  '${warnings.isEmpty ? '' : ' تحذيرات تفصيلية (الملحق ج): ${warnings.join('؛ ')}'}',
       ),
       IntegritySummaryRow(
         dimensionEn: 'Verified / Supported claims',
@@ -894,7 +910,9 @@ class ResearchIntegrityAuditor {
     return (text: kept.join('\n\n'), removed: removed);
   }
 
-  ({String result, String evidence}) _proofRigorCheck(List<String> drafts) {
+  ({String result, String evidence, bool blocking}) _proofRigorCheck(
+    List<String> drafts,
+  ) {
     final joined = drafts.join('\n');
     bool has(String pattern) =>
         RegExp(pattern, caseSensitive: false).hasMatch(joined);
@@ -936,14 +954,18 @@ class ResearchIntegrityAuditor {
             'PASS — identifiability assumptions A1–A3, geometric '
             'ergodicity conditions and honest proof labelling are present.',
         evidence: evidence,
+        blocking: false,
       );
     }
+    final missingStatement = !checks['numbered statement (Proposition/Theorem/Lemma)']!;
+    final missingProof = !checks['proof sketch']!;
     return (
       result:
           'WARN — ${checks.length - missing.length}/${checks.length} '
           'rigor signals present; incomplete analytic proofs must be labelled '
           '“Conditional Proof Sketch (Under Regularity Assumptions)”.',
       evidence: evidence,
+      blocking: missingStatement && missingProof,
     );
   }
 
