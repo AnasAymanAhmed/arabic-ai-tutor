@@ -40,6 +40,7 @@ class _ScriptedRunner extends PythonRunnerService {
     String code, {
     Duration? timeout,
     String figureName = 'figure1.png',
+    List<String>? figureNames,
   }) async {
     scripts.add(code);
     final index = scripts.length - 1;
@@ -352,10 +353,11 @@ void main() {
       expect(run.figureName, 'figure_sec7.png');
     });
 
-    test('self-healing stops after two failed repair rounds', () async {
+    test('self-healing stops after three failed repair rounds', () async {
       final runner = _ScriptedRunner([
         const PythonExecutionResult(ok: false, error: 'SyntaxError: bad input'),
         const PythonExecutionResult(ok: false, error: 'SyntaxError: still bad'),
+        const PythonExecutionResult(ok: false, error: 'SyntaxError: worse'),
         const PythonExecutionResult(ok: false, error: 'SyntaxError: hopeless'),
       ]);
       var repairs = 0;
@@ -371,8 +373,8 @@ void main() {
         },
       );
 
-      expect(repairs, 2);
-      expect(run.healAttempts, 2);
+      expect(repairs, 3);
+      expect(run.healAttempts, 3);
       expect(run.executed, isFalse);
       expect(run.lastError, contains('hopeless'));
     });

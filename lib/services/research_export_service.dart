@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
@@ -75,11 +76,18 @@ class ResearchExportService {
     required String title,
     required String markdown,
     bool landscapeSlides = false,
+    Uint8List? mathFontBytes,
   }) async {
-    final htmlDocument = PdfExporter.normalizeFigureParagraphs(
-      PdfExporter.embedFigures(
-        buildDocumentHtml(title, markdown, landscapeSlides: landscapeSlides),
-        isEnglish: isEnglishReport(markdown),
+    final fontBytes = mathFontBytes ?? await loadMathFontBytes();
+    final htmlDocument = PdfExporter.softWrapReferences(
+      PdfExporter.injectMathFont(
+        PdfExporter.normalizeFigureParagraphs(
+          PdfExporter.embedFigures(
+            buildDocumentHtml(title, markdown, landscapeSlides: landscapeSlides),
+            isEnglish: isEnglishReport(markdown),
+          ),
+        ),
+        fontBytes: fontBytes,
       ),
     );
     final format = landscapeSlides
@@ -90,6 +98,23 @@ class ResearchExportService {
       return converter(html: htmlDocument, format: format);
     }
     return Printing.convertHtml(html: htmlDocument, format: format);
+  }
+
+  static Uint8List? _cachedMathFont;
+
+  /// Loads the bundled Noto Sans Math font once so the PDF can embed it and
+  /// render every mathematical glyph instead of a missing-glyph box.
+  static Future<Uint8List?> loadMathFontBytes() async {
+    if (_cachedMathFont != null) return _cachedMathFont;
+    try {
+      final data = await rootBundle.load(
+        'assets/fonts/NotoSansMath-Regular.ttf',
+      );
+      _cachedMathFont = data.buffer.asUint8List();
+      return _cachedMathFont;
+    } on Object {
+      return null;
+    }
   }
 
   /// Detects whether the generated report body is predominantly English
@@ -1306,6 +1331,8 @@ class ResearchExportService {
     .code-block pre { white-space: pre; overflow-x: hidden; font-size: 8.5pt; }
     blockquote { $borderSide: 3pt solid #3b6ea5; $marginSide: 0; padding: 6pt 12pt; color: #334155; background: #f8fafc; margin-top: 8pt; margin-bottom: 8pt; }
     a { color: #0b5cad; text-decoration: none; word-break: break-all; }
+    .ref-url { word-break: break-all; overflow-wrap: anywhere; unicode-bidi: plaintext; }
+    .math, .math-callout, .frac { font-family: 'NotoSansMath', 'Noto Sans Math', 'DejaVu Sans', serif; }
     ol.toc li { margin-bottom: 6pt; font-size: 11pt; }
     ol.toc li.appendix { list-style: none; }
     ol.toc li.unnumbered { list-style: none; }

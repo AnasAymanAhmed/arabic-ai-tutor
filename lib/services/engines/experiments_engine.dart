@@ -1,6 +1,90 @@
+import 'dart:convert';
+
 import '../../utils/research_text.dart';
 import '../academic_high_pipeline.dart';
+import '../math_formalism_validator.dart';
 import '../python_runner_service.dart';
+import '../research_fulltext_harvester.dart';
+import '../research_ir_compiler.dart';
+
+/// Where Engine 4's observed series came from.
+class ExperimentDataSource {
+  const ExperimentDataSource({
+    required this.label,
+    required this.real,
+    this.values = const [],
+    this.channel = '',
+  });
+
+  static const ExperimentDataSource syntheticSeries = ExperimentDataSource(
+    label: 'synthetic regime-shift series (SEED = 42)',
+    real: false,
+  );
+
+  final String label;
+  final bool real;
+
+  /// Real numeric arrays bound from Engine 1's workspace; empty for synthetic.
+  final List<double> values;
+  final String channel;
+
+  int get points => values.length;
+
+  /// Python list literal embedded in the protocol script.
+  String get pythonArray => values.isEmpty
+      ? 'None'
+      : '[${[for (final value in values) value.toStringAsFixed(6)].join(', ')}]';
+
+  /// Binds the real Open-Meteo or World Bank arrays harvested by Engine 1.
+  /// Returns `null` when neither channel carries enough numeric points, in
+  /// which case the caller keeps the synthetic generator.
+  static ExperimentDataSource? fromDocuments(
+    Iterable<HarvestedDocument> documents, {
+    int maxPoints = 96,
+    int minPoints = 12,
+  }) {
+    for (final channel in const ['open-meteo', 'worldbank']) {
+      for (final document in documents) {
+        if (document.channel != channel) continue;
+        final values = channel == 'open-meteo'
+            ? _openMeteoValues(document.text)
+            : _worldBankValues(document.text);
+        if (values.length < minPoints) continue;
+        return ExperimentDataSource(
+          label: '${document.source} (${values.length} real points)',
+          real: true,
+          values: _downsample(values, maxPoints),
+          channel: channel,
+        );
+      }
+    }
+    return null;
+  }
+
+  static List<double> _openMeteoValues(String text) => [
+    for (final match in RegExp(
+      r'mean T\s+(-?\d+(?:\.\d+)?)',
+    ).allMatches(text))
+      if (double.tryParse(match.group(1)!) != null)
+        double.parse(match.group(1)!),
+  ];
+
+  static List<double> _worldBankValues(String text) => [
+    for (final match in RegExp(
+      r'\((\d{4})\):\s*(-?\d+(?:\.\d+)?)',
+    ).allMatches(text))
+      if (double.tryParse(match.group(2)!) != null)
+        double.parse(match.group(2)!),
+  ];
+
+  static List<double> _downsample(List<double> values, int maxPoints) {
+    if (values.length <= maxPoints) return List<double>.unmodifiable(values);
+    final stride = (values.length / maxPoints).ceil();
+    return List<double>.unmodifiable([
+      for (var index = 0; index < values.length; index += stride) values[index],
+    ]);
+  }
+}
 
 /// Result of Engine 4's automatic headless execution.
 class ExperimentRun {
@@ -9,8 +93,18 @@ class ExperimentRun {
   final bool unavailable;
   final String? note;
   final String stdout;
+  final String stderr;
   final String? pngBase64;
+
+  /// Every captured PNG, keyed by its publication file name.
+  final Map<String, String> figures;
   final Map<String, String> metrics;
+
+  /// The structured `__METRICS_JSON__` payload printed by the protocol.
+  final Map<String, dynamic> protocolMetrics;
+
+  /// Hypothesis id → `CONFIRMED` / `FALSIFIED`.
+  final Map<String, String> verdicts;
 
   /// How many LLM repair rounds were spent before the script ran cleanly.
   final int healAttempts;
@@ -21,18 +115,38 @@ class ExperimentRun {
   /// The unique PNG filename this section produced (`figure_sec7.png`).
   final String? figureName;
 
+  /// Pre-flight findings of the deterministic linter.
+  final List<String> lintIssues;
+
+  /// True when the executed script was the deterministic 10-pillar protocol.
+  final bool protocolExecuted;
+
+  /// The data source the executed protocol bound (real or synthetic).
+  final String dataSource;
+
   const ExperimentRun({
     required this.sectionText,
     this.executed = false,
     this.unavailable = false,
     this.note,
     this.stdout = '',
+    this.stderr = '',
     this.pngBase64,
+    this.figures = const {},
     this.metrics = const {},
+    this.protocolMetrics = const {},
+    this.verdicts = const {},
     this.healAttempts = 0,
     this.lastError,
     this.figureName,
+    this.lintIssues = const [],
+    this.protocolExecuted = false,
+    this.dataSource = '',
   });
+
+  bool get hasFigures => figures.isNotEmpty || (pngBase64 ?? '').isNotEmpty;
+
+  bool get hasProtocolMetrics => protocolMetrics.isNotEmpty;
 }
 
 /// Asks the model to patch a failing Python script given the exact runtime
@@ -47,17 +161,25 @@ typedef PythonCodeRepair =
 
 /// Engine 4 — `التجارب والتنفيذ`.
 ///
-/// Injects a deterministic NumPy/SciPy/Matplotlib template (SEED = 42,
-/// `plt.savefig(..., format='png', dpi=150)`), executes it headlessly through
-/// [PythonRunnerService], and injects the real stdout metrics plus the rendered
-/// figure into the experiments section. A timeout or offline device keeps the
-/// clean code block and never fails the pipeline.
+/// Emits the deterministic 10-pillar reproducible protocol (SEED = 42, real
+/// data binding, gradient check, locked baselines, ablations, significance,
+/// falsification verdicts, live metrics and three 200 DPI figures), executes it
+/// headlessly through [PythonRunnerService], self-heals up to three Python
+/// tracebacks, and injects the executed numbers into the experiments section.
 class ExperimentsEngine {
   const ExperimentsEngine();
 
   static const double temperature = 0.15;
   static const Duration timeout = Duration(seconds: 180);
   static const Duration executionTimeout = Duration(seconds: 45);
+
+  static const List<String> publicationFigures = publicationFigureNames;
+
+  static const String fullModelLabel = 'Full Model';
+  static const String ablationRegularizerLabel =
+      'Ablation A: w/o Physics/Structural Regularizer';
+  static const String ablationDeterministicLabel =
+      'Ablation B: Deterministic/Uncalibrated';
 
   static final RegExp _pythonFence = RegExp(r'```python\s*\n([\s\S]*?)```');
   static final RegExp _metricLine = RegExp(
@@ -66,107 +188,553 @@ class ExperimentsEngine {
   );
 
   String promptSuffix({required bool isEnglish}) => isEnglish
-      ? 'EXPERIMENTS & CODE RULES: inject a runnable NumPy/SciPy/Matplotlib '
-            '(and PyMC/JAX where the model is probabilistic) script with '
-            'SEED = 42 and an explicit '
-            "plt.savefig('figure_sec<N>.png', format='png', dpi=150) call, "
-            'where <N> is the section number, so every section keeps its own '
-            'figure file. Print the real metrics (RMSE, MAE, CRPS, parameter '
-            'estimates) to stdout; never invent a number that the code does '
-            'not print.'
-      : 'قواعد التجارب والكود: أدرج سكربتًا قابلًا للتشغيل بـ '
-            'NumPy/SciPy/Matplotlib (وPyMC/JAX حيث يكون النموذج احتماليًا) مع '
-            'SEED = 42 واستدعاء صريح '
-            "plt.savefig('figure_sec<N>.png', format='png', dpi=150) حيث <N> "
-            'رقم الفصل، حتى يحتفظ كل فصل بملف صورته الخاص. اطبع المقاييس '
-            'الحقيقية (RMSE، MAE، CRPS، تقديرات المعالم) إلى stdout، ويُحظر '
-            'اختراع أي رقم لا يطبعه الكود.';
+      ? 'EXPERIMENTS & CODE RULES: ship one runnable NumPy/SciPy/Matplotlib '
+            'script with SEED = 42, scipy.optimize.check_grad against the '
+            'analytical gradient, the locked ResearchIR baselines plus the '
+            'three ablations, a significance test and explicit 200 DPI '
+            "plt.savefig('<name>.png', format='png', dpi=200) calls. Print the "
+            'real metrics and one __METRICS_JSON__ line; never invent a number '
+            'that the code does not print.'
+      : 'قواعد التجارب والكود: أدرج سكربتًا واحدًا قابلًا للتشغيل بـ '
+            'NumPy/SciPy/Matplotlib مع SEED = 42 وscipy.optimize.check_grad '
+            'مقابل التدرج التحليلي والنماذج المرجعية المقفلة في ResearchIR مع '
+            'متغيرات الاستئصال الثلاثة واختبار دلالة صريح واستدعاءات '
+            "plt.savefig('<name>.png', format='png', dpi=200). اطبع المقاييس "
+            'الحقيقية وسطر __METRICS_JSON__ واحدًا، ويُحظر اختراع أي رقم لا '
+            'يطبعه الكود.';
 
-  /// A guaranteed-runnable simulation template used when the writer omitted a
-  /// Python block or produced code that cannot execute headlessly.
   /// Unique figure filename per section so charts of different sections can
   /// never overwrite each other (`figure_sec7.png`, `figure_sec8.png`, ...).
   static String figureNameForSection(int sectionNumber) =>
       'figure_sec${sectionNumber <= 0 ? 1 : sectionNumber}.png';
 
+  static String captionFor(String figureName, {required bool isEnglish}) {
+    switch (figureName) {
+      case 'fig_1_forecast_uncertainty.png':
+        return isEnglish
+            ? 'Forecast with uncertainty (95% band, SEED = 42)'
+            : 'التوقع مع نطاق عدم اليقين (95%، SEED = 42)';
+      case 'fig_2_baseline_ablation_bench.png':
+        return isEnglish
+            ? 'Locked baselines vs ablation variants (test RMSE)'
+            : 'النماذج المرجعية المقفلة مقابل متغيرات الاستئصال (RMSE)';
+      case 'fig_3_calibration_residuals.png':
+        return isEnglish
+            ? 'Calibration and residuals of the proposed model'
+            : 'المعايرة والبواقي للنموذج المقترح';
+      default:
+        return isEnglish
+            ? 'Automatically executed simulation'
+            : 'محاكاة منفذة آليًا';
+    }
+  }
+
+  /// The locked baseline names from `ResearchIR`, padded deterministically when
+  /// the contract contains fewer than three.
+  static List<String> baselineNames(ResearchIr ir) {
+    final names = [
+      for (final baseline in ir.baselines)
+        if (baseline.name.trim().isNotEmpty) baseline.name.trim(),
+    ];
+    const fallback = ['Naive random walk', 'Seasonal naive', 'AR(2) OLS'];
+    for (final name in fallback) {
+      if (names.length >= 3) break;
+      if (names.contains(name)) continue;
+      names.add(name);
+    }
+    return names.take(3).toList(growable: false);
+  }
+
+  /// Maps one locked baseline to the deterministic implementation that fits it.
+  static String fitterFor(String baselineName) {
+    final name = baselineName.toLowerCase();
+    if (name.contains('random') ||
+        (name.contains('naive') && !name.contains('seasonal')) ||
+        name.contains('persistence') ||
+        name.contains('drift')) {
+      return 'persistence_forecast';
+    }
+    if (name.contains('seasonal')) return 'seasonal_naive_forecast';
+    if (name.contains('kalman') || name.contains('state')) {
+      return 'kalman_forecast';
+    }
+    if (name.contains('moving average') || name.contains('sma')) {
+      return 'moving_average_forecast';
+    }
+    if (name.contains('ar') ||
+        name.contains('ols') ||
+        name.contains('linear') ||
+        name.contains('regression')) {
+      return 'ar2_forecast';
+    }
+    if (name.contains('trend')) return 'trend_forecast';
+    return 'persistence_forecast';
+  }
+
+  /// Direction the hypothesis expects for its target metric.
+  static String directionFor(ResearchHypothesis hypothesis) {
+    final metric = hypothesis.targetMetric.toLowerCase();
+    if (metric.contains('coverage') ||
+        metric.contains('elpd') ||
+        metric.contains('r2') ||
+        metric.contains('r²') ||
+        metric.contains('accuracy')) {
+      return 'higher';
+    }
+    final effect = hypothesis.expectedEffect.toLowerCase();
+    if (effect.contains('higher') || effect.contains('increase')) {
+      return 'higher';
+    }
+    return 'lower';
+  }
+
+  /// Relative effect the falsification criterion demands (default 5%).
+  static double thresholdFor(ResearchHypothesis hypothesis) {
+    final criterion = hypothesis.falsificationCriterion;
+    final percent = RegExp(r'(\d+(?:\.\d+)?)\s*%').firstMatch(criterion);
+    if (percent != null) {
+      final value = double.tryParse(percent.group(1)!);
+      if (value != null && value > 0 && value <= 100) return value / 100;
+    }
+    final relative = RegExp(
+      r'(?:≥|>=|>|≤|<|at least|below|less than)\s*(0?\.\d+)',
+    ).firstMatch(criterion);
+    if (relative != null) {
+      final value = double.tryParse(relative.group(1)!);
+      if (value != null && value > 0 && value < 1) return value;
+    }
+    return 0.05;
+  }
+
   String simulationTemplate({
     required ModelContract contract,
     required bool isEnglish,
     String figureName = 'figure1.png',
-  }) {
-    final multiplicative = contract.modelForm == 'multiplicative';
-    final observation = multiplicative
-        ? 'y_t = theta_t * epsilon_t'
-        : 'y_t = theta_t + epsilon_t';
-    return '''# Requirements: numpy>=1.26, scipy>=1.11, matplotlib>=3.8
-"""Deterministic simulation for the locked model contract.
+    ResearchIr? ir,
+    MathToCodeSpec? spec,
+    ExperimentDataSource? data,
+  }) => buildProtocolScript(
+    contract: contract,
+    isEnglish: isEnglish,
+    ir: ir ?? ResearchIr.empty,
+    spec: spec,
+    data: data ?? ExperimentDataSource.syntheticSeries,
+  );
 
-Observation equation: ${ResearchText.toUnicodeMath(observation)}
+  /// The deterministic 10-pillar protocol. Every string that reaches Python is
+  /// escaped; the resulting script passes the pre-flight linter by design.
+  String buildProtocolScript({
+    required ModelContract contract,
+    required bool isEnglish,
+    required ResearchIr ir,
+    MathToCodeSpec? spec,
+    required ExperimentDataSource data,
+  }) {
+    final baselines = baselineNames(ir);
+    final fitterNames = [for (final name in baselines) fitterFor(name)];
+    final hypotheses = ir.alternatives;
+    final hypothesisEntries = hypotheses.isEmpty
+        ? [
+            "{'id': 'H1', 'metric': 'RMSE', 'direction': 'lower', "
+                "'threshold': 0.05, 'statement': 'the proposed model lowers the test RMSE'}",
+          ]
+        : [
+            for (final hypothesis in hypotheses)
+              "{'id': ${_pyString(hypothesis.id)}, "
+                  "'metric': ${_pyString(hypothesis.targetMetric.isEmpty ? 'RMSE' : hypothesis.targetMetric)}, "
+                  "'direction': ${_pyString(directionFor(hypothesis))}, "
+                  "'threshold': ${thresholdFor(hypothesis).toStringAsFixed(4)}, "
+                  "'statement': ${_pyString(hypothesis.statement.isEmpty ? hypothesis.id : hypothesis.statement)}}",
+          ];
+    final equation = ResearchText.toUnicodeMath(
+      [
+        contract.observationEquation.trim(),
+        if (contract.stateEquation.trim().isNotEmpty)
+          contract.stateEquation.trim(),
+      ].join(' | '),
+    ).replaceAll('"""', "'''");
+    final specObjective = (spec?.logPosterior ?? '').trim().isEmpty
+        ? 'negative log-likelihood of the locked observation equation'
+        : spec!.logPosterior.trim();
+    return '''"""Engine 4 — 10-pillar autonomous scientific lab.
+
+Model contract : ${contract.modelForm.isEmpty ? 'additive' : contract.modelForm}
+Observation    : ${equation.isEmpty ? 'y_t = theta_t + epsilon_t' : equation}
+Objective      : ${specObjective.replaceAll('"""', "'''").replaceAll('\n', ' ')}
+Data           : ${data.label.replaceAll('"""', "'''")}
 SEED = 42 keeps every run bit-for-bit reproducible.
+Pillars        : real data binding, pre-flight linter, gradient check, locked
+                 baselines, ablations, significance, falsification verdicts,
+                 live metrics and three 200 DPI figures.
 """
+import json
 import numpy as np
 from scipy import stats
+from scipy.optimize import check_grad, minimize
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
 SEED = 42
-T = 240
-STATE_DIM = 2
-rng = np.random.default_rng(SEED)
+np.random.seed(SEED)
+HORIZON_FRACTION = 0.3
+FIGURE_DPI = 200
+DATA_SOURCE = ${_pyString(data.label)}
+REAL_DATA = ${data.real ? 'True' : 'False'}
+OBSERVED = ${data.pythonArray}
+BASELINES = [${[for (final name in baselines) _pyString(name)].join(', ')}]
+FITTER_NAMES = [${[for (final name in fitterNames) _pyString(name)].join(', ')}]
+HYPOTHESES = [
+    ${hypothesisEntries.join(',\n    ')},
+]
+FIGS = [${[for (final name in publicationFigures) _pyString(name)].join(', ')}]
 
 
-def generate_data(seed=SEED):
-    """Seeded state-space data-generating process (no external file)."""
-    local = np.random.default_rng(seed)
-    index = np.arange(T)
-    level = 5.0 + 0.02 * index
-    seasonal = 1.2 * np.sin(2.0 * np.pi * index / 12.0)
-    theta = level + seasonal
-    noise = local.normal(0.0, 0.35, size=T)
-    y = theta + noise
-    return y, theta
+def generate_series(length=180, seed=SEED):
+    rng = np.random.default_rng(seed)
+    index = np.arange(length)
+    level = 5.0 + 0.015 * index
+    seasonal = 0.8 * np.sin(2.0 * np.pi * index / 12.0)
+    regime = np.where(index >= int(0.6 * length), 1.5, 0.0)
+    series = level + seasonal + regime
+    series = series + rng.normal(0.0, 0.25, size=length)
+    anomaly = int(0.35 * length)
+    series[anomaly] = series[anomaly] + 3.0
+    return series
 
 
-def kalman_filter(y, q=1e-3, r=1e-1):
-    """Scalar random-walk Kalman filter used as the transparent baseline."""
-    state = y[0]
+def load_series():
+    if REAL_DATA and OBSERVED:
+        values = np.asarray(OBSERVED, dtype=float)
+        return values[np.isfinite(values)]
+    return generate_series()
+
+
+def latent_mean(params, index, span):
+    theta, beta, phi = params
+    scaled = index / max(float(span), 1.0)
+    return theta + beta * scaled + phi * np.sin(2.0 * np.pi * index / 12.0)
+
+
+def objective(params, y, span):
+    index = np.arange(y.size)
+    residual = y - latent_mean(params, index, span)
+    variance = float(np.clip(np.var(y), 1e-8, None))
+    return float(0.5 * np.mean(residual ** 2 / variance)
+                 + 0.5 * np.log(2.0 * np.pi * variance))
+
+
+def objective_gradient(params, y, span):
+    index = np.arange(y.size)
+    residual = y - latent_mean(params, index, span)
+    variance = float(np.clip(np.var(y), 1e-8, None))
+    size = float(max(y.size, 1))
+    scaled = index / max(float(span), 1.0)
+    return np.array([
+        -np.sum(residual),
+        -np.sum(residual * scaled),
+        -np.sum(residual * np.sin(2.0 * np.pi * index / 12.0)),
+    ]) / (variance * size)
+
+
+def gradient_check(y):
+    size = int(min(max(y.size, 12), 48))
+    probe = np.linspace(0.0, 1.0, size) + 0.05 * np.sin(np.arange(size))
+    params = np.array([float(np.mean(probe)), 0.1, 0.05])
+    error = float(check_grad(objective, objective_gradient, params, probe,
+                             float(max(probe.size - 1, 1))))
+    passed = bool(error < 1e-5)
+    template = ('[PASS] Gradient Check Error %.3e < 1e-5' if passed
+                else '[FAIL] Gradient Check Error %.3e >= 1e-5')
+    print(template % error)
+    return error, passed
+
+
+def fit_structural(y, span):
+    x0 = np.array([float(y[0]), 0.0, 1.0])
+    result = minimize(objective, x0, args=(y, span), jac=objective_gradient,
+                      method='L-BFGS-B')
+    return result.x
+
+
+def fit_without_regularizer(y, span):
+    x0 = np.array([float(np.mean(y)), 0.0, 0.0])
+    result = minimize(objective, x0, args=(y, span), jac=objective_gradient,
+                      method='L-BFGS-B')
+    params = np.asarray(result.x, dtype=float).copy()
+    params[2] = 0.0
+    return params
+
+
+def persistence_forecast(train, horizon):
+    return np.full(horizon, float(train[-1]))
+
+
+def moving_average_forecast(train, horizon):
+    window = min(6, train.size)
+    level = float(np.mean(train[-window:]))
+    return np.full(horizon, level)
+
+
+def seasonal_naive_forecast(train, horizon):
+    season = min(12, train.size)
+    index = np.arange(horizon) % season
+    return train[-season:][index]
+
+
+def ar2_forecast(train, horizon):
+    y = np.asarray(train, dtype=float)
+    if y.size < 4:
+        return persistence_forecast(y, horizon)
+    design = np.column_stack([np.ones(y.size - 2), y[1:-1], y[:-2]])
+    target = y[2:]
+    coefficients, *_ = np.linalg.lstsq(design, target, rcond=None)
+    history = [float(y[-2]), float(y[-1])]
+    forecasts = []
+    for _ in range(horizon):
+        value = float(coefficients[0] + coefficients[1] * history[-1]
+                      + coefficients[2] * history[-2])
+        forecasts.append(value)
+        history.append(value)
+    return np.asarray(forecasts)
+
+
+def kalman_forecast(train, horizon):
+    state = float(train[0])
     covariance = 1.0
-    estimates = np.zeros_like(y)
-    for t, value in enumerate(y):
-        covariance += q
-        gain = covariance / (covariance + r)
-        state = state + gain * (value - state)
+    process = 1e-3
+    observation = 1e-1
+    for value in train:
+        covariance = covariance + process
+        gain = covariance / (covariance + observation)
+        state = state + gain * (float(value) - state)
         covariance = (1.0 - gain) * covariance
-        estimates[t] = state
-    return estimates
+    return np.full(horizon, float(state))
+
+
+def trend_forecast(train, horizon):
+    index = np.arange(train.size)
+    design = np.column_stack([np.ones(train.size), index])
+    coefficients, *_ = np.linalg.lstsq(design, train, rcond=None)
+    future = np.arange(train.size, train.size + horizon)
+    return coefficients[0] + coefficients[1] * future
+
+
+FITTERS = {
+    'persistence_forecast': persistence_forecast,
+    'moving_average_forecast': moving_average_forecast,
+    'seasonal_naive_forecast': seasonal_naive_forecast,
+    'ar2_forecast': ar2_forecast,
+    'kalman_forecast': kalman_forecast,
+    'trend_forecast': trend_forecast,
+}
+
+
+def gaussian_crps(actual, mean, sigma):
+    scale = np.clip(sigma, 1e-8, None)
+    z = (actual - mean) / scale
+    return float(np.mean(scale * (z * (2.0 * stats.norm.cdf(z) - 1.0)
+                                  + 2.0 * stats.norm.pdf(z)
+                                  - 1.0 / np.sqrt(np.pi))))
+
+
+def scale_mae(train):
+    season = min(12, train.size - 1)
+    denominator = float(np.mean(np.abs(train[season:] - train[:-season])))
+    return max(denominator, 1e-8)
+
+
+def evaluate(actual, forecast, sigma, scale):
+    error = actual - forecast
+    sigma = float(np.clip(sigma, 1e-8, None))
+    rmse = float(np.sqrt(np.mean(error ** 2)))
+    mae = float(np.mean(np.abs(error)))
+    crps = gaussian_crps(actual, forecast, sigma)
+    mase = float(mae / scale)
+    coverage = float(np.mean(np.abs(error) <= 1.96 * sigma))
+    z = error / sigma
+    elpd = float(-0.5 * np.mean(z ** 2) - float(np.mean(np.log(sigma)))
+                 - 0.5 * np.log(2.0 * np.pi))
+    return {'RMSE': rmse, 'MAE': mae, 'CRPS': crps, 'MASE': mase,
+            'Coverage': coverage, 'ELPD': elpd}
+
+
+def metric_value(metrics, name):
+    key = name if name in metrics else 'RMSE'
+    return float(metrics[key])
+
+
+def reference_value(metrics, strongest, name):
+    key = name if name in metrics else 'RMSE'
+    alias = key.lower()
+    if alias in strongest:
+        return float(strongest[alias])
+    return float(metrics[key])
+
+
+def render_figures(y, start, mean_full, sigma_full, baselines, ablations):
+    figure = plt.figure(figsize=(6.8, 3.8))
+    axis = figure.add_subplot(1, 1, 1)
+    axis.plot(np.arange(y.size), y, color='#94a3b8', linewidth=0.9,
+              label='Observed')
+    axis.plot(start, mean_full, color='#0f766e', linewidth=1.6,
+              label='Proposed mean')
+    axis.fill_between(start, mean_full - 1.96 * sigma_full,
+                      mean_full + 1.96 * sigma_full, color='#0f766e',
+                      alpha=0.18, label='95% credible band')
+    axis.axvline(start[0], color='#b91c1c', linestyle='--', linewidth=0.9,
+                 label='Train/test split')
+    axis.set_title('Forecast with uncertainty (SEED = 42)')
+    axis.set_xlabel('t')
+    axis.set_ylabel('y_t')
+    axis.legend(loc='best', fontsize=7)
+    figure.tight_layout()
+    plt.savefig(FIGS[0], format='png', dpi=200)
+
+    names = [item['name'] for item in ablations] + [item['name'] for item in baselines]
+    values = [item['rmse'] for item in ablations] + [item['rmse'] for item in baselines]
+    figure = plt.figure(figsize=(7.2, 3.8))
+    axis = figure.add_subplot(1, 1, 1)
+    positions = np.arange(len(names))
+    colours = ['#0f766e' if index < len(ablations) else '#64748b'
+               for index in range(len(names))]
+    axis.barh(positions, values, color=colours)
+    axis.set_yticks(positions)
+    axis.set_yticklabels(names, fontsize=7)
+    axis.invert_yaxis()
+    axis.set_xlabel('Test RMSE (lower is better)')
+    axis.set_title('Locked baselines vs ablations')
+    figure.tight_layout()
+    plt.savefig(FIGS[1], format='png', dpi=200)
+
+    residuals = y[start] - mean_full
+    figure, axes = plt.subplots(1, 2, figsize=(7.6, 3.4))
+    axes[0].plot(start, residuals, color='#b91c1c', linewidth=1.0)
+    axes[0].axhline(0.0, color='#334155', linewidth=0.8)
+    axes[0].set_title('Residuals on the test window')
+    axes[0].set_xlabel('t')
+    standardized = residuals / sigma_full
+    axes[1].hist(standardized, bins=14, color='#3b6ea5', alpha=0.85)
+    axes[1].set_title('Calibration of standardized residuals')
+    axes[1].set_xlabel('z')
+    figure.tight_layout()
+    plt.savefig(FIGS[2], format='png', dpi=200)
 
 
 def main():
-    y, truth = generate_data()
-    estimate = kalman_filter(y)
-    error = estimate - truth
-    rmse = float(np.sqrt(np.mean(error ** 2)))
-    mae = float(np.mean(np.abs(error)))
-    sigma = float(np.std(error) + 1e-9)
-    crps = float(np.mean(stats.norm.logpdf(error, loc=0.0, scale=sigma)))
-    coverage = float(np.mean(np.abs(error) <= 1.96 * sigma))
+    y = load_series()
+    assert y.ndim == 1
+    assert y.shape == (y.size,)
+    split = int((1.0 - HORIZON_FRACTION) * y.size)
+    train = y[:split]
+    test = y[split:]
+    horizon = test.size
+    start = np.arange(split, y.size)
+    span = float(max(y.size - 1, 1))
+    gradient_error, gradient_passed = gradient_check(train)
 
-    plt.figure(figsize=(7.2, 4.0))
-    plt.plot(y, color='#94a3b8', linewidth=0.9, label='Observed')
-    plt.plot(truth, color='#0f766e', linewidth=1.6, label='Latent truth')
-    plt.plot(estimate, color='#b91c1c', linewidth=1.4, label='Filtered')
-    plt.title('State-space simulation (SEED = 42)')
-    plt.xlabel('t')
-    plt.ylabel('y_t')
-    plt.legend(loc='best', fontsize=8)
-    plt.tight_layout()
-    plt.savefig('$figureName', format='png', dpi=150)
+    structural = fit_structural(train, span)
+    mean_full = latent_mean(structural, start, span)
+    assert mean_full.shape == (horizon,)
+    residual_train = train - latent_mean(structural, np.arange(train.size), span)
+    sigma_full = float(np.clip(np.std(residual_train), 1e-6, None))
+    scale = scale_mae(train)
+    metrics_full = evaluate(test, mean_full, sigma_full, scale)
 
-    print(f"RMSE: {rmse:.4f}")
-    print(f"MAE: {mae:.4f}")
-    print(f"CRPS: {crps:.4f}")
-    print(f"Coverage: {coverage:.4f}")
+    regularized = fit_without_regularizer(train, span)
+    mean_regularized = latent_mean(regularized, start, span)
+    metrics_regularized = evaluate(test, mean_regularized, sigma_full, scale)
+
+    deterministic = trend_forecast(train, horizon)
+    metrics_deterministic = evaluate(test, deterministic, sigma_full, scale)
+
+    baselines = []
+    absolute_errors = {'Full Model': np.abs(test - mean_full)}
+    for position, name in enumerate(BASELINES):
+        fitter = FITTERS[FITTER_NAMES[position % len(FITTER_NAMES)]]
+        forecast = np.asarray(fitter(train, horizon), dtype=float)
+        metrics = evaluate(test, forecast, sigma_full, scale)
+        baselines.append({'name': name, 'rmse': metrics['RMSE'],
+                          'mae': metrics['MAE'], 'crps': metrics['CRPS'],
+                          'mase': metrics['MASE'],
+                          'coverage': metrics['Coverage'],
+                          'elpd': metrics['ELPD']})
+        absolute_errors[name] = np.abs(test - forecast)
+
+    ablations = [
+        {'name': 'Full Model', 'rmse': metrics_full['RMSE'],
+         'mae': metrics_full['MAE']},
+        {'name': 'Ablation A: w/o Physics/Structural Regularizer',
+         'rmse': metrics_regularized['RMSE'], 'mae': metrics_regularized['MAE']},
+        {'name': 'Ablation B: Deterministic/Uncalibrated',
+         'rmse': metrics_deterministic['RMSE'],
+         'mae': metrics_deterministic['MAE']},
+    ]
+
+    strongest = min(baselines, key=lambda item: item['rmse'])
+    proposed_errors = absolute_errors['Full Model']
+    baseline_errors = absolute_errors[strongest['name']]
+    statistic, p_value, test_name = 0.0, 1.0, 'not_applicable'
+    if not np.allclose(proposed_errors, baseline_errors):
+        try:
+            statistic, p_value = stats.wilcoxon(proposed_errors, baseline_errors)
+            test_name = 'wilcoxon'
+        except ValueError:
+            statistic, p_value = stats.ttest_rel(proposed_errors, baseline_errors)
+            test_name = 'paired_t_test'
+    p_value = float(p_value)
+    significant = bool(p_value < 0.05)
+
+    verdicts = []
+    for hypothesis in HYPOTHESES:
+        proposed = metric_value(metrics_full, hypothesis['metric'])
+        reference = reference_value(metrics_full, strongest, hypothesis['metric'])
+        if hypothesis['direction'] == 'higher':
+            improvement = (proposed - reference) / max(abs(reference), 1e-8)
+        else:
+            improvement = (reference - proposed) / max(abs(reference), 1e-8)
+        confirmed = bool(improvement >= float(hypothesis['threshold']))
+        verdict = 'CONFIRMED' if confirmed else 'FALSIFIED'
+        verdicts.append({'id': hypothesis['id'], 'metric': hypothesis['metric'],
+                         'value': float(proposed), 'reference': float(reference),
+                         'relative_improvement': float(improvement),
+                         'verdict': verdict,
+                         'statement': hypothesis['statement']})
+        print('[%s] %s — %s %.4f vs reference %.4f (relative improvement '
+              '%.2f%%, threshold %.1f%%)'
+              % (verdict, hypothesis['id'], hypothesis['metric'], proposed,
+                 reference, 100.0 * improvement,
+                 100.0 * float(hypothesis['threshold'])))
+
+    render_figures(y, start, mean_full, sigma_full, baselines, ablations)
+
+    print('RMSE: %.4f' % metrics_full['RMSE'])
+    print('MAE: %.4f' % metrics_full['MAE'])
+    print('CRPS: %.4f' % metrics_full['CRPS'])
+    print('Coverage: %.4f' % metrics_full['Coverage'])
+    print('MASE: %.4f' % metrics_full['MASE'])
+    print('ELPD: %.4f' % metrics_full['ELPD'])
+    print('Significance p-value: %.4f' % p_value)
+
+    payload = {
+        'seed': SEED,
+        'data': {'source': DATA_SOURCE, 'real': REAL_DATA,
+                 'points': int(y.size), 'train': int(train.size),
+                 'test': int(test.size), 'regime_shift': bool(not REAL_DATA)},
+        'gradient_check': {'max_error': float(gradient_error),
+                           'passed': bool(gradient_passed)},
+        'metrics': {key: float(value) for key, value in metrics_full.items()},
+        'baselines': [{'name': item['name'], 'rmse': float(item['rmse']),
+                       'mae': float(item['mae']), 'crps': float(item['crps']),
+                       'coverage': float(item['coverage'])} for item in baselines],
+        'ablations': ablations,
+        'significance': {'test': test_name, 'statistic': float(statistic),
+                         'p_value': p_value, 'significant': significant,
+                         'strongest_baseline': strongest['name']},
+        'hypotheses': verdicts,
+        'figures': FIGS,
+    }
+    print('__METRICS_JSON__ ' + json.dumps(payload))
 
 
 if __name__ == '__main__':
@@ -180,6 +748,9 @@ if __name__ == '__main__':
     required ModelContract contract,
     required bool isEnglish,
     String figureName = 'figure1.png',
+    ResearchIr? ir,
+    MathToCodeSpec? spec,
+    ExperimentDataSource? data,
   }) {
     final hasPython = _pythonFence.hasMatch(sectionText);
     final hasPlot = RegExp(
@@ -190,12 +761,18 @@ if __name__ == '__main__':
     final heading = isEnglish
         ? '### Reproducible simulation script'
         : '### سكربت المحاكاة القابل لإعادة الإنتاج';
+    final script = simulationTemplate(
+      contract: contract,
+      isEnglish: isEnglish,
+      figureName: figureName,
+      ir: ir,
+      spec: spec,
+      data: data,
+    );
     return [
       sectionText.trimRight(),
       heading,
-      '```python\n'
-          '${simulationTemplate(contract: contract, isEnglish: isEnglish, figureName: figureName)}'
-          '```',
+      '```python\n$script```',
     ].join('\n\n');
   }
 
@@ -232,6 +809,14 @@ if __name__ == '__main__':
     return code.isEmpty ? null : code;
   }
 
+  /// True when the code already implements the 10-pillar protocol (so the
+  /// writer's own script is executed instead of the deterministic fallback).
+  bool isProtocolScript(String? code) {
+    if (code == null || code.trim().isEmpty) return false;
+    if (!code.contains('__METRICS_JSON__')) return false;
+    return publicationFigures.every(code.contains);
+  }
+
   Map<String, String> parseMetrics(String stdout) {
     final metrics = <String, String>{};
     for (final line in stdout.split(RegExp(r'\r?\n'))) {
@@ -244,9 +829,105 @@ if __name__ == '__main__':
     return metrics;
   }
 
+  /// Reads the structured `__METRICS_JSON__` line out of stdout (the runner
+  /// usually parses it already, so [structured] wins when non-empty).
+  Map<String, dynamic> parseProtocolMetrics(
+    String stdout, {
+    Map<String, dynamic> structured = const {},
+  }) {
+    if (structured.isNotEmpty) return structured;
+    for (final line in stdout.split(RegExp(r'\r?\n'))) {
+      final trimmed = line.trim();
+      if (!trimmed.startsWith('__METRICS_JSON__')) continue;
+      final body = trimmed.substring('__METRICS_JSON__'.length).trim();
+      if (body.isEmpty) continue;
+      try {
+        final decoded = jsonDecode(body);
+        if (decoded is Map) {
+          return {
+            for (final entry in decoded.entries) '${entry.key}': entry.value,
+          };
+        }
+      } on FormatException {
+        continue;
+      }
+    }
+    return const {};
+  }
+
+  Map<String, String> verdictsFrom(Map<String, dynamic> payload) {
+    final verdicts = <String, String>{};
+    final hypotheses = payload['hypotheses'];
+    if (hypotheses is! List) return verdicts;
+    for (final entry in hypotheses) {
+      if (entry is! Map) continue;
+      final id = entry['id']?.toString().trim() ?? '';
+      final verdict = entry['verdict']?.toString().trim() ?? '';
+      if (id.isEmpty || verdict.isEmpty) continue;
+      verdicts[id] = verdict;
+    }
+    return verdicts;
+  }
+
+  /// Flattens the structured payload into the label → value rows of the
+  /// executed-results table.
+  Map<String, String> flatMetricsFrom(
+    Map<String, dynamic> payload, {
+    Map<String, String> fallback = const {},
+  }) {
+    final flat = <String, String>{};
+    final metrics = payload['metrics'];
+    if (metrics is Map && metrics.isNotEmpty) {
+      for (final key in const [
+        'RMSE',
+        'MAE',
+        'CRPS',
+        'Coverage',
+        'MASE',
+        'ELPD',
+      ]) {
+        final value = metrics[key];
+        if (value is num) flat[key] = _formatNumber(value.toDouble());
+      }
+      for (final entry in metrics.entries) {
+        final key = entry.key.toString();
+        if (flat.containsKey(key)) continue;
+        if (entry.value is num) {
+          flat[key] = _formatNumber((entry.value as num).toDouble());
+        }
+      }
+    }
+    final gradient = payload['gradient_check'];
+    if (gradient is Map) {
+      final maxError = gradient['max_error'];
+      if (maxError is num) {
+        flat['Gradient Check Error'] = maxError.toDouble().abs() < 1e-3
+            ? maxError.toDouble().toStringAsExponential(3)
+            : _formatNumber(maxError.toDouble());
+      }
+    }
+    final significance = payload['significance'];
+    if (significance is Map) {
+      final pValue = significance['p_value'];
+      if (pValue is num) {
+        flat['Significance p-value'] = _formatNumber(pValue.toDouble());
+      }
+    }
+    if (flat.isNotEmpty) return flat;
+    return Map<String, String>.from(fallback);
+  }
+
+  static String _formatNumber(double value) {
+    final magnitude = value.abs();
+    if (magnitude != 0 && magnitude < 1e-3) {
+      return value.toStringAsExponential(3);
+    }
+    return value.toStringAsFixed(4);
+  }
+
   /// Executes the section's Python code, self-heals it against the real
-  /// interpreter error (up to two rounds), then appends the executed metrics
-  /// table and the rendered figure. Never throws.
+  /// interpreter traceback (up to three rounds), then appends the executed
+  /// metrics, baselines, ablations, verdicts and figures. Never throws.
   Future<ExperimentRun> execute({
     required String sectionText,
     required ModelContract contract,
@@ -255,15 +936,31 @@ if __name__ == '__main__':
     Duration? timeout,
     int sectionNumber = 1,
     PythonCodeRepair? repair,
-    int maxHealAttempts = 2,
+    int maxHealAttempts = PythonRunnerService.maxHealAttempts,
+    ResearchIr? ir,
+    MathToCodeSpec? spec,
+    ExperimentDataSource? data,
     void Function(String message)? onProgress,
   }) async {
+    final contractIr = ir ?? ResearchIr.empty;
+    final codeSpec = spec ?? MathToCodeSpec.deterministic(contractIr);
+    final source = data ?? ExperimentDataSource.syntheticSeries;
     final figureName = figureNameForSection(sectionNumber);
+    final protocol = buildProtocolScript(
+      contract: contract,
+      isEnglish: isEnglish,
+      ir: contractIr,
+      spec: codeSpec,
+      data: source,
+    );
     var prepared = ensureSimulationCode(
       sectionText,
       contract: contract,
       isEnglish: isEnglish,
       figureName: figureName,
+      ir: contractIr,
+      spec: codeSpec,
+      data: source,
     );
     final extracted = extractPython(prepared);
     if (extracted == null) {
@@ -274,52 +971,94 @@ if __name__ == '__main__':
             : 'لم يُعثر على كتلة Python؛ أُبقيت الكتلة البرمجية كما هي.',
       );
     }
-    var script = applyFigureName(extracted, figureName);
-    prepared = replacePythonBlock(prepared, script);
+    final skeleton = prepared;
+    final protocolExecuted = isProtocolScript(extracted);
+    var script = protocolExecuted
+        ? extracted
+        : applyFigureName(protocol, figureName);
+    if (!protocolExecuted) prepared = replacePythonBlock(prepared, script);
     final service = runner ?? PythonRunnerService();
     final limit = timeout ?? executionTimeout;
-
-    var result = await service.run(
-      script,
-      timeout: limit,
-      figureName: figureName,
-    );
-    var healed = 0;
-    String? lastError = result.ok ? null : result.error;
-    while (!result.ok &&
-        !result.unavailable &&
-        !result.timedOut &&
-        repair != null &&
-        healed < maxHealAttempts) {
-      final error = (result.error ?? '').trim();
-      if (error.isEmpty) break;
-      healed++;
+    const linter = PythonPreFlightLinter(requireGradientCheck: true);
+    var lint = linter.lint(script);
+    if (!lint.passesBlockingChecks) {
       onProgress?.call(
         isEnglish
-            ? 'Engine 4 self-healing attempt $healed/$maxHealAttempts after a '
-                  'Python runtime error: ${_firstLine(error)}'
-            : 'إصلاح ذاتي للمحرك الرابع (محاولة $healed/$maxHealAttempts) بعد خطأ '
-                  'تشغيل بايثون: ${_firstLine(error)}',
+            ? '🧪 Engine 4 pre-flight linter: ${lint.blocking.length} blocking finding(s) before execution.'
+            : '🧪 المدقق القبلي للمحرك الرابع: ${lint.blocking.length} ملاحظة حاجبة قبل التنفيذ.',
       );
-      final patched = await repair(
-        code: script,
-        error: error,
-        attempt: healed,
-        sectionNumber: sectionNumber,
-      );
-      final candidate = (patched ?? '').trim();
-      if (candidate.isEmpty || candidate == script.trim()) break;
-      script = applyFigureName(candidate, figureName);
-      prepared = replacePythonBlock(prepared, script);
-      result = await service.run(
-        script,
-        timeout: limit,
-        figureName: figureName,
-      );
-      lastError = result.ok ? null : result.error;
+      if (repair != null) {
+        final patched = await repair(
+          code: script,
+          error:
+              'PRE-FLIGHT LINTER\n${lint.toPromptBlock(isEnglish: isEnglish)}',
+          attempt: 0,
+          sectionNumber: sectionNumber,
+        );
+        final candidate = (patched ?? '').trim();
+        if (candidate.isNotEmpty && candidate != script.trim()) {
+          script = candidate;
+          prepared = replacePythonBlock(prepared, script);
+          lint = linter.lint(script);
+        }
+      }
+      if (!lint.passesBlockingChecks) {
+        // The deterministic protocol always passes the linter: prefer an
+        // honestly executable script over the writer's defective one.
+        script = protocol;
+        prepared = replacePythonBlock(prepared, script);
+        lint = linter.lint(script);
+      }
     }
+    final outcome = await service.runWithHealing(
+      script,
+      repair: repair == null
+          ? null
+          : ({
+              required String code,
+              required String error,
+              required int attempt,
+            }) => repair(
+              code: code,
+              error: error,
+              attempt: attempt,
+              sectionNumber: sectionNumber,
+            ),
+      maxAttempts: maxHealAttempts,
+      timeout: limit,
+      figureName: figureName,
+      figureNames: publicationFigures,
+      lint: lint,
+      onProgress: (message) {
+        final healed = int.tryParse(message.split(':').last) ?? 0;
+        onProgress?.call(
+          isEnglish
+              ? 'Engine 4 self-healing attempt $healed/$maxHealAttempts after a Python runtime error.'
+              : 'إصلاح ذاتي للمحرك الرابع (محاولة $healed/$maxHealAttempts) بعد خطأ تشغيل بايثون.',
+        );
+      },
+    );
+    script = outcome.code;
+    prepared = replacePythonBlock(prepared, script);
+    final result = outcome.result;
+    final healed = outcome.healAttempts;
+    final lintIssues = [for (final issue in outcome.lint.issues) issue.code];
 
-    if (!result.ok || (!result.hasMetrics && !result.hasFigure)) {
+    if (!result.ok) {
+      final fallback = await _staticFallback(
+        script: script,
+        protocol: protocol,
+        prepared: prepared,
+        service: service,
+        limit: limit,
+        figureName: figureName,
+        isEnglish: isEnglish,
+        unavailable: result.unavailable,
+        timedOut: result.timedOut,
+        outcomes: outcome,
+        dataSource: source.label,
+      );
+      if (fallback != null) return fallback;
       final note = result.unavailable
           ? (isEnglish
                 ? 'Headless execution is unavailable; the clean code block '
@@ -334,21 +1073,33 @@ if __name__ == '__main__':
                       'البرمجية.')
           : (isEnglish
                 ? 'Headless execution failed after $healed self-healing '
-                      'attempt(s): ${_firstLine(lastError ?? 'no metrics')}'
+                      'attempt(s): ${_firstLine(result.diagnostics)}'
                 : 'فشل التنفيذ الآلي بعد $healed محاولة إصلاح: '
-                      '${_firstLine(lastError ?? 'لا مقاييس')}');
+                      '${_firstLine(result.diagnostics)}');
       return ExperimentRun(
-        sectionText: prepared,
+        sectionText: script == protocol ? skeleton : prepared,
         unavailable: result.unavailable,
         stdout: result.stdout,
+        stderr: result.stderr,
         note: note,
         pngBase64: result.pngBase64,
+        figures: result.figures,
         healAttempts: healed,
-        lastError: lastError,
+        lastError: result.diagnostics,
         figureName: figureName,
+        lintIssues: lintIssues,
+        protocolExecuted: script == protocol,
+        dataSource: source.label,
       );
     }
-    final metrics = parseMetrics(result.stdout);
+
+    final payload = parseProtocolMetrics(
+      result.stdout,
+      structured: result.metrics,
+    );
+    final fallbackMetrics = parseMetrics(result.stdout);
+    final metrics = flatMetricsFrom(payload, fallback: fallbackMetrics);
+    final verdicts = verdictsFrom(payload);
     final heading = isEnglish
         ? '### Automatically executed results'
         : '### النتائج المنفذة آليًا';
@@ -357,25 +1108,158 @@ if __name__ == '__main__':
       ..writeln()
       ..writeln(
         isEnglish
-            ? 'The script above was executed headlessly (Pyodide, '
-                  'SEED = 42) and saved its chart as `$figureName`. Every value '
-                  'below is real stdout, not an estimate.'
-            : 'شُغّل السكربت أعلاه تنفيذًا آليًا (Pyodide، SEED = 42) وحفظ رسمه '
-                  'البياني باسم `$figureName`. كل قيمة أدناه مأخوذة من stdout '
-                  'الحقيقي وليست تقديرًا.',
+            ? 'The 10-pillar protocol above was executed headlessly (Pyodide, '
+                  'SEED = 42) on ${source.label}. Every value below is real '
+                  'stdout, not an estimate.'
+            : 'شُغّل بروتوكول الأعمدة العشرة أعلاه تنفيذًا آليًا (Pyodide، '
+                  'SEED = 42) على ${source.label}. كل قيمة أدناه مأخوذة من '
+                  'stdout الحقيقي وليست تقديرًا.',
       )
       ..writeln();
     if (healed > 0) {
       buffer
         ..writeln(
           isEnglish
-              ? 'Self-healing: the first run raised a Python error that the '
+              ? 'Self-healing: the first run raised a Python traceback that the '
                     'engine patched automatically in $healed attempt(s).'
-              : 'الإصلاح الذاتي: أنتج التشغيل الأول خطأ بايثون وصحّحه المحرك '
-                    'تلقائيًا في $healed محاولة.',
+              : 'الإصلاح الذاتي: أنتج التشغيل الأول أثرًا (traceback) صحّحه '
+                    'المحرك تلقائيًا في $healed محاولة.',
         )
         ..writeln();
     }
+    buffer.write(
+      _resultsTables(
+        payload: payload,
+        metrics: metrics,
+        verdicts: verdicts,
+        isEnglish: isEnglish,
+      ),
+    );
+    if (metrics.isEmpty && payload.isEmpty) {
+      buffer
+        ..writeln('```text')
+        ..writeln(result.stdout.trim())
+        ..writeln('```')
+        ..writeln();
+    }
+    for (final figure in result.orderedFigures) {
+      final caption = captionFor(figure.key, isEnglish: isEnglish);
+      buffer
+        ..writeln('![$caption](data:image/png;base64,${figure.value})')
+        ..writeln();
+    }
+    return ExperimentRun(
+      sectionText:
+          '${prepared.trimRight()}\n\n${buffer.toString().trimRight()}',
+      executed: true,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      pngBase64: result.pngBase64,
+      figures: result.figures,
+      metrics: metrics,
+      protocolMetrics: payload,
+      verdicts: verdicts,
+      healAttempts: healed,
+      figureName: figureName,
+      lintIssues: lintIssues,
+      protocolExecuted: script == protocol,
+      dataSource: source.label,
+    );
+  }
+
+  /// Runs the deterministic protocol when the writer's own script failed, so a
+  /// broken model script never costs the run its executed evidence.
+  Future<ExperimentRun?> _staticFallback({
+    required String script,
+    required String protocol,
+    required String prepared,
+    required PythonRunnerService service,
+    required Duration limit,
+    required String figureName,
+    required bool isEnglish,
+    required bool unavailable,
+    required bool timedOut,
+    required PythonHealingOutcome outcomes,
+    required String dataSource,
+  }) async {
+    if (unavailable || timedOut || script == protocol) return null;
+    final fallbackResult = await service.run(
+      protocol,
+      timeout: limit,
+      figureName: figureName,
+      figureNames: publicationFigures,
+    );
+    if (!fallbackResult.ok) return null;
+    final payload = parseProtocolMetrics(
+      fallbackResult.stdout,
+      structured: fallbackResult.metrics,
+    );
+    final metrics = flatMetricsFrom(
+      payload,
+      fallback: parseMetrics(fallbackResult.stdout),
+    );
+    final verdicts = verdictsFrom(payload);
+    final buffer = StringBuffer()
+      ..writeln(
+        isEnglish
+            ? '### Automatically executed results'
+            : '### النتائج المنفذة آليًا',
+      )
+      ..writeln()
+      ..writeln(
+        isEnglish
+            ? 'The writer\'s script raised a traceback that could not be '
+                  'repaired in ${outcomes.healAttempts} attempt(s), so the '
+                  'deterministic 10-pillar protocol was executed instead '
+                  '(Pyodide, SEED = 42).'
+            : 'رفع سكربت الكاتب أثرًا تعذر إصلاحه في '
+                  '${outcomes.healAttempts} محاولة، فنُفّذ بروتوكول الأعمدة '
+                  'العشرة الحتمي بدلًا منه (Pyodide، SEED = 42).',
+      )
+      ..writeln()
+      ..write(
+        _resultsTables(
+          payload: payload,
+          metrics: metrics,
+          verdicts: verdicts,
+          isEnglish: isEnglish,
+        ),
+      );
+    for (final figure in fallbackResult.orderedFigures) {
+      buffer
+        ..writeln(
+          '![${captionFor(figure.key, isEnglish: isEnglish)}]'
+          '(data:image/png;base64,${figure.value})',
+        )
+        ..writeln();
+    }
+    final healedText = replacePythonBlock(prepared, protocol);
+    return ExperimentRun(
+      sectionText:
+          '${healedText.trimRight()}\n\n${buffer.toString().trimRight()}',
+      executed: true,
+      stdout: fallbackResult.stdout,
+      stderr: fallbackResult.stderr,
+      pngBase64: fallbackResult.pngBase64,
+      figures: fallbackResult.figures,
+      metrics: metrics,
+      protocolMetrics: payload,
+      verdicts: verdicts,
+      healAttempts: outcomes.healAttempts,
+      lastError: outcomes.errors.isEmpty ? null : outcomes.errors.last,
+      figureName: figureName,
+      protocolExecuted: true,
+      dataSource: dataSource,
+    );
+  }
+
+  String _resultsTables({
+    required Map<String, dynamic> payload,
+    required Map<String, String> metrics,
+    required Map<String, String> verdicts,
+    required bool isEnglish,
+  }) {
+    final buffer = StringBuffer();
     if (metrics.isNotEmpty) {
       buffer
         ..writeln(isEnglish ? '| Metric | Value |' : '| المقياس | القيمة |')
@@ -384,34 +1268,136 @@ if __name__ == '__main__':
         buffer.writeln('| ${entry.key} | ${entry.value} |');
       }
       buffer.writeln();
-    } else {
-      buffer
-        ..writeln('```text')
-        ..writeln(result.stdout.trim())
-        ..writeln('```')
-        ..writeln();
     }
-    if (result.hasFigure) {
+    final baselines = payload['baselines'];
+    if (baselines is List && baselines.isNotEmpty) {
+      final payloadMetrics = payload['metrics'];
+      final proposedRmse = _numeric(
+        payloadMetrics is Map ? payloadMetrics['RMSE'] : null,
+      );
       buffer
         ..writeln(
           isEnglish
-              ? '![Python simulation output](data:image/png;base64,'
-                    '${result.pngBase64})'
-              : '![مخرجات المحاكاة بلغة بايثون](data:image/png;base64,'
-                    '${result.pngBase64})',
+              ? '**Locked baselines** (exact list of `ResearchIR.baselines`)'
+              : '**النماذج المرجعية المقفلة** (القائمة الدقيقة في `ResearchIR.baselines`)',
+        )
+        ..writeln()
+        ..writeln(
+          isEnglish
+              ? '| Baseline | RMSE | MAE | Δ RMSE vs proposed |'
+              : '| النموذج المرجعي | RMSE | MAE | فرق RMSE عن المقترح |',
+        )
+        ..writeln('| --- | ---: | ---: | ---: |');
+      for (final entry in baselines) {
+        if (entry is! Map) continue;
+        final name = entry['name']?.toString() ?? '';
+        final rmse = _numeric(entry['rmse']);
+        final mae = _numeric(entry['mae']);
+        final delta = (proposedRmse != null && rmse != null && rmse != 0)
+            ? '${(((rmse - proposedRmse) / rmse) * 100).toStringAsFixed(2)}%'
+            : '—';
+        buffer.writeln('| $name | ${_render(rmse)} | ${_render(mae)} | $delta |');
+      }
+      buffer.writeln();
+    }
+    final ablations = payload['ablations'];
+    if (ablations is List && ablations.isNotEmpty) {
+      buffer
+        ..writeln(isEnglish ? '**Ablation study**' : '**دراسة الاستئصال**')
+        ..writeln()
+        ..writeln(isEnglish ? '| Variant | RMSE | MAE |' : '| المتغير | RMSE | MAE |')
+        ..writeln('| --- | ---: | ---: |');
+      for (final entry in ablations) {
+        if (entry is! Map) continue;
+        buffer.writeln(
+          '| ${entry['name'] ?? ''} | ${_render(_numeric(entry['rmse']))} | '
+          '${_render(_numeric(entry['mae']))} |',
+        );
+      }
+      buffer.writeln();
+    }
+    final significance = payload['significance'];
+    if (significance is Map) {
+      final test = significance['test']?.toString() ?? 'wilcoxon';
+      final pValue = _numeric(significance['p_value']);
+      final significant = significance['significant'] == true;
+      final strongest = significance['strongest_baseline']?.toString() ?? '';
+      buffer
+        ..writeln(
+          isEnglish ? '**Statistical significance**' : '**الدلالة الإحصائية**',
+        )
+        ..writeln()
+        ..writeln(
+          isEnglish
+              ? 'The $test test against the strongest baseline ($strongest) '
+                    'returns p = ${_render(pValue)}; the improvement is '
+                    '${significant ? 'statistically significant' : 'not statistically significant'} '
+                    'at α = 0.05.'
+              : 'يعيد اختبار $test مقابل أقوى نموذج مرجعي ($strongest) قيمة '
+                    'p = ${_render(pValue)}؛ والتحسّن '
+                    '${significant ? 'دال إحصائيًا' : 'غير دال إحصائيًا'} عند '
+                    'α = 0.05.',
         )
         ..writeln();
     }
-    return ExperimentRun(
-      sectionText:
-          '${prepared.trimRight()}\n\n${buffer.toString().trimRight()}',
-      executed: true,
-      stdout: result.stdout,
-      pngBase64: result.pngBase64,
-      metrics: metrics,
-      healAttempts: healed,
-      figureName: figureName,
-    );
+    final hypotheses = payload['hypotheses'];
+    if (hypotheses is List && hypotheses.isNotEmpty) {
+      buffer
+        ..writeln(
+          isEnglish
+              ? '**Hypothesis verdicts** (falsification rules from `ResearchIR`)'
+              : '**أحكام الفرضيات** (قواعد التكذيب من `ResearchIR`)',
+        )
+        ..writeln()
+        ..writeln(
+          isEnglish
+              ? '| Hypothesis | Metric | Proposed | Reference | Change | Verdict |'
+              : '| الفرضية | المقياس | المقترح | المرجع | التغير | الحكم |',
+        )
+        ..writeln('| --- | --- | ---: | ---: | ---: | --- |');
+      for (final entry in hypotheses) {
+        if (entry is! Map) continue;
+        final id = entry['id']?.toString() ?? '';
+        final verdict = entry['verdict']?.toString() ?? '';
+        final change = _numeric(entry['relative_improvement']);
+        buffer.writeln(
+          '| $id | ${entry['metric'] ?? ''} | '
+          '${_render(_numeric(entry['value']))} | '
+          '${_render(_numeric(entry['reference']))} | '
+          '${change == null ? '—' : '${(change * 100).toStringAsFixed(2)}%'} | '
+          '[$verdict] |',
+        );
+      }
+      buffer.writeln();
+      for (final entry in hypotheses) {
+        if (entry is! Map) continue;
+        final id = entry['id']?.toString() ?? '';
+        final verdict = verdicts[id] ?? entry['verdict']?.toString() ?? '';
+        if (verdict.isEmpty) continue;
+        buffer.writeln('- **[$verdict]** $id — ${entry['statement'] ?? ''}');
+      }
+      buffer.writeln();
+    }
+    return buffer.toString();
+  }
+
+  static double? _numeric(Object? value) {
+    if (value is num) return value.toDouble();
+    if (value is String) return double.tryParse(value);
+    return null;
+  }
+
+  static String _render(double? value) =>
+      value == null ? '—' : _formatNumber(value);
+
+  static String _pyString(String raw) {
+    final escaped = raw
+        .replaceAll('\\', r'\\')
+        .replaceAll("'", r"\'")
+        .replaceAll('\r', ' ')
+        .replaceAll('\n', ' ')
+        .replaceAll('"""', "'''");
+    return "'$escaped'";
   }
 
   static String _firstLine(String raw) {
