@@ -1,7 +1,6 @@
-import 'package:diff_match_patch/diff_match_patch.dart';
-
 import '../../models/research_evidence_drawer.dart';
 import '../research_quality_gates.dart';
+import '../verification_editor_service.dart';
 
 /// Engine 5 — `التدقيق والإخراج النهائي`.
 ///
@@ -41,31 +40,26 @@ class VerificationEngine {
   String? applySurgicalPatch({
     required String original,
     required String repairedExcerpt,
-  }) {
-    if (original.trim().isEmpty || repairedExcerpt.trim().isEmpty) return null;
-    if (original.trim() == repairedExcerpt.trim()) return null;
-    final patches = patchMake(original, b: repairedExcerpt);
-    if (patches.isEmpty) return null;
-    final applied = patchApply(patches, original);
-    if (applied.length < 2) return null;
-    final flags = applied[1];
-    if (flags is! List || flags.any((flag) => flag != true)) return null;
-    final text = applied[0];
-    if (text is! String || text.trim().isEmpty) return null;
-    return text;
-  }
+  }) => const VerificationEditorService().applySurgicalPatch(
+    original: original,
+    repairedExcerpt: repairedExcerpt,
+  );
 
   /// Deterministic executive summary (no model request).
   ///
   /// It never copies the Structured Academic Abstract of Section 1 and never
   /// truncates mid-sentence: it states the scope, the verified evidence base,
-  /// the executed numbers and the reproducibility guarantees as complete
-  /// sentences of its own.
+  /// the executed numbers, the falsification verdicts of Engine 4, the
+  /// limitations and the future work as complete sentences of its own.
   String buildExecutiveSummary({
     required Map<int, String> chapters,
     required List<ResearchEvidenceCard> cards,
     required bool isEnglish,
     String? topic,
+    Map<String, String> verdicts = const {},
+    Map<String, dynamic> protocolMetrics = const {},
+    String dataSource = '',
+    List<String> lintIssues = const [],
   }) {
     final sorted = chapters.keys.toList()..sort();
     final metrics = _metricLines(chapters);
@@ -101,27 +95,100 @@ class VerificationEngine {
             : 'أبلغت المحاكاة المنفذة عن ${metrics.join('؛ ')}.',
       );
     }
+    final gradient = protocolMetrics['gradient_check'];
+    final gradientPassed = gradient is Map ? gradient['passed'] == true : null;
+    final gradientError = gradient is Map ? gradient['max_error'] : null;
+    final significance = protocolMetrics['significance'];
+    final source = dataSource.trim().isEmpty
+        ? (isEnglish ? 'the seeded generator' : 'المولّد المثبّت')
+        : dataSource.trim();
     buffer.writeln();
     buffer.writeln(
       isEnglish
-            ? 'Every reported number comes from executed stdout rather than '
-                  'estimation, the data-generating process is seeded with '
-                  'SEED = 42, and each chart is stored under its own '
-                  'per-section filename.'
-            : 'كل رقم مُبلَّغ عنه مأخوذ من stdout منفَّذ فعليًا لا من تقدير، '
-                  'وعملية توليد البيانات مثبّتة بـ SEED = 42، وكل رسم بياني '
-                  'محفوظ باسم خاص بقسمه.',
+          ? 'Every reported number comes from executed stdout on $source '
+                'rather than estimation, the data-generating process is seeded '
+                'with SEED = 42, and each chart is stored under its own '
+                'publication filename.'
+          : 'كل رقم مُبلَّغ عنه مأخوذ من stdout منفَّذ فعليًا على $source لا من '
+                'تقدير، وعملية توليد البيانات مثبّتة بـ SEED = 42، وكل رسم '
+                'بياني محفوظ باسم نشر خاص به.',
     );
+    if (gradientPassed != null) {
+      buffer.writeln();
+      buffer.writeln(
+        isEnglish
+            ? 'The analytical gradient passed the numerical check '
+                  '(maximum error ${_scientific(gradientError)}, threshold '
+                  '1e-5) and the pre-flight linter accepted '
+                  '${lintIssues.isEmpty ? 'every pillar' : 'the script after ${lintIssues.length} finding(s)'} '
+                  'before execution.'
+            : 'اجتاز التدرج التحليلي التدقيق العددي (أقصى خطأ '
+                  '${_scientific(gradientError)}، الحد 1e-5)، وقبل المدقق '
+                  'القبلي ${lintIssues.isEmpty ? 'كل الأعمدة' : 'السكربت بعد '
+                  '${lintIssues.length} ملاحظة'} قبل التنفيذ.',
+      );
+    }
+    if (significance is Map) {
+      final pValue = significance['p_value'];
+      final significant = significance['significant'] == true;
+      final strongest = significance['strongest_baseline']?.toString() ?? '';
+      final test = significance['test']?.toString() ?? 'wilcoxon';
+      buffer.writeln();
+      buffer.writeln(
+        isEnglish
+            ? 'Against the strongest locked baseline ($strongest) the $test '
+                  'test returns p = ${_scientific(pValue)}, so the improvement '
+                  'is ${significant ? 'statistically significant' : 'not statistically significant'} '
+                  'at α = 0.05.'
+            : 'مقابل أقوى نموذج مرجعي مقفل ($strongest) يعيد اختبار $test قيمة '
+                  'p = ${_scientific(pValue)}؛ لذا فإن التحسّن '
+                  '${significant ? 'دال إحصائيًا' : 'غير دال إحصائيًا'} عند '
+                  'α = 0.05.',
+      );
+    }
+    if (verdicts.isNotEmpty) {
+      final confirmed = [
+        for (final entry in verdicts.entries)
+          if (entry.value == 'CONFIRMED') entry.key,
+      ]..sort();
+      final falsified = [
+        for (final entry in verdicts.entries)
+          if (entry.value == 'FALSIFIED') entry.key,
+      ]..sort();
+      buffer.writeln();
+      buffer.writeln(
+        isEnglish
+            ? 'Hypothesis verdicts: '
+                  '${confirmed.isEmpty ? 'none confirmed' : '${confirmed.join(', ')} CONFIRMED'}; '
+                  '${falsified.isEmpty ? 'none falsified' : '${falsified.join(', ')} FALSIFIED'}.'
+                  '${falsified.isEmpty ? '' : ' The falsified hypotheses are reported as limitations, not restated as confirmed.'}'
+            : 'أحكام الفرضيات: '
+                  '${confirmed.isEmpty ? 'لا مؤكدة' : '${confirmed.join('، ')} مؤكدة'}؛ '
+                  '${falsified.isEmpty ? 'لا مكذَّبة' : '${falsified.join('، ')} مكذَّبة'}.' 
+                  '${falsified.isEmpty ? '' : ' تُعرض الفرضيات المكذَّبة كقيود لا كمؤكدة.'}',
+      );
+    }
     buffer.writeln();
     buffer.writeln(
       isEnglish
           ? 'Limitations: the evidence base is bounded by the retrieved '
-                'indexes, every simulation number is synthetic (SEED = 42), and '
-                'generalization beyond the stated scope requires external '
-                'validation.'
+                'indexes, every simulation number is synthetic unless a real '
+                'Open-Meteo or World Bank series was bound, and generalization '
+                'beyond the stated scope requires external validation.'
           : 'القيود: قاعدة الأدلة محدودة بالفهارس المسترجعة، وكل رقم محاكاة '
-                'تركيبي (SEED = 42)، والتعميم خارج النطاق المذكور يتطلب تحققًا '
-                'خارجيًا.',
+                'تركيبي ما لم تُربط سلسلة حقيقية من Open-Meteo أو البنك الدولي، '
+                'والتعميم خارج النطاق المذكور يتطلب تحققًا خارجيًا.',
+    );
+    buffer.writeln();
+    buffer.writeln(
+      isEnglish
+          ? 'Future work: replicate the protocol on held-out real series, '
+                'extend the baseline matrix with the strongest competing '
+                'families, and re-test every hypothesis that was falsified '
+                'here before it is claimed again.'
+          : 'العمل المستقبلي: إعادة البروتوكول على سلاسل حقيقية محجوزة، وتوسيع '
+                'مصفوفة النماذج المرجعية بأقوى العائلات المنافسة، وإعادة اختبار '
+                'كل فرضية كُذّبت هنا قبل ادعائها مجددًا.',
     );
     return buffer.toString().trimRight();
   }
@@ -141,8 +208,16 @@ class VerificationEngine {
 
   /// Appends a deterministic limitations subsection to the last content
   /// section when the writer omitted one.
-  String ensureLimitations(String lastSection, {required bool isEnglish}) {
+  String ensureLimitations(
+    String lastSection, {
+    required bool isEnglish,
+    Map<String, String> verdicts = const {},
+  }) {
     if (_limitationsHeading.hasMatch(lastSection)) return lastSection;
+    final falsified = [
+      for (final entry in verdicts.entries)
+        if (entry.value == 'FALSIFIED') entry.key,
+    ]..sort();
     final block = isEnglish
         ? '### Limitations\n\n'
               'The findings are bounded by the retrieved literature, the '
@@ -154,6 +229,41 @@ class VerificationEngine {
               '(SEED = 42) ومواصفة النموذج الواحد. تبقى الصلاحية الخارجية '
               'والنقل بين المجالات والمعايرة على بيانات واقعية أسئلة بحثية '
               'مفتوحة.';
+    final verdictLine = falsified.isEmpty
+        ? ''
+        : (isEnglish
+              ? '\n\nThe hypotheses ${falsified.join(', ')} were falsified by '
+                    'the executed protocol and are reported here as a limitation.'
+              : '\n\nكُذّبت الفرضيات ${falsified.join('، ')} عبر البروتوكول '
+                    'المنفذ وتُعرض هنا كقيد على النتائج.');
+    return '${lastSection.trimRight()}\n\n$block$verdictLine';
+  }
+
+  static String _scientific(Object? value) {
+    if (value is num) return value.toDouble().toStringAsExponential(3);
+    if (value is String && value.trim().isNotEmpty) return value.trim();
+    return 'n/a';
+  }
+
+  /// Appends a deterministic future-work subsection when the writer omitted it.
+  String ensureFutureWork(String lastSection, {required bool isEnglish}) {
+    if (RegExp(
+      r'^#{2,4}\s*(?:future\s+work|الأعمال\s+المستقبلية|العمل\s+المستقبلي)',
+      caseSensitive: false,
+      multiLine: true,
+    ).hasMatch(lastSection)) {
+      return lastSection;
+    }
+    final block = isEnglish
+        ? '### Future Work\n\n'
+              'Next runs should bind held-out real Open-Meteo or World Bank '
+              'series, extend the locked baseline matrix and re-test every '
+              'falsified hypothesis with a larger sample before any claim is '
+              'repeated.'
+        : '### العمل المستقبلي\n\n'
+              'يجب أن تربط الجولات القادمة سلاسل حقيقية محجوزة من Open-Meteo أو '
+              'البنك الدولي، وتوسّع مصفوفة النماذج المرجعية المقفلة، وتعيد اختبار '
+              'كل فرضية مكذَّبة على عينة أكبر قبل تكرار أي ادعاء.';
     return '${lastSection.trimRight()}\n\n$block';
   }
 

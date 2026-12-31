@@ -31,6 +31,7 @@ import 'engines/mathematics_engine.dart';
 import 'engines/verification_engine.dart';
 import 'math_formalism_validator.dart';
 import 'python_runner_service.dart';
+import 'verification_editor_service.dart';
 import 'research_audit.dart';
 import 'research_cancellation.dart';
 import 'research_evidence_engine.dart';
@@ -552,6 +553,11 @@ class ResearchService {
   final MathFormalismValidator _mathValidator = const MathFormalismValidator();
   final ExperimentsEngine _experiments = const ExperimentsEngine();
   final VerificationEngine _verification = const VerificationEngine();
+  final VerificationEditorService _editor = const VerificationEditorService();
+
+  /// Real numeric series harvested by Engine 1 (Open-Meteo / World Bank) and
+  /// bound into Engine 4's protocol.
+  List<HarvestedDocument> _harvestDocuments = const [];
   late final ResearchSearchProviders _searchProviders;
   late final EvidenceCollector _collector;
   late final AdaptiveResearcher _adaptiveResearcher;
@@ -593,7 +599,14 @@ class ResearchService {
     final id = (runId ?? '').trim();
     if (id.isEmpty) return;
     _dossier = EvidenceDossier.empty;
-    await _workspaces.discard(id);
+    _harvestDocuments = const [];
+    final workspace = _workspaces.active(id);
+    if (workspace != null) {
+      // Zero-touch purge: the folder dies in the background, never blocking
+      // the UI after the PDF is saved.
+      VerificationEditorService.scheduleWorkspacePurge(workspace.root);
+    }
+    unawaited(_workspaces.discard(id));
   }
 
   /// The dossier ranked by the last Engine 1 run (empty when the harvest was
@@ -1377,6 +1390,7 @@ class ResearchService {
         ...userDocs,
         ...report.documents,
       ];
+      _harvestDocuments = List<HarvestedDocument>.unmodifiable(documents);
       if (documents.isEmpty) {
         progress(
           '⚠️ لم يُعد أي مصدر نصًا قابلًا للاستخدام في هذه الجولة؛ '
@@ -1953,6 +1967,15 @@ class ResearchService {
     // governed by one typed symbol/dimensionality table, one falsifiable
     // hypothesis matrix, one acyclic concept DAG and one locked baseline list.
     var researchIr = ResearchIr.empty;
+    MathToCodeSpec? codeSpec;
+    Map<String, dynamic> protocolMetrics = const {};
+    Map<String, String> hypothesisVerdicts = const {};
+    List<String> engineLintIssues = const [];
+    String engineDataSource = '';
+    var appendixAuditLines = const <String>[];
+    var engineFourExecuted = false;
+    var claimAudit = ClaimAuditReport.empty;
+    var symbolGuard = SymbolGuardReport.clean;
     if (isAcademicHigh) {
       progress(
         isEnglishReport
@@ -2406,6 +2429,7 @@ class ResearchService {
         final codeText = drafts[mathCodeIndex] ?? '';
         final spec = MathToCodeSpec.tryParse(codeText) ??
             _mathValidator.deterministicSpec(ir: researchIr);
+        codeSpec = spec;
         final specIssues = const MathToCodeSpecValidator().validate(spec);
         progress(
           specIssues.isEmpty
@@ -2625,6 +2649,9 @@ class ResearchService {
           isEnglish: isEnglishReport,
           runner: _pythonRunner,
           sectionNumber: experimentIndex + 1,
+          ir: researchIr,
+          spec: codeSpec,
+          data: ExperimentDataSource.fromDocuments(_harvestDocuments),
           onProgress: (message) => progress(
             message,
             stationIndex: ResearchStation.writing,
@@ -2699,6 +2726,11 @@ class ResearchService {
                 }
               },
         );
+        engineFourExecuted = run.executed;
+        protocolMetrics = run.protocolMetrics;
+        hypothesisVerdicts = run.verdicts;
+        engineLintIssues = run.lintIssues;
+        engineDataSource = run.dataSource;
         if (run.sectionText != experimentDraft) {
           drafts[experimentIndex] = run.sectionText;
           chapterStates[experimentIndex]['words'] = run.sectionText
@@ -2714,12 +2746,12 @@ class ResearchService {
         progress(
           run.executed
               ? (isEnglishReport
-                    ? '📈 Captured real stdout metrics (${run.metrics.length}) and the base64 Matplotlib figure.'
-                    : '📈 التُقطت مقاييس stdout الحقيقية (${run.metrics.length}) وصورة Matplotlib بترميز base64.')
+                    ? '📈 Captured real stdout metrics (${run.metrics.length}), ${run.figures.length} publication figure(s) and ${run.verdicts.length} hypothesis verdict(s).'
+                    : '📈 التُقطت مقاييس stdout الحقيقية (${run.metrics.length}) و${run.figures.length} صورة نشر و${run.verdicts.length} حكم فرضية.')
               : (run.note ??
-                    (isEnglishReport
-                        ? 'Headless execution skipped; the clean code block was kept.'
-                        : 'تُخطي التنفيذ الآلي؛ أُبقيت الكتلة البرمجية كما هي.')),
+                  (isEnglishReport
+                      ? 'Headless execution skipped; the clean code block was kept.'
+                      : 'تُخطي التنفيذ الآلي؛ أُبقيت الكتلة البرمجية كما هي.')),
           stationIndex: ResearchStation.writing,
           chapter: experimentIndex + 1,
         );
@@ -2736,6 +2768,11 @@ class ResearchService {
             'stdout': run.stdout,
             if (run.pngBase64 != null) 'pngBase64': run.pngBase64,
             'metrics': run.metrics,
+            'protocolMetrics': run.protocolMetrics,
+            'verdicts': run.verdicts,
+            'figures': run.figures.keys.toList(growable: false),
+            'dataSource': run.dataSource,
+            'lintIssues': run.lintIssues,
             'note': run.note,
           },
         );
@@ -2781,6 +2818,11 @@ class ResearchService {
         final draft = drafts[index];
         if (draft == null || draft.trim().isEmpty) continue;
         if (draftSeed.containsKey(index)) continue;
+        // An executed, pre-flight-validated protocol is authoritative: the
+        // textual scan must not regenerate the code station afterwards.
+        if (engineFourExecuted && index == (chapterCount >= 11 ? 9 : 5)) {
+          continue;
+        }
         final defects = scanChapter(index, draft);
         if (isAcademicHigh) {
           for (var previous = 0; previous < index; previous++) {
@@ -3048,6 +3090,49 @@ class ResearchService {
       emitChapters();
     }
 
+    // Engine 5 — Chief-Editor pass: sanitisation, semantic deduplication,
+    // TOC/cross-reference synchronisation and the silent claim audit.
+    if (isAcademicHigh) {
+      final edited = _editor.finalizeChapters(
+        chapters: {
+          for (var i = 0; i < chapterCount; i++)
+            if (drafts[i] != null && drafts[i]!.trim().isNotEmpty)
+              i: drafts[i]!,
+        },
+        isEnglish: isEnglishReport,
+      );
+      for (final entry in edited.chapters.entries) {
+        drafts[entry.key] = entry.value;
+      }
+      for (final note in edited.notes) {
+        progress(note, stationIndex: ResearchStation.audit);
+      }
+      claimAudit = _editor.auditClaims(
+        chapters: edited.chapters,
+        dossier: _dossier,
+        protocolMetrics: protocolMetrics,
+        citationBound: approvedCitationNumbers.length,
+        isEnglish: isEnglishReport,
+      );
+      symbolGuard = _editor.checkSymbols(
+        chapters: edited.chapters,
+        ir: researchIr,
+      );
+      appendixAuditLines = [
+        ...claimAudit.appendixLines(isEnglish: isEnglishReport),
+        ...symbolGuard.appendixLines(isEnglish: isEnglishReport),
+      ];
+      progress(
+        isEnglishReport
+            ? '🧾 Chief-Editor audit: ${claimAudit.summary(isEnglish: true)} '
+                  '${symbolGuard.passed ? 'All math variables are declared.' : '${symbolGuard.undefinedSymbols.length} undeclared math variable(s).'}'
+            : '🧾 تدقيق رئيس التحرير: ${claimAudit.summary(isEnglish: false)} '
+                  '${symbolGuard.passed ? 'كل المتغيرات الرياضية معرَّفة.' : '${symbolGuard.undefinedSymbols.length} متغيرًا رياضيًا بلا تعريف.'}',
+        stationIndex: ResearchStation.audit,
+      );
+      emitChapters();
+    }
+
     // Engine 5 — Executive Summary & Limitations, written deterministically
     // from the finished sections and the executed metrics.
     if (isAcademicHigh) {
@@ -3061,6 +3146,10 @@ class ResearchService {
           },
           cards: cards,
           isEnglish: isEnglishReport,
+          verdicts: hypothesisVerdicts,
+          protocolMetrics: protocolMetrics,
+          dataSource: engineDataSource,
+          lintIssues: engineLintIssues,
         );
         drafts[0] = _verification.ensureExecutiveSummary(
           sectionOne,
@@ -3077,8 +3166,13 @@ class ResearchService {
       final lastIndex = chapterCount - 1;
       final lastDraft = drafts[lastIndex];
       if (lastDraft != null && lastDraft.trim().isNotEmpty) {
-        drafts[lastIndex] = _verification.ensureLimitations(
+        var finalSection = _verification.ensureLimitations(
           lastDraft,
+          isEnglish: isEnglishReport,
+          verdicts: hypothesisVerdicts,
+        );
+        drafts[lastIndex] = _verification.ensureFutureWork(
+          finalSection,
           isEnglish: isEnglishReport,
         );
       }
@@ -3100,12 +3194,26 @@ class ResearchService {
         latexIssues: latexIssueCount,
         criticObjections: criticObjections,
       );
-      if (derivedLessons.isNotEmpty) {
-        lessons = await lessons.remember(derivedLessons);
+      final perRunLessons = <String>[
+        ..._editor.lessonsFromAudit(
+          isEnglish: isEnglishReport,
+          claimAudit: claimAudit,
+          symbolGuard: symbolGuard,
+          verdicts: hypothesisVerdicts,
+          lintIssues: engineLintIssues,
+          latexIssues: latexIssueCount,
+        ),
+        ...derivedLessons,
+      ].take(VerificationEditorService.maxLessonsPerRun).toList();
+      if (perRunLessons.isNotEmpty) {
+        lessons = await _editor.rememberLessons(
+          perRunLessons,
+          existing: lessons,
+        );
         progress(
           isEnglishReport
-              ? '🧠 Episodic memory updated: ${derivedLessons.length} new lesson(s); ${lessons.lessons.length} kept for the next run.'
-              : '🧠 حُدّثت الذاكرة العرضية: ${derivedLessons.length} درسًا جديدًا؛ '
+              ? '🧠 Episodic memory updated: ${perRunLessons.length} new lesson(s); ${lessons.lessons.length} kept for the next run.'
+              : '🧠 حُدّثت الذاكرة العرضية: ${perRunLessons.length} درسًا جديدًا؛ '
                     '${lessons.lessons.length} محفوظًا للجولة القادمة.',
           stationIndex: ResearchStation.audit,
         );
@@ -3177,7 +3285,10 @@ class ResearchService {
         chapterFailures: chapterFailures,
       );
       audit.notes.forEach(progress);
-      auditWarnings = audit.warnings;
+      auditWarnings = [
+        ...audit.warnings,
+        ...appendixAuditLines,
+      ];
       text = '${audit.text.trimRight()}\n\n---\n\n${audit.summaryMarkdown}';
       integrity = {
         'researchIntegrityPassed': audit.passed,

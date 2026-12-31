@@ -74,6 +74,58 @@ artefact (log-posterior, `O(·)` ledger, log-sum-exp, Cholesky, gradient clippin
 `SEED = 42`). `acceptsCriticRevision()` stops a garbled Critic–Actor reply from
 overwriting a valid proof.
 
+## Engine 4 — Autonomous Scientific Lab (`ExperimentsEngine`)
+
+`ExperimentsEngine.execute()` (`temperature 0.15`, `timeout 180s`) wraps the code
+station:
+
+- `buildProtocolScript()` emits the deterministic 10-pillar protocol
+  (`SEED = 42`, `HORIZON_FRACTION = 0.3`, `np.clip` guards, shape assertions,
+  `scipy.optimize.check_grad` → `[PASS] Gradient Check Error < 1e-5`,
+  `scipy.stats.wilcoxon` against the strongest locked baseline, three ablation
+  variants, hypothesis falsification rules → `[CONFIRMED]`/`[FALSIFIED]`, and
+  one `__METRICS_JSON__` line).
+- `ExperimentDataSource.fromDocuments()` binds real `open-meteo`/`worldbank`
+  arrays from Engine 1 (`data_feeds/`), else `syntheticSeries`.
+- `PythonPreFlightLinter` blocks on `seed`, `shape_assertions`,
+  `stability_guards`, `stubs` (and `gradient_check` for the protocol); advisory
+  codes (`metrics_json`, `significance`, `baselines`, `figures`) never block.
+- `PythonRunnerService.runWithHealing()` runs the script in a 1×1 invisible
+  `WebViewWidget` inserted into `PythonRunnerService.navigatorKey`'s overlay
+  (`main.dart` mounts the key), 45 s per run, up to 3 traceback-fed repairs.
+- Up to three 200 DPI figures are captured: `publicationFigureNames`
+  (`fig_1_forecast_uncertainty.png`, `fig_2_baseline_ablation_bench.png`,
+  `fig_3_calibration_residuals.png`); every other section keeps
+  `figure_sec<N>.png`.
+- Offline/timeout keeps the clean skeleton (`skeleton` is restored when the
+  executed script was the deterministic protocol) and only appends a note.
+- The executed code station is authoritative: the pre-export textual scan skips
+  it when `run.executed` is true.
+
+## Engine 5 — Chief Editor (`VerificationEditorService`) & PDF
+
+`VerificationEditorService` (`lib/services/verification_editor_service.dart`)
+runs inside `ResearchService.executePlan()` right after the quality gates:
+
+- `finalizeChapters()` = `sanitizePromptArtifacts` (drops
+  `--- End of Chapter/Section ---`, `(Note: …)`, `[Weak Attribution]`) →
+  `deduplicate` (semantic paragraph dedup + notation tables after Section 1) →
+  `syncChapters` (only renumbers documents that already carry numbers; strips
+  `1. 1.` duplicates, remaps `Section X`/`Figure Y`).
+- `auditClaims()` flags unsupported numeric claims (`weakAttribution`) and
+  `[n]` outside the approved bibliography (`orphanCitation`); its lines go into
+  Appendix C through `auditWarnings`, never into body prose.
+- `checkSymbols()` whitelists English filler words, standard acronyms and the
+  single-letter sets/matrices defined in `ResearchIR`.
+- `lessonsFromAudit()` keeps ≤ 3 lessons per run; `rememberLessons()` merges
+  them into `research_episodic_lessons` (`ResearchLessons.maxLessons = 15`).
+- `PdfExporter` (`lib/services/pdf_exporter.dart`) decodes the Engine 4 base64
+  PNGs into `<figure class="chart-figure">` blocks with sequential captions,
+  wraps long DOIs/URLs in `<span class="ref-url">`, and embeds
+  `assets/fonts/NotoSansMath-Regular.ttf` via `@font-face`.
+- `discardWorkspace()` schedules `VerificationEditorService.scheduleWorkspacePurge`
+  and drops the registry entry without blocking the UI.
+
 PDF handling never truncates: `PdfAttachmentService.extractPages()` returns every
 page (text or a rendered PNG for scanned pages) and `ChatAttachment.pageTexts`
 carries them into the workspace as `[UserDoc-N, Page X]` chunks.
