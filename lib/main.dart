@@ -1078,8 +1078,9 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   Widget build(BuildContext context) {
-    if (_activeChat == null)
+    if (_activeChat == null) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
     final messages = _activeChat!['messages'] as List;
     final colorScheme = Theme.of(context).colorScheme;
 
@@ -1261,8 +1262,9 @@ class _ChatScreenState extends State<ChatScreen> {
                               ? idx - 1
                               : idx;
                           if (userIndex < 0 ||
-                              messages[userIndex]['role'] != 'user')
+                              messages[userIndex]['role'] != 'user') {
                             return;
+                          }
                           _showEditDialog(
                             'تعديل السؤال',
                             messages[userIndex]['text'] as String? ?? '',

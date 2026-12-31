@@ -41,7 +41,7 @@ class AppStorage {
     );
     return openDatabase(
       databasePath,
-      version: 5,
+      version: 6,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE app_metadata (
@@ -169,8 +169,21 @@ class AppStorage {
             );
           }
         }
+        if (oldVersion < 6) {
+          await _createResearchCheckpointTable(db);
+        }
       },
     );
+  }
+
+  static Future<void> _createResearchCheckpointTable(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS research_checkpoints (
+        run_id TEXT PRIMARY KEY,
+        payload TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    ''');
   }
 
   static Future<void> _createResearchTables(DatabaseExecutor db) async {
@@ -208,6 +221,7 @@ class AppStorage {
     await db.execute(
       'CREATE INDEX IF NOT EXISTS research_runs_session ON research_runs(session_id, created_at DESC)',
     );
+    await _createResearchCheckpointTable(db);
   }
 
   static Future<void> saveResearchRun({
@@ -331,6 +345,55 @@ class AppStorage {
     };
   }
 
+  /// Persists the JSON checkpoint of a five-engine academic run so an
+  /// interrupted pipeline can resume from the last completed engine instead of
+  /// rewriting finished sections.
+  static Future<void> saveResearchCheckpoint({
+    required String runId,
+    required Map<String, dynamic> checkpoint,
+  }) async {
+    if (runId.trim().isEmpty) return;
+    final db = await _database;
+    await db.insert('research_checkpoints', {
+      'run_id': runId,
+      'payload': jsonEncode(checkpoint),
+      'updated_at': DateTime.now().toUtc().toIso8601String(),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  static Future<Map<String, dynamic>?> loadResearchCheckpoint(
+    String runId,
+  ) async {
+    if (runId.trim().isEmpty) return null;
+    final db = await _database;
+    final rows = await db.query(
+      'research_checkpoints',
+      columns: ['payload'],
+      where: 'run_id = ?',
+      whereArgs: [runId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    final encoded = rows.first['payload']?.toString() ?? '';
+    if (encoded.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(encoded);
+      return decoded is Map<String, dynamic> ? decoded : null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static Future<void> clearResearchCheckpoint(String runId) async {
+    if (runId.trim().isEmpty) return;
+    final db = await _database;
+    await db.delete(
+      'research_checkpoints',
+      where: 'run_id = ?',
+      whereArgs: [runId],
+    );
+  }
+
   static Future<void> _ensureLegacyMigration() async {
     return _migrationFuture ??= _migrateLegacyData();
   }
@@ -395,8 +458,9 @@ class AppStorage {
         }
       }
 
-      if (updatedAt != null)
+      if (updatedAt != null) {
         await _setMetadata(transaction, _curriculumUpdatedKey, updatedAt);
+      }
       if (syncedFiles != null) {
         await _setMetadata(
           transaction,
@@ -640,8 +704,9 @@ class AppStorage {
         throw const FormatException('استجابة GitHub لمجلد الكتب غير صالحة.');
       }
       for (final entry in entries) {
-        if (entry is! Map<String, dynamic> || entry['path'] is! String)
+        if (entry is! Map<String, dynamic> || entry['path'] is! String) {
           continue;
+        }
         final entryPath = entry['path'] as String;
         if (!entryPath.startsWith('$initialPath/')) {
           throw const FormatException('مسار ملف المنهج المستلم غير صالح.');
@@ -652,8 +717,9 @@ class AppStorage {
         }
         final lowerPath = entryPath.toLowerCase();
         if (entry['type'] != 'file' ||
-            !(lowerPath.endsWith('.md') || lowerPath.endsWith('.json')))
+            !(lowerPath.endsWith('.md') || lowerPath.endsWith('.json'))) {
           continue;
+        }
         final rawUrl = entry['download_url'];
         if (rawUrl is! String) {
           throw _CurriculumSyncException(
@@ -742,8 +808,9 @@ class AppStorage {
       }
       if (hasBooks) await bookBatch.commit(noResult: true);
     }
-    if (content.lessons.isEmpty)
+    if (content.lessons.isEmpty) {
       throw const FormatException('لا يحتوي المنهج على دروس.');
+    }
   }
 
   static Future<CurriculumContent?> _readCurriculum(
@@ -1126,8 +1193,9 @@ class AppStorage {
       final content = AppCurriculum.normalizeEscapedNewlines(
         (lesson['content'] as String? ?? '').trim(),
       );
-      if (content.isNotEmpty)
+      if (content.isNotEmpty) {
         matched.add(title.isEmpty ? content : '$title\n$content');
+      }
     }
     for (final book in books) {
       final bookPath = book['path'] as String? ?? '';

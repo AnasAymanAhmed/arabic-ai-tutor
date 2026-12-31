@@ -848,6 +848,279 @@ class ResearchSearchProviders {
     }
   }
 
+  /// CrossRef, Semantic Scholar and arXiv are queried with the same 3–5 word
+  /// English queries as OpenAlex so Engine 1 can pool four independent indexes
+  /// before relevance filtering.
+  Future<List<ResearchEvidenceCard>> searchAcademicIndexes({
+    required String query,
+    List<String>? errors,
+    ResearchTopicProfile? topicProfile,
+    int perIndex = 6,
+    bool includeCrossRef = true,
+    bool includeSemanticScholar = true,
+    bool includeArxiv = true,
+  }) async {
+    final sink = errors ?? <String>[];
+    final tasks = <Future<List<ResearchEvidenceCard>>>[
+      if (includeCrossRef) _searchCrossRef(query, perIndex, sink, topicProfile),
+      if (includeSemanticScholar)
+        _searchSemanticScholar(query, perIndex, sink, topicProfile),
+      if (includeArxiv) _searchArxiv(query, perIndex, sink, topicProfile),
+    ];
+    if (tasks.isEmpty) return const [];
+    final results = await Future.wait(
+      tasks.map(
+        (task) => task.timeout(
+          const Duration(seconds: 30),
+          onTimeout: () => const <ResearchEvidenceCard>[],
+        ),
+      ),
+    );
+    return [for (final batch in results) ...batch];
+  }
+
+  Future<List<ResearchEvidenceCard>> _searchCrossRef(
+    String query,
+    int perPage,
+    List<String> errors,
+    ResearchTopicProfile? topicProfile,
+  ) async {
+    try {
+      final uri = Uri.https('api.crossref.org', '/works', {
+        'query.bibliographic': query,
+        'rows': '${perPage.clamp(1, 10)}',
+        'select':
+            'DOI,title,author,issued,container-title,abstract,'
+            'is-referenced-by-count,type',
+        'filter': 'type:journal-article,type:proceedings-article',
+      });
+      final response = await _client
+          .get(uri)
+          .timeout(const Duration(seconds: 30));
+      final payload = _decode(response);
+      final message = payload['message'];
+      final items = message is Map ? message['items'] : null;
+      if (items is! List) return const [];
+      final cards = <ResearchEvidenceCard>[];
+      for (final item in items.whereType<Map>()) {
+        final titles = item['title'];
+        final title = titles is List && titles.isNotEmpty
+            ? titles.first.toString().trim()
+            : '';
+        if (title.isEmpty) continue;
+        final doi = item['DOI']?.toString().trim() ?? '';
+        final abstract = _clean(
+          (item['abstract']?.toString() ?? '')
+              .replaceAll(RegExp(r'<[^>]+>'), ' '),
+        );
+        if (!_relevant(topicProfile, title, abstract)) continue;
+        final venues = item['container-title'];
+        final venue = venues is List && venues.isNotEmpty
+            ? venues.first.toString()
+            : null;
+        cards.add(
+          ResearchEvidenceCard(
+            number: 1,
+            title: title,
+            uri: doi.isEmpty ? null : 'https://doi.org/$doi',
+            excerpt: _truncate(abstract, 1200),
+            type: 'academic',
+            kind: 'abstract',
+            authors: _crossrefAuthors(item['author']),
+            year: _crossrefYear(item['issued']),
+            venue: venue,
+            abstractText: abstract.isEmpty
+                ? null
+                : _truncate(abstract, researchCardContentBudget),
+            query: query,
+            provider: 'crossref',
+            citationCount: item['is-referenced-by-count'] is int
+                ? item['is-referenced-by-count'] as int
+                : null,
+          ),
+        );
+      }
+      return cards;
+    } on Object catch (error) {
+      errors.add('CrossRef: $error');
+      return const [];
+    }
+  }
+
+  Future<List<ResearchEvidenceCard>> _searchSemanticScholar(
+    String query,
+    int perPage,
+    List<String> errors,
+    ResearchTopicProfile? topicProfile,
+  ) async {
+    try {
+      final uri = Uri.https('api.semanticscholar.org', '/graph/v1/paper/search', {
+        'query': query,
+        'limit': '${perPage.clamp(1, 10)}',
+        'fields':
+            'title,abstract,year,authors,venue,externalIds,citationCount,url',
+      });
+      final response = await _client
+          .get(uri)
+          .timeout(const Duration(seconds: 30));
+      final payload = _decode(response);
+      final data = payload['data'];
+      if (data is! List) return const [];
+      final cards = <ResearchEvidenceCard>[];
+      for (final item in data.whereType<Map>()) {
+        final title = item['title']?.toString().trim() ?? '';
+        if (title.isEmpty) continue;
+        final abstract = _clean(item['abstract']?.toString() ?? '');
+        if (!_relevant(topicProfile, title, abstract)) continue;
+        final external = item['externalIds'];
+        final doi = external is Map ? external['DOI']?.toString() : null;
+        final uriValue = (item['url']?.toString().trim().isNotEmpty ?? false)
+            ? item['url'].toString()
+            : (doi == null ? null : 'https://doi.org/$doi');
+        cards.add(
+          ResearchEvidenceCard(
+            number: 1,
+            title: title,
+            uri: uriValue,
+            excerpt: _truncate(abstract, 1200),
+            type: 'academic',
+            kind: 'abstract',
+            authors: _semanticScholarAuthors(item['authors']),
+            year: item['year'] is int ? item['year'] as int : null,
+            venue: item['venue']?.toString(),
+            abstractText: abstract.isEmpty
+                ? null
+                : _truncate(abstract, researchCardContentBudget),
+            query: query,
+            provider: 'semanticscholar',
+            citationCount: item['citationCount'] is int
+                ? item['citationCount'] as int
+                : null,
+          ),
+        );
+      }
+      return cards;
+    } on Object catch (error) {
+      errors.add('Semantic Scholar: $error');
+      return const [];
+    }
+  }
+
+  Future<List<ResearchEvidenceCard>> _searchArxiv(
+    String query,
+    int perPage,
+    List<String> errors,
+    ResearchTopicProfile? topicProfile,
+  ) async {
+    try {
+      final terms = query
+          .split(RegExp(r'\s+'))
+          .where((term) => term.trim().length >= 3)
+          .take(5)
+          .map((term) => 'all:${Uri.encodeQueryComponent(term)}')
+          .join('+AND+');
+      final uri = Uri.https('export.arxiv.org', '/api/query', {
+        'search_query': terms,
+        'start': '0',
+        'max_results': '${perPage.clamp(1, 10)}',
+        'sortBy': 'relevance',
+      });
+      final response = await _client
+          .get(uri)
+          .timeout(const Duration(seconds: 30));
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw StateError('HTTP ${response.statusCode}');
+      }
+      final body = response.body;
+      final cards = <ResearchEvidenceCard>[];
+      for (final entry in RegExp(
+        r'<entry>([\s\S]*?)</entry>',
+      ).allMatches(body)) {
+        final block = entry.group(1) ?? '';
+        final title = _xmlText(block, 'title');
+        if (title.isEmpty) continue;
+        final abstract = _clean(_xmlText(block, 'summary'));
+        if (!_relevant(topicProfile, title, abstract)) continue;
+        final id = _xmlText(block, 'id');
+        final published = _xmlText(block, 'published');
+        final authors = [
+          for (final match in RegExp(
+            r'<author>[\s\S]*?<name>([\s\S]*?)</name>[\s\S]*?</author>',
+          ).allMatches(block))
+            _decodeXml(match.group(1) ?? '').trim(),
+        ].where((author) => author.isNotEmpty).toList(growable: false);
+        cards.add(
+          ResearchEvidenceCard(
+            number: 1,
+            title: title,
+            uri: _validUri(id),
+            excerpt: _truncate(abstract, 1200),
+            type: 'academic',
+            kind: 'abstract',
+            authors: authors,
+            year: _yearFromDate(published),
+            publishedAt: published.isEmpty ? null : published,
+            abstractText: abstract.isEmpty
+                ? null
+                : _truncate(abstract, researchCardContentBudget),
+            query: query,
+            provider: 'arxiv',
+          ),
+        );
+      }
+      return cards;
+    } on Object catch (error) {
+      errors.add('arXiv: $error');
+      return const [];
+    }
+  }
+
+  static String _xmlText(String block, String tag) => _decodeXml(
+    RegExp('<$tag[^>]*>([\\s\\S]*?)</$tag>').firstMatch(block)?.group(1) ?? '',
+  ).replaceAll(RegExp(r'\s+'), ' ').trim();
+
+  static String _decodeXml(String value) => value
+      .replaceAll('&amp;', '&')
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&quot;', '"')
+      .replaceAll('&#39;', "'")
+      .replaceAll('&apos;', "'");
+
+  static List<String> _crossrefAuthors(Object? raw) {
+    if (raw is! List) return const [];
+    final authors = <String>[];
+    for (final item in raw.whereType<Map>()) {
+      final name = [
+        item['given']?.toString() ?? '',
+        item['family']?.toString() ?? '',
+      ].where((part) => part.trim().isNotEmpty).join(' ').trim();
+      if (name.isNotEmpty) authors.add(name);
+      if (authors.length >= 12) break;
+    }
+    return authors;
+  }
+
+  static int? _crossrefYear(Object? raw) {
+    if (raw is! Map) return null;
+    final parts = raw['date-parts'];
+    if (parts is! List || parts.isEmpty) return null;
+    final first = parts.first;
+    if (first is List && first.isNotEmpty && first.first is num) {
+      return (first.first as num).toInt();
+    }
+    return null;
+  }
+
+  static List<String> _semanticScholarAuthors(Object? raw) {
+    if (raw is! List) return const [];
+    return [
+      for (final item in raw.whereType<Map>())
+        if ((item['name']?.toString() ?? '').trim().isNotEmpty)
+          item['name'].toString().trim(),
+    ].take(12).toList(growable: false);
+  }
+
   /// Citation snowballing: takes the top academic seeds and runs one targeted
   /// second pass over OpenAlex to collect forward citations (works that cite
   /// the seeds, restricted to 2024–2026), backward references (seminal works

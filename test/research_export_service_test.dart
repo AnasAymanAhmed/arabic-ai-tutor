@@ -400,7 +400,7 @@ Let the state be θ_t = F^\\top θ_{t-1} + ε_t and the ratio \\frac{a+b}{c}.
 ## 1. Introduction
 Text one.
 
-## 7. Critical Limitations & Open Research Frontiers
+## 2. Critical Limitations & Open Research Frontiers
 Text seven.
 
 ## Research Integrity & Verification Summary
@@ -422,11 +422,11 @@ Text seven.
     expect(html, contains('example.org/bsts'));
   });
 
-  test('un-fenced Python in Section 6 never becomes TOC chapters', () {
+  test('un-fenced Python in a numbered section never becomes TOC chapters', () {
     const markdown = '''
 # Report
 
-## 6. Reproducible Implementation Pipeline
+## 1. Reproducible Implementation Pipeline
 # Requirements: pymc>=5.10, pytensor>=2.18
 import pymc as pm
 import numpy as np
@@ -435,7 +435,7 @@ RANDOM_SEED = 42
 def build_model():
     return pm.Model()
 
-## 7. Critical Limitations
+## 2. Critical Limitations
 Text.
 ''';
     final html = ResearchExportService.buildDocumentHtml('Report', markdown);
@@ -443,8 +443,8 @@ Text.
       r'<ol class="toc">([\s\S]*?)</ol>',
     ).firstMatch(html)!.group(1)!;
     expect(RegExp(r'<li dir="auto">').allMatches(toc).length, 2);
-    expect(toc, contains('6. Reproducible Implementation Pipeline'));
-    expect(toc, contains('7. Critical Limitations'));
+    expect(toc, contains('1. Reproducible Implementation Pipeline'));
+    expect(toc, contains('2. Critical Limitations'));
     expect(toc, isNot(contains('Requirements')));
     expect(html, contains('language-python'));
   });

@@ -63,6 +63,41 @@ class NotationContractEnforcer {
     r'(?:[_^]\{[A-Za-z0-9,+\- ]{1,8}\}|[_^][A-Za-z0-9]{1,4})?',
   );
 
+  static const Set<String> _proseWhitelist = {
+    'as',
+    'by',
+    'in',
+    'to',
+    'we',
+    'if',
+    'for',
+    'an',
+    'it',
+    'on',
+    'of',
+    'or',
+    'at',
+    'ar',
+    'cv',
+    'ig',
+    'vi',
+    'hmc',
+    'mcmc',
+    'rmse',
+    'mae',
+    'crps',
+    'mase',
+    'elpd',
+    'loo',
+    'lfo',
+    'psis',
+    'ess',
+    'ode',
+    'sde',
+    'nde',
+    'pinn',
+  };
+
   NotationReport run({
     required String text,
     required Map<String, String> symbols,
@@ -119,6 +154,7 @@ class NotationContractEnforcer {
         used.add(base);
         continue;
       }
+      if (_proseWhitelist.contains(base.toLowerCase())) continue;
       if (reportUndefined) undefined.add(token);
     }
   }

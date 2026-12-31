@@ -14,6 +14,13 @@ import '../utils/research_text.dart';
 import 'academic_high_pipeline.dart';
 import 'curriculum_context_service.dart';
 import 'academic_high_appendix.dart';
+import 'engines/engine_checkpoint.dart';
+import 'engines/experiments_engine.dart';
+import 'engines/foundations_engine.dart';
+import 'engines/literature_engine.dart';
+import 'engines/mathematics_engine.dart';
+import 'engines/verification_engine.dart';
+import 'python_runner_service.dart';
 import 'research_audit.dart';
 import 'research_cancellation.dart';
 import 'research_evidence_engine.dart';
@@ -459,7 +466,12 @@ class ResearchRecoveryState {
 }
 
 class ResearchService {
-  static const defaultChapterTimeout = Duration(seconds: 110);
+  static const defaultChapterTimeout = Duration(seconds: 180);
+
+  /// Academic generation requests are allowed 180s: the mathematical and
+  /// experimental engines routinely return 1500–2200 word derivations, and a
+  /// 90s socket timeout used to be misread as an exhausted key.
+  static const generationTimeout = Duration(seconds: 180);
 
   /// A defective chapter is regenerated at most once, with a hard 90-second
   /// cap, and the whole pre-export healing pass is capped at 90 seconds too.
@@ -473,10 +485,14 @@ class ResearchService {
     http.Client? client,
     Duration? chapterTimeout,
     Duration? recoveryChapterTimeout,
+    PythonRunnerService? pythonRunner,
+    EngineCheckpointStore? checkpointStore,
   }) : _client = client ?? http.Client(),
        _chapterTimeout = chapterTimeout ?? defaultChapterTimeout,
        _recoveryChapterTimeout =
-           recoveryChapterTimeout ?? defaultChapterTimeout {
+           recoveryChapterTimeout ?? defaultChapterTimeout,
+       _pythonRunner = pythonRunner ?? PythonRunnerService(),
+       _checkpoints = checkpointStore ?? const EngineCheckpointStore() {
     _searchProviders = ResearchSearchProviders(client: _client);
     _collector = EvidenceCollector(providers: _searchProviders);
     _adaptiveResearcher = AdaptiveResearcher(collector: _collector);
@@ -497,6 +513,13 @@ class ResearchService {
   final http.Client _client;
   final Duration _chapterTimeout;
   final Duration _recoveryChapterTimeout;
+  final PythonRunnerService _pythonRunner;
+  final EngineCheckpointStore _checkpoints;
+  final LiteratureEngine _literature = const LiteratureEngine();
+  final FoundationsEngine _foundations = const FoundationsEngine();
+  final MathematicsEngine _mathematics = const MathematicsEngine();
+  final ExperimentsEngine _experiments = const ExperimentsEngine();
+  final VerificationEngine _verification = const VerificationEngine();
   late final ResearchSearchProviders _searchProviders;
   late final EvidenceCollector _collector;
   late final AdaptiveResearcher _adaptiveResearcher;
@@ -886,6 +909,7 @@ class ResearchService {
     void Function(String stage)? onProgress,
     void Function(ResearchTraceEvent event)? onTrace,
     ResearchCancellation? cancellation,
+    String? runId,
   }) async {
     _ensureKeys(keys);
     _beginRun();
@@ -986,6 +1010,56 @@ class ResearchService {
       attachments: attachments,
       onProgress: progress,
     );
+    if (isAcademicHigh) {
+      final literatureQueries = _literature.englishQueries(
+        topic: subject,
+        seeds: effectiveQueries,
+        maxQueries: 2,
+      );
+      final pooled = <ResearchEvidenceCard>[...collection.cards];
+      final indexErrors = <String>[];
+      for (final query in literatureQueries) {
+        final indexed = await _literature.collectIndexes(
+          query: query,
+          providers: _searchProviders,
+          topicProfile: profile,
+          perIndex: 6,
+        );
+        pooled.addAll(indexed.cards);
+        indexErrors.addAll(indexed.errors);
+      }
+      final scored = _literature.scoreAndFilter(
+        cards: pooled,
+        queries: [...effectiveQueries, ...literatureQueries],
+        topic: subject,
+        topicProfile: profile,
+        limit: targetCards,
+      );
+      collection = EvidenceCollection(
+        cards: scored.cards,
+        errors: [...collection.errors, ...indexErrors],
+        queries: [...collection.queries, ...literatureQueries],
+        stats: collection.stats,
+      );
+      progress(
+        '🔬 المحرك الأول (البحث والتوثيق): فُحص ${scored.evaluated} سجلًا '
+        'من OpenAlex وCrossRef وSemantic Scholar وarXiv؛ أُبقي '
+        '${scored.cards.length} مرجعًا مطابقًا للنطاق.',
+      );
+      if (runId != null && runId.trim().isNotEmpty) {
+        await const EngineCheckpointStore().save(
+          EngineCheckpoint.start(runId: runId, prompt: prompt, plan: '')
+              .copyWith(
+                experiments: {
+                  'queries': literatureQueries,
+                  'sources': scored.cards.length,
+                  'evaluated': scored.evaluated,
+                },
+              )
+              .complete(AcademicEngine.literature),
+        );
+      }
+    }
     if (isAcademicHigh && collection.cards.isNotEmpty) {
       final filtered = filterAcademicHighCards(collection.cards);
       final removed = collection.cards.length - filtered.length;
@@ -1221,9 +1295,39 @@ class ResearchService {
     void Function(List<Map<String, dynamic>> chapters)? onChaptersUpdate,
     void Function(ResearchTraceEvent event)? onTrace,
     ResearchCancellation? cancellation,
+    String? runId,
   }) async {
     _ensureKeys(keys);
     _beginRun();
+    final savedCheckpoint = runId == null
+        ? null
+        : await _checkpoints.load(runId);
+    final draftSeed = <int, String>{
+      ...?savedCheckpoint?.sections,
+      ...existingDrafts,
+    };
+    var engineCheckpoint =
+        savedCheckpoint ??
+        EngineCheckpoint.start(runId: runId ?? '', prompt: prompt, plan: plan);
+    Future<void> saveEngine(
+      AcademicEngine engine, {
+      Map<int, String>? sections,
+      Map<String, dynamic>? contract,
+      Map<String, dynamic>? experiments,
+      String? executiveSummary,
+    }) async {
+      if (runId == null || runId.trim().isEmpty) return;
+      engineCheckpoint = engineCheckpoint
+          .copyWith(
+            sections: sections,
+            contract: contract,
+            experiments: experiments,
+            executiveSummary: executiveSummary,
+          )
+          .complete(engine);
+      await _checkpoints.save(engineCheckpoint);
+    }
+
     if (depth == ResearchDepth.high &&
         (keys.google + keys.groq + keys.openRouter).toSet().length < 2) {
       throw StateError(
@@ -1326,21 +1430,21 @@ class ResearchService {
         {
           'index': i,
           'title': working.plan.chapters[i].title,
-          'status': existingDrafts.containsKey(i)
+          'status': draftSeed.containsKey(i)
               ? 'done'
               : onlyChapterIndices != null && !onlyChapterIndices.contains(i)
               ? 'missing'
               : 'queued',
-          'words': existingDrafts.containsKey(i)
-              ? existingDrafts[i]!
+          'words': draftSeed.containsKey(i)
+              ? draftSeed[i]!
                     .trim()
                     .split(RegExp(r'\s+'))
                     .where((w) => w.isNotEmpty)
                     .length
               : 0,
           'provider': '',
-          'preview': existingDrafts.containsKey(i)
-              ? _extractChapterPreview(existingDrafts[i]!)
+          'preview': draftSeed.containsKey(i)
+              ? _extractChapterPreview(draftSeed[i]!)
               : '',
         },
     ];
@@ -1358,8 +1462,9 @@ class ResearchService {
     // dictionary, approved mathematical form, exclusive per-section scope and
     // citation allow-list) is locked BEFORE any section is written, so the
     // parallel writers can never duplicate a derivation or drift apart.
-    var modelContract = ModelContract.empty;
-    if (isAcademicHigh) {
+    var modelContract =
+        savedCheckpoint?.restoreContract() ?? ModelContract.empty;
+    if (isAcademicHigh && !modelContract.isUsable) {
       progress(
         isEnglishReport
             ? '📜 Station 2 — Contract Architect: locking symbols, form and exclusive section scopes...'
@@ -1380,6 +1485,31 @@ class ResearchService {
           trackHealth: false,
           maxAttempts: 1,
         ),
+      );
+      final contractValidation = const ModelContractValidator()
+          .validateContract(
+            modelContract,
+            chapterCount: chapterCount,
+            allowedCitations: {for (final card in cards) card.number},
+          );
+      if (!contractValidation.passed) {
+        modelContract = ContractArchitectAgent.deterministic(
+          topic: prompt,
+          chapters: working.plan.chapters,
+          cards: cards,
+          isEnglish: isEnglishReport,
+        );
+        progress(
+          isEnglishReport
+              ? '🛡️ Contract rejected by the Dart validator (${contractValidation.issues.take(3).join('; ')}); using the deterministic contract.'
+              : '🛡️ رفض المدقق الحتمي عقد النموذج (${contractValidation.issues.take(3).join('؛ ')}); استُخدم العقد الحتمي.',
+          stationIndex: ResearchStation.contract,
+        );
+      }
+      await saveEngine(
+        AcademicEngine.foundations,
+        contract: modelContract.toJson(),
+        sections: draftSeed,
       );
       progress(
         isEnglishReport
@@ -1468,7 +1598,7 @@ class ResearchService {
     );
 
     final drafts = List<String?>.filled(chapterCount, null);
-    for (final entry in existingDrafts.entries) {
+    for (final entry in draftSeed.entries) {
       if (entry.key >= 0 && entry.key < chapterCount) {
         drafts[entry.key] = entry.value;
       }
@@ -1494,9 +1624,7 @@ class ResearchService {
       );
     }
 
-    final approvedCitationNumbers = [
-      for (final card in cards) card.number,
-    ];
+    final approvedCitationNumbers = [for (final card in cards) card.number];
 
     /// Citation allow-list of one section, taken from the locked contract and
     /// widened only when it cannot satisfy the minimum citation density.
@@ -1520,8 +1648,8 @@ class ResearchService {
       if (onlyChapterIndices != null && !onlyChapterIndices.contains(index)) {
         return;
       }
-      if (existingDrafts.containsKey(index)) {
-        drafts[index] = existingDrafts[index];
+      if (draftSeed.containsKey(index)) {
+        drafts[index] = draftSeed[index];
         return;
       }
       if (cancellation?.isCancelled == true) {
@@ -1551,8 +1679,7 @@ class ResearchService {
             : 'صياغة المحور ${index + 1}: ${chapter.title}...',
       );
       try {
-        final structuralEquation =
-            isAcademicHigh && index == codeIndex
+        final structuralEquation = isAcademicHigh && index == codeIndex
             ? (canonicalContract.isComplete
                   ? [
                       canonicalContract.observationEquation,
@@ -1621,8 +1748,11 @@ class ResearchService {
           revisionFeedback: feedback,
           preferredProviderOverride: recovery ? preferred : provider,
           timeout: recovery ? _recoveryChapterTimeout : timeout,
-          onStage: (stage) =>
-              progress(stage, chapter: index + 1, stationIndex: ResearchStation.writing),
+          onStage: (stage) => progress(
+            stage,
+            chapter: index + 1,
+            stationIndex: ResearchStation.writing,
+          ),
           onProviderUsed: (key) {
             chapterStates[index]['provider'] = _providerName(key);
             emitChapters();
@@ -1822,6 +1952,48 @@ class ResearchService {
           for (final index in batchIndices) runChapter(index),
         ]);
       }
+      final strippedNotation = _foundations.stripDuplicateNotationTables({
+        for (var index = 0; index < chapterCount; index++)
+          if (drafts[index] != null && drafts[index]!.trim().isNotEmpty)
+            index: drafts[index]!,
+      });
+      for (final entry in strippedNotation.chapters.entries) {
+        drafts[entry.key] = entry.value;
+      }
+      if (strippedNotation.removed > 0) {
+        progress(
+          isEnglishReport
+              ? '🧮 Notation guard: removed ${strippedNotation.removed} duplicate notation table(s); the canonical contract stays in Section 1 only.'
+              : '🧮 حارس الرموز: أُزيل ${strippedNotation.removed} جدول رموز مكررًا؛ بقي عقد الرموز المعياري في القسم الأول فقط.',
+          stationIndex: ResearchStation.contract,
+        );
+      }
+      for (var index = 2; index <= 5 && index < chapterCount; index++) {
+        final text = drafts[index];
+        if (text == null || text.trim().isEmpty) continue;
+        final validation = _mathematics.validate(
+          text,
+          contract: modelContract,
+          isEnglish: isEnglishReport,
+        );
+        if (!validation.passed) {
+          progress(
+            isEnglishReport
+                ? '⚠️ LaTeX guard, Section ${index + 1}: ${validation.issues.join('; ')}'
+                : '⚠️ حارس LaTeX للقسم ${index + 1}: ${validation.issues.join('؛ ')}',
+            stationIndex: ResearchStation.writing,
+            chapter: index + 1,
+          );
+        }
+      }
+      await saveEngine(
+        AcademicEngine.mathematics,
+        sections: {
+          for (var index = 0; index < chapterCount; index++)
+            if (drafts[index] != null && drafts[index]!.trim().isNotEmpty)
+              index: drafts[index]!,
+        },
+      );
     } else {
       await Future.wait([
         for (var index = 0; index < chapterCount; index++) runChapter(index),
@@ -1874,6 +2046,69 @@ class ResearchService {
       missing = missingChapterIndexes();
     }
 
+    // Engine 4 — automatic headless execution of the experiments script.
+    if (isAcademicHigh) {
+      final experimentIndex = chapterCount >= 11 ? 6 : 5;
+      final experimentDraft = experimentIndex < chapterCount
+          ? drafts[experimentIndex]
+          : null;
+      if (experimentDraft != null && experimentDraft.trim().isNotEmpty) {
+        progress(
+          isEnglishReport
+              ? '🧪 Engine 4 — executing the simulation headlessly (Pyodide, numpy/scipy/matplotlib)...'
+              : '🧪 المحرك الرابع — تنفيذ المحاكاة آليًا (Pyodide، numpy/scipy/matplotlib)...',
+          stationIndex: ResearchStation.writing,
+          chapter: experimentIndex + 1,
+        );
+        final run = await _experiments.execute(
+          sectionText: experimentDraft,
+          contract: modelContract,
+          isEnglish: isEnglishReport,
+          runner: _pythonRunner,
+        );
+        if (run.sectionText != experimentDraft) {
+          drafts[experimentIndex] = run.sectionText;
+          chapterStates[experimentIndex]['words'] = run.sectionText
+              .trim()
+              .split(RegExp(r'\s+'))
+              .where((word) => word.isNotEmpty)
+              .length;
+          chapterStates[experimentIndex]['preview'] = _extractChapterPreview(
+            run.sectionText,
+          );
+          emitChapters();
+        }
+        progress(
+          run.executed
+              ? (isEnglishReport
+                    ? '📈 Captured real stdout metrics (${run.metrics.length}) and the base64 Matplotlib figure.'
+                    : '📈 التُقطت مقاييس stdout الحقيقية (${run.metrics.length}) وصورة Matplotlib بترميز base64.')
+              : (run.note ??
+                    (isEnglishReport
+                        ? 'Headless execution skipped; the clean code block was kept.'
+                        : 'تُخطي التنفيذ الآلي؛ أُبقيت الكتلة البرمجية كما هي.')),
+          stationIndex: ResearchStation.writing,
+          chapter: experimentIndex + 1,
+        );
+        await saveEngine(
+          AcademicEngine.experiments,
+          sections: {
+            for (var index = 0; index < chapterCount; index++)
+              if (drafts[index] != null && drafts[index]!.trim().isNotEmpty)
+                index: drafts[index]!,
+          },
+          experiments: {
+            'executed': run.executed,
+            'unavailable': run.unavailable,
+            'stdout': run.stdout,
+            if (run.pngBase64 != null) 'pngBase64': run.pngBase64,
+            'metrics': run.metrics,
+            'note': run.note,
+          },
+        );
+      }
+    }
+
     if (isAcademicHigh) {
       // Pre-export self-healing loop: deterministically re-scan every chapter
       // and regenerate a defective one exactly once before assembly/export.
@@ -1912,7 +2147,7 @@ class ResearchService {
         }
         final draft = drafts[index];
         if (draft == null || draft.trim().isEmpty) continue;
-        if (existingDrafts.containsKey(index)) continue;
+        if (draftSeed.containsKey(index)) continue;
         final defects = scanChapter(index, draft);
         if (isAcademicHigh) {
           for (var previous = 0; previous < index; previous++) {
@@ -1974,14 +2209,20 @@ class ResearchService {
               preferredProvider: _recoveryProviderFor(
                 keys,
                 index,
-                failedProvider: chapterStates[index]['provider'] as String? ?? '',
+                failedProvider:
+                    chapterStates[index]['provider'] as String? ?? '',
               ),
               maxAttempts: 1,
               trackHealth: false,
             ),
           );
           if (patched != null) {
-            var candidate = patched;
+            var candidate =
+                _verification.applySurgicalPatch(
+                  original: draft,
+                  repairedExcerpt: patched,
+                ) ??
+                patched;
             if (index == (chapterCount >= 11 ? 9 : 5)) {
               candidate = const PythonSkeletonBuilder().ensureCompliant(
                 chapterText: candidate,
@@ -2000,7 +2241,9 @@ class ResearchService {
                   .split(RegExp(r'\s+'))
                   .where((w) => w.isNotEmpty)
                   .length;
-              chapterStates[index]['preview'] = _extractChapterPreview(candidate);
+              chapterStates[index]['preview'] = _extractChapterPreview(
+                candidate,
+              );
               chapterStates[index]['status'] = 'done';
               chapterStates[index].remove('defects');
               emitChapters();
@@ -2078,11 +2321,13 @@ class ResearchService {
             );
           }
           if (isAcademicHigh) {
-            healedText = const DeterministicResearchCompiler().compileChapter(
-              chapterText: healedText,
-              allowedCitations: approvedCitationNumbers,
-              isEnglish: isEnglishReport,
-            ).text;
+            healedText = const DeterministicResearchCompiler()
+                .compileChapter(
+                  chapterText: healedText,
+                  allowedCitations: approvedCitationNumbers,
+                  isEnglish: isEnglishReport,
+                )
+                .text;
           }
           if (healedText.trim().isNotEmpty) {
             drafts[index] = healedText;
@@ -2091,7 +2336,9 @@ class ResearchService {
                 .split(RegExp(r'\s+'))
                 .where((w) => w.isNotEmpty)
                 .length;
-            chapterStates[index]['preview'] = _extractChapterPreview(healedText);
+            chapterStates[index]['preview'] = _extractChapterPreview(
+              healedText,
+            );
             final residual = scanChapter(index, healedText);
             if (residual.isNotEmpty) {
               unresolvedChapterDefects[index] = residual;
@@ -2139,10 +2386,11 @@ class ResearchService {
                   'والتكرار...',
         stationIndex: ResearchStation.audit,
       );
-      final gated = const ResearchQualityGates().run(
+      final gated = _verification.runGuards(
         chapters: {
           for (var i = 0; i < chapterCount; i++)
-            if (drafts[i] != null && drafts[i]!.trim().isNotEmpty) i: drafts[i]!,
+            if (drafts[i] != null && drafts[i]!.trim().isNotEmpty)
+              i: drafts[i]!,
         },
         cards: cards,
         symbols: modelContract.symbols,
@@ -2164,6 +2412,50 @@ class ResearchService {
         progress(line, stationIndex: ResearchStation.audit);
       }
       emitChapters();
+    }
+
+    // Engine 5 — Executive Summary & Limitations, written deterministically
+    // from the finished sections and the executed metrics.
+    if (isAcademicHigh) {
+      final sectionOne = drafts[0];
+      if (sectionOne != null && sectionOne.trim().isNotEmpty) {
+        final summary = _verification.buildExecutiveSummary(
+          chapters: {
+            for (var i = 0; i < chapterCount; i++)
+              if (drafts[i] != null && drafts[i]!.trim().isNotEmpty)
+                i: drafts[i]!,
+          },
+          cards: cards,
+          isEnglish: isEnglishReport,
+        );
+        drafts[0] = _verification.ensureExecutiveSummary(
+          sectionOne,
+          summary,
+          isEnglish: isEnglishReport,
+        );
+        progress(
+          isEnglishReport
+              ? '📝 Engine 5 — Executive Summary & Limitations written deterministically.'
+              : '📝 المحرك الخامس — كُتب الملخص التنفيذي والقيود حتميًا.',
+          stationIndex: ResearchStation.audit,
+        );
+      }
+      final lastIndex = chapterCount - 1;
+      final lastDraft = drafts[lastIndex];
+      if (lastDraft != null && lastDraft.trim().isNotEmpty) {
+        drafts[lastIndex] = _verification.ensureLimitations(
+          lastDraft,
+          isEnglish: isEnglishReport,
+        );
+      }
+      await saveEngine(
+        AcademicEngine.verification,
+        sections: {
+          for (var i = 0; i < chapterCount; i++)
+            if (drafts[i] != null && drafts[i]!.trim().isNotEmpty)
+              i: drafts[i]!,
+        },
+      );
     }
 
     final completedDrafts = <String>[
@@ -2315,6 +2607,7 @@ class ResearchService {
     void Function(List<Map<String, dynamic>> chapters)? onChaptersUpdate,
     void Function(ResearchTraceEvent event)? onTrace,
     ResearchCancellation? cancellation,
+    String? runId,
   }) async {
     final missing = <int>{
       for (final chapter in missingChapters)
@@ -2340,6 +2633,7 @@ class ResearchService {
       package: package,
       existingDrafts: existing,
       onlyChapterIndices: missing,
+      runId: runId,
       onProgress: onProgress,
       onChaptersUpdate: onChaptersUpdate,
       onTrace: onTrace,
@@ -2489,7 +2783,8 @@ class ResearchService {
     if (availableSources <= 0) return 0;
     if (chapterIndex == 0) return math.min(2, availableSources);
     if (chapterIndex == chapterCount - 1) return 0;
-    final perChapter = (availableSources / math.max(1, chapterCount - 1)).ceil();
+    final perChapter = (availableSources / math.max(1, chapterCount - 1))
+        .ceil();
     return math.min(availableSources, math.max(3, math.min(perChapter, 6)));
   }
 
@@ -2584,6 +2879,24 @@ class ResearchService {
       package: updated,
       log: log,
     );
+  }
+
+  /// Injects the active engine's deterministic rules into the section prompt.
+  String _enginePromptSuffix(int index, int total, bool isEnglish) {
+    final codeIndex = total >= 11 ? 9 : 5;
+    if (index <= 1) {
+      return _foundations.promptSuffix(
+        chapterIndex: index,
+        isEnglish: isEnglish,
+      );
+    }
+    if (index <= 5) {
+      return _mathematics.promptSuffix(isEnglish: isEnglish);
+    }
+    if (index >= 6 && index <= codeIndex) {
+      return _experiments.promptSuffix(isEnglish: isEnglish);
+    }
+    return '';
   }
 
   Future<String> _writeChapter({
@@ -2724,6 +3037,7 @@ class ResearchService {
             ? 'OUTPUT FORMAT (MANDATORY): put the ENTIRE Python/PyMC script in ONE fenced code block. It must open with ```python on its own line and close with ``` on its own line. Never emit raw `#` comment lines outside the fence and never split the script across several fences.'
             : 'صيغة الإخراج (إلزامية): ضع سكربت Python/PyMC بالكامل داخل كتلة شيفرة واحدة، تُفتح بـ ```python في سطر مستقل وتُغلق بـ ``` في سطر مستقل. يُمنع إخراج أسطر تعليق `#` خارج السور، ويُمنع تقسيم السكربت على عدة كتل.',
       if (roleMandate.isNotEmpty) roleMandate,
+      if (isAcademicHigh) _enginePromptSuffix(index, total, isEnglish),
       'الموضوع العام للبحث: $topic',
       'هذا هو الفصل ${index + 1} من $total.',
       'عنوان الفصل: ${chapter.title}',
@@ -2757,6 +3071,7 @@ class ResearchService {
       preferredOpenRouterModel: depth == ResearchDepth.high
           ? _openRouterModels[index % _openRouterModels.length]
           : null,
+      temperature: isAcademicHigh && index >= 2 && index <= 9 ? 0.15 : 0.35,
     );
     // Academic HIGH sections are long; cap a single attempt so one stalled
     // provider cannot hang the whole run for 30 minutes.
@@ -3346,7 +3661,17 @@ class ResearchService {
   static bool _isNetworkError(Object error) =>
       error is SocketException ||
       error is TimeoutException ||
-      error is http.ClientException;
+      error is http.ClientException ||
+      (error is ResearchProviderException &&
+          const {408, 425, 502, 503, 504}.contains(error.statusCode));
+
+  /// Only an explicit auth/quota response may burn a key. Timeouts, socket
+  /// errors and 502/503/504 gateways are latency events and must never empty
+  /// the rotation pool.
+  static bool _isKeyExhaustion(Object error) {
+    if (error is! ResearchProviderException) return false;
+    return const {401, 402, 403, 429}.contains(error.statusCode);
+  }
 
   Future<String> _completeWithFallback(
     ResearchKeys keys, {
@@ -3359,6 +3684,7 @@ class ResearchService {
     bool jsonResponse = false,
     bool trackHealth = true,
     int maxAttempts = 3,
+    double temperature = 0.35,
   }) async {
     Object? lastError;
     var attempted = false;
@@ -3390,6 +3716,7 @@ class ResearchService {
       }
       if (provider == ResearchProvider.google) {
         attempted = true;
+        Object? googleError;
         final result = await _googleGenerateWithFallback(
           keysToTry,
           '$system\n\n$user',
@@ -3397,12 +3724,18 @@ class ResearchService {
           jsonResponse: jsonResponse,
           trackHealth: trackHealth,
           maxAttempts: maxAttempts,
-          onError: (error) => lastError = error,
+          temperature: temperature,
+          onError: (error) {
+            lastError = error;
+            googleError = error;
+          },
           onStage: onStage,
           onSuccess: (key) => onProviderUsed?.call(key),
         );
         if (result != null) return result.text;
-        if (trackHealth) _health.markProviderUnhealthy(provider);
+        if (trackHealth && _isKeyExhaustion(googleError ?? const Object())) {
+          _health.markProviderUnhealthy(provider);
+        }
         continue;
       }
       final models = provider == ResearchProvider.groq
@@ -3416,7 +3749,9 @@ class ResearchService {
       final endpoint = provider == ResearchProvider.groq
           ? 'https://api.groq.com/openai/v1/chat/completions'
           : 'https://openrouter.ai/api/v1/chat/completions';
+      var providerExhausted = keysToTry.isNotEmpty;
       for (final key in keysToTry) {
+        Object? keyError;
         for (final model in models) {
           for (var attempt = 0; attempt < maxAttempts; attempt++) {
             try {
@@ -3428,11 +3763,13 @@ class ResearchService {
                 system: system,
                 user: user,
                 jsonResponse: jsonResponse,
+                temperature: temperature,
               );
               onProviderUsed?.call(key);
               return result;
             } on Object catch (error) {
               lastError = error;
+              keyError = error;
               if (!_isRetryable(error) || attempt == maxAttempts - 1) break;
               if (_isNetworkError(error)) {
                 onStage?.call(
@@ -3443,9 +3780,15 @@ class ResearchService {
             }
           }
         }
-        if (trackHealth) _health.markKeyUnhealthy(key);
+        if (keyError != null && _isKeyExhaustion(keyError)) {
+          if (trackHealth) _health.markKeyUnhealthy(key);
+        } else {
+          providerExhausted = false;
+        }
       }
-      if (trackHealth) _health.markProviderUnhealthy(provider);
+      if (trackHealth && providerExhausted) {
+        _health.markProviderUnhealthy(provider);
+      }
     }
     if (attempted && lastError != null) {
       throw StateError(
@@ -3466,6 +3809,7 @@ class ResearchService {
     bool jsonResponse = false,
     bool trackHealth = true,
     int maxAttempts = 3,
+    double temperature = 0.35,
     void Function(Object error)? onError,
     void Function(String stage)? onStage,
     void Function(String key)? onSuccess,
@@ -3479,13 +3823,16 @@ class ResearchService {
             attachments: attachments,
             useSearch: useSearch,
             jsonResponse: jsonResponse,
+            temperature: temperature,
           );
           onSuccess?.call(key);
           return result;
         } on Object catch (error) {
           onError?.call(error);
           if (!_isRetryable(error) || attempt == maxAttempts - 1) {
-            if (trackHealth) _health.markKeyUnhealthy(key);
+            if (trackHealth && _isKeyExhaustion(error)) {
+              _health.markKeyUnhealthy(key);
+            }
             break;
           }
           if (_isNetworkError(error)) {
@@ -3512,7 +3859,8 @@ class ResearchService {
 
   static Duration _retryDelay(int attempt, [Object? error]) {
     if (error != null && _isNetworkError(error)) {
-      return Duration(milliseconds: 1500 * (attempt + 1));
+      const backoff = [Duration(seconds: 2), Duration(seconds: 5)];
+      return backoff[attempt.clamp(0, backoff.length - 1)];
     }
     return Duration(milliseconds: 200 + attempt * 300);
   }
@@ -3524,6 +3872,7 @@ class ResearchService {
     required String system,
     required String user,
     bool jsonResponse = false,
+    double temperature = 0.35,
   }) async {
     final response = await _client
         .post(
@@ -3538,11 +3887,11 @@ class ResearchService {
               {'role': 'system', 'content': system},
               {'role': 'user', 'content': user},
             ],
-            'temperature': 0.35,
+            'temperature': temperature,
             if (jsonResponse) 'response_format': {'type': 'json_object'},
           }),
         )
-        .timeout(const Duration(seconds: 90));
+        .timeout(generationTimeout);
     final decoded = _decodeResponse(response);
     final choices = decoded['choices'];
     if (choices is List && choices.isNotEmpty) {
@@ -3560,6 +3909,7 @@ class ResearchService {
     List<ChatAttachment> attachments = const [],
     required bool useSearch,
     bool jsonResponse = false,
+    double temperature = 0.35,
   }) async {
     final uri = Uri.https(
       'generativelanguage.googleapis.com',
@@ -3586,7 +3936,7 @@ class ResearchService {
         {'role': 'user', 'parts': parts},
       ],
       'generationConfig': {
-        'temperature': 0.35,
+        'temperature': temperature,
         if (jsonResponse) 'responseMimeType': 'application/json',
       },
       if (useSearch)
@@ -3600,7 +3950,7 @@ class ResearchService {
           headers: {'Content-Type': 'application/json'},
           body: jsonEncode(body),
         )
-        .timeout(const Duration(seconds: 90));
+        .timeout(generationTimeout);
     final decoded = _decodeResponse(response);
     final text = _googleText(decoded);
     if (text.isEmpty) {

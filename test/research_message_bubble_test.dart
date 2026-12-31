@@ -57,7 +57,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('python'), findsOneWidget);
-    expect(find.text('نسخ الكود'), findsOneWidget);
+    expect(find.text('نسخ كود Python'), findsOneWidget);
     expect(find.text('نسخ البحث كاملاً نظيفاً'), findsOneWidget);
   });
 

@@ -9,6 +9,7 @@ import 'package:pdf/pdf.dart';
 import 'package:printing/printing.dart';
 
 import '../utils/research_text.dart';
+import 'pdf_exporter.dart';
 
 class ResearchExportService {
   static final RegExp _slideHeading = RegExp(
@@ -75,10 +76,11 @@ class ResearchExportService {
     required String markdown,
     bool landscapeSlides = false,
   }) async {
-    final htmlDocument = buildDocumentHtml(
-      title,
-      markdown,
-      landscapeSlides: landscapeSlides,
+    final htmlDocument = PdfExporter.normalizeFigureParagraphs(
+      PdfExporter.embedFigures(
+        buildDocumentHtml(title, markdown, landscapeSlides: landscapeSlides),
+        isEnglish: isEnglishReport(markdown),
+      ),
     );
     final format = landscapeSlides
         ? PdfPageFormat.a4.landscape
@@ -135,6 +137,61 @@ class ResearchExportService {
           : 'Academic Research Report';
     }
     return sanitizeTextForPdf(strippedFallback);
+  }
+
+  static final RegExp _leadingSectionNumber = RegExp(
+    r'^\s*(?:Section|القسم|الفصل)?\s*(\d+(?:\.\d+)*)\s*[.)::\-–—]?\s+',
+  );
+
+  static final RegExp _subsectionHeadingNumber = RegExp(
+    r'^(#{3,5}\s*)(\d+)((?:\.\d+)+)',
+    multiLine: true,
+  );
+
+  static final RegExp _sectionReference = RegExp(
+    r'\b(Section|القسم|الفصل|Subsection|subsection)\s+(\d+)((?:\.\d+)*)\b',
+  );
+
+  static int? _inferredSectionNumber(String body) {
+    final match = _subsectionHeadingNumber.firstMatch(body);
+    return int.tryParse(match?.group(2) ?? '');
+  }
+
+  static int? _leadingSectionNumberOf(String title) {
+    final raw = _leadingSectionNumber.firstMatch(title)?.group(1) ?? '';
+    return int.tryParse(raw.split('.').first);
+  }
+
+  static String _stripLeadingSectionNumber(String title) {
+    final match = _leadingSectionNumber.firstMatch(title);
+    if (match == null) return title.trim();
+    final rest = title.substring(match.end).trim();
+    return rest.isEmpty ? title.trim() : rest;
+  }
+
+  /// Rewrites stale subsection prefixes (`8.1`) and `Section 8` references to
+  /// the final sequential number the section received after assembly.
+  static String _renumberChapterBody(
+    String body, {
+    required int newNumber,
+    required int? oldNumber,
+    required Map<int, int> numbering,
+  }) {
+    var out = body;
+    if (oldNumber != null && oldNumber != newNumber) {
+      out = out.replaceAllMapped(_subsectionHeadingNumber, (match) {
+        final number = int.tryParse(match.group(2) ?? '');
+        return number == oldNumber
+            ? '${match.group(1)}$newNumber${match.group(3)}'
+            : match.group(0)!;
+      });
+    }
+    return out.replaceAllMapped(_sectionReference, (match) {
+      final number = int.tryParse(match.group(2) ?? '');
+      final mapped = numbering[number];
+      if (mapped == null || mapped == number) return match.group(0)!;
+      return '${match.group(1)} $mapped${match.group(3)}';
+    });
   }
 
   static String? _firstTopLevelHeading(String markdown) {
@@ -518,8 +575,15 @@ class ResearchExportService {
     return buffer.toString();
   }
 
+  static final RegExp _delimiterArtifact = RegExp(
+    r'^[ \t]*(?:[-–—_=*]{2,}[ \t]*)?(?:end\s+of\s+(?:chapter|section|document|part)|نهاية\s+(?:الفصل|القسم|الوثيقة))[ \t]*(?:[-–—_=*]{2,})?[ \t]*$',
+    caseSensitive: false,
+    multiLine: true,
+  );
+
   static String _sanitizeProseSegment(String text) {
     var out = text
+        .replaceAll(_delimiterArtifact, '')
         .replaceAll('&quot;', '"')
         .replaceAll('&amp;', '&')
         .replaceAll('&lt;', '<')
@@ -747,7 +811,7 @@ class ResearchExportService {
       (r'\Leftrightarrow', '⇔'),
       (r'\to', '→'),
       (r'\sim', '∼'),
-      (r'\mid', '|'),
+      (r'\mid', '∣'),
       (r'\mathcal{O}', 'O'),
       (r'\hat{R}', 'R̂'),
       // Proof / math operators
@@ -1101,19 +1165,39 @@ class ResearchExportService {
 
     final chapters = splitChapters(cleanMarkdown);
     _pinReferencesLast(chapters);
-    final body = StringBuffer();
+    final numbering = <int, int>{};
     var chapterNumber = 0;
+    for (final chapter in chapters) {
+      if (_isUnnumberedTitle(chapter.title)) continue;
+      chapterNumber++;
+      final oldNumber =
+          _leadingSectionNumberOf(chapter.title) ??
+          _inferredSectionNumber(chapter.body);
+      if (oldNumber != null) numbering[oldNumber] = chapterNumber;
+    }
+    final body = StringBuffer();
+    chapterNumber = 0;
     for (final chapter in chapters) {
       final isUnnumbered = _isUnnumberedTitle(chapter.title);
       if (!isUnnumbered) chapterNumber++;
+      final oldNumber =
+          _leadingSectionNumberOf(chapter.title) ??
+          _inferredSectionNumber(chapter.body);
+      final cleanTitle = _stripLeadingSectionNumber(chapter.title);
+      final renumberedBody = _renumberChapterBody(
+        chapter.body,
+        newNumber: chapterNumber,
+        oldNumber: oldNumber,
+        numbering: numbering,
+      );
       body
         ..writeln('<div class="chapter-break"></div>')
         ..writeln(
           '<h2${isUnnumbered ? ' class="appendix-heading"' : ''}>'
-          '${isUnnumbered ? _escapeHtml(chapter.title) : '$chapterNumber. ${_escapeHtml(chapter.title)}'}</h2>',
+          '${isUnnumbered ? _escapeHtml(cleanTitle) : '$chapterNumber. ${_escapeHtml(cleanTitle)}'}</h2>',
         )
         ..writeln(
-          _postProcessHtml(_sanitizeHtml(_markdownToHtml(chapter.body))),
+          _postProcessHtml(_sanitizeHtml(_markdownToHtml(renumberedBody))),
         );
     }
 
@@ -1123,12 +1207,15 @@ class ResearchExportService {
         ..writeln('<div class="toc-block">')
         ..writeln('<h1>${isEn ? 'Table of Contents' : 'فهرس المحتويات'}</h1>')
         ..writeln('<ol class="toc">');
+      var tocNumber = 0;
       for (final chapter in chapters) {
         final isAppendix = _isAppendixTitle(chapter.title);
         final isUnnumbered = _isUnnumberedTitle(chapter.title);
+        if (!isUnnumbered) tocNumber++;
+        final cleanTitle = _stripLeadingSectionNumber(chapter.title);
         contents.writeln(
           '<li${isAppendix ? ' class="appendix"' : (isUnnumbered ? ' class="unnumbered"' : '')} dir="auto">'
-          '${_escapeHtml(chapter.title)}</li>',
+          '${isUnnumbered ? '' : '$tocNumber. '}${_escapeHtml(cleanTitle)}</li>',
         );
       }
       contents
@@ -1180,7 +1267,7 @@ class ResearchExportService {
   <title>${_escapeHtml(title)}</title>
   <style>
     @page { size: $pageSize; margin: 18mm 16mm; mso-page-orientation: ${pageSize.contains('landscape') ? 'landscape' : 'portrait'}; }
-    body { direction: $dir; text-align: $align; font-family: Cairo, 'Noto Sans', 'Noto Sans Math', 'Noto Sans Symbols 2', 'Segoe UI', 'Segoe UI Symbol', 'DejaVu Sans', 'Arial Unicode MS', Arial, sans-serif; line-height: 1.75; font-size: 10.5pt; color: #1e293b; }
+    body { direction: $dir; text-align: $align; font-family: Cairo, 'Noto Sans', 'NotoSansMath', 'Noto Sans Math', 'Noto Sans Symbols 2', 'Segoe UI', 'Segoe UI Symbol', 'DejaVu Sans', 'Arial Unicode MS', Arial, sans-serif; line-height: 1.75; font-size: 10.5pt; color: #1e293b; }
     .cover { text-align: center; padding-top: 2.4cm; page-break-after: auto; }
     .cover-card { border: 1.5pt solid #1e3a5f; border-radius: 10pt; padding: 28pt 24pt; margin: 0 auto; max-width: 85%; background: #f8fafc; }
     .cover h1 { font-size: 24pt; color: #143252; margin: 0 0 14pt 0; line-height: 1.35; }
@@ -1219,6 +1306,8 @@ class ResearchExportService {
     .math-callout { border: 1pt solid #3b6ea5; border-${isEn ? 'left' : 'right'}: 4pt solid #3b6ea5; background: #eef4fb; border-radius: 4pt; padding: 8pt 12pt; margin: 10pt 0; page-break-inside: avoid; }
     .math-callout p { margin: 0; }
     .chart-figure { margin: 12pt 0; text-align: center; page-break-inside: avoid; }
+    .chart-figure img { max-width: 100%; height: auto; }
+    .chart-figure figcaption { margin-top: 6pt; font-size: 9pt; color: #334155; font-style: italic; }
     svg.chart { display: inline-block; max-width: 100%; height: auto; }
     hr { border: 0; border-top: 0.75pt solid #cbd5e1; margin: 14pt 0; }
   </style>
@@ -1242,9 +1331,8 @@ $bodyContent
         (match) => '${match.group(1)!}$_normalLawGuard',
       );
 
-  static String _unmaskMathTokens(String html) => html
-      .replaceAll(_proportionalGuard, '∝')
-      .replaceAll(_normalLawGuard, 'N');
+  static String _unmaskMathTokens(String html) =>
+      html.replaceAll(_proportionalGuard, '∝').replaceAll(_normalLawGuard, 'N');
 
   static String _markdownToHtml(String markdown) {
     // Preserve literal <br> / <br/> tags inside Markdown table cells before
