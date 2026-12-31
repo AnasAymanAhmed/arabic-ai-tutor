@@ -18,6 +18,7 @@ import 'research_audit.dart';
 import 'research_cancellation.dart';
 import 'research_evidence_engine.dart';
 import 'research_integrity_validator.dart';
+import 'research_quality_gates.dart';
 import 'research_search_providers.dart';
 
 enum ResearchProvider { google, groq, openRouter }
@@ -1485,12 +1486,12 @@ class ResearchService {
     final unresolvedChapterDefects = <int, List<String>>{};
 
     int minCitationsFor(int index) {
-      final total = working.cards.length;
-      if (!isAcademicHigh || total == 0) return 0;
-      if (index == 0) return math.min(2, total);
-      if (index == chapterCount - 1) return 0;
-      final perChapter = (total / math.max(1, chapterCount - 1)).ceil();
-      return math.max(2, math.min(perChapter, 6));
+      if (!isAcademicHigh) return 0;
+      return ResearchService.minCitationsForPipelineChapter(
+        chapterIndex: index,
+        chapterCount: chapterCount,
+        availableSources: working.cards.length,
+      );
     }
 
     final approvedCitationNumbers = [
@@ -2126,6 +2127,45 @@ class ResearchService {
       }
     }
 
+    // Engine 3 — three deterministic quality guards run before assembly and
+    // spend no model request: unsupported citations get tagged, duplicated
+    // paragraphs become cross-references, and the notation contract is audited.
+    ResearchQualityGateReport? qualityGates;
+    if (isAcademicHigh && cards.isNotEmpty) {
+      progress(
+        isEnglishReport
+            ? '🛡️ Zero-LLM quality gates: attribution, notation, redundancy...'
+            : '🛡️ بوابات الجودة الحتمية بلا أي طلب نموذج: الإسناد والرموز '
+                  'والتكرار...',
+        stationIndex: ResearchStation.audit,
+      );
+      final gated = const ResearchQualityGates().run(
+        chapters: {
+          for (var i = 0; i < chapterCount; i++)
+            if (drafts[i] != null && drafts[i]!.trim().isNotEmpty) i: drafts[i]!,
+        },
+        cards: cards,
+        symbols: modelContract.symbols,
+        isEnglish: isEnglishReport,
+      );
+      for (final entry in gated.chapters.entries) {
+        if (drafts[entry.key] == entry.value) continue;
+        drafts[entry.key] = entry.value;
+        chapterStates[entry.key]['words'] = entry.value
+            .trim()
+            .split(RegExp(r'\s+'))
+            .where((word) => word.isNotEmpty)
+            .length;
+      }
+      qualityGates = gated.report;
+      for (final line in gated.report.progressLines(
+        isEnglish: isEnglishReport,
+      )) {
+        progress(line, stationIndex: ResearchStation.audit);
+      }
+      emitChapters();
+    }
+
     final completedDrafts = <String>[
       for (var i = 0; i < chapterCount; i++)
         if (drafts[i] != null && drafts[i]!.trim().isNotEmpty) drafts[i]!,
@@ -2196,7 +2236,7 @@ class ResearchService {
     if (isAcademicHigh) {
       text =
           '${text.trimRight()}\n\n---\n\n'
-          '${const AcademicHighAppendix().build(topic: prompt, cards: cards, queries: working.queries, isEnglish: isEnglishReport, sectionSix: drafts.length > 9 ? (drafts[9] ?? '') : (drafts.length > 5 ? (drafts[5] ?? '') : (drafts.isEmpty ? '' : (drafts.last ?? ''))), protocolStats: working.protocolStats, sourceQuality: const SourceQualityAudit().audit(cards))}';
+          '${const AcademicHighAppendix().build(topic: prompt, cards: cards, queries: working.queries, isEnglish: isEnglishReport, sectionSix: drafts.length > 9 ? (drafts[9] ?? '') : (drafts.length > 5 ? (drafts[5] ?? '') : (drafts.isEmpty ? '' : (drafts.last ?? ''))), protocolStats: working.protocolStats, sourceQuality: const SourceQualityAudit().audit(cards), qualityGates: qualityGates)}';
     }
     // Pinned bibliography: always the very last section, after Appendix C.
     text = drawer.appendReferences(text, stripExisting: false);
@@ -2435,6 +2475,22 @@ class ResearchService {
   }) {
     final isCoreChapter = chapterIndex >= 1 && chapterIndex <= chapterCount - 2;
     return isCoreChapter ? 500 : 350;
+  }
+
+  /// Citation density the three-engine pipeline demands per chapter. Three
+  /// distinct sources is the floor of every analytical chapter — the discussion
+  /// chapter (9 of 11) included — so a chapter clears the gate with no warning
+  /// even when the bibliography is small.
+  static int minCitationsForPipelineChapter({
+    required int chapterIndex,
+    required int chapterCount,
+    required int availableSources,
+  }) {
+    if (availableSources <= 0) return 0;
+    if (chapterIndex == 0) return math.min(2, availableSources);
+    if (chapterIndex == chapterCount - 1) return 0;
+    final perChapter = (availableSources / math.max(1, chapterCount - 1)).ceil();
+    return math.min(availableSources, math.max(3, math.min(perChapter, 6)));
   }
 
   /// Citation floor per chapter: 2 distinct sources for the introduction and
