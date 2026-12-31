@@ -184,7 +184,7 @@ void main() {
   });
 
   group('quality gate report', () {
-    test('exposes one trace line per guard and Appendix C rows', () {
+    test('exposes one trace line per guard and keeps gates out of the PDF', () {
       final gated = const ResearchQualityGates().run(
         chapters: {
           0: 'Bayesian priors regularize seasonal harmonic coefficients [1].',
@@ -195,17 +195,18 @@ void main() {
       );
       final report = gated.report;
       expect(report.progressLines(isEnglish: true), hasLength(3));
+      expect(report.attribution.status, isNotEmpty);
       final appendix = const AcademicHighAppendix().build(
         topic: 'Seasonal forecasting',
         cards: [cardWith(1, _seasonalCard.$1, _seasonalCard.$2)],
         queries: const ['seasonal state space'],
         isEnglish: true,
-        sectionSix: '',
-        qualityGates: report,
       );
-      expect(appendix, contains('Semantic attribution (zero-LLM)'));
-      expect(appendix, contains('Notation contract (zero-LLM)'));
-      expect(appendix, contains('Cross-chapter redundancy (zero-LLM)'));
+      // Gate verdicts are run diagnostics: the published appendices stay free
+      // of internal verification tables.
+      expect(appendix, isNot(contains('Semantic attribution (zero-LLM)')));
+      expect(appendix, isNot(contains('Notation contract (zero-LLM)')));
+      expect(appendix, isNot(contains('Appendix C')));
     });
   });
 

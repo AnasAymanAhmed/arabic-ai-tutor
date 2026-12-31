@@ -1,14 +1,12 @@
 import '../models/research_evidence_drawer.dart';
-import 'research_audit.dart';
-import 'research_quality_gates.dart';
 import 'research_search_providers.dart';
 
 /// Deterministic, code-generated appendices for Academic HIGH reports.
 ///
-/// These appendices turn the actual evidence drawer and Section 10 code into a
-/// PRISMA-style search protocol, a source provenance ledger, and a
-/// reproducibility checklist. They are generated from data, not written by the
-/// model, so they cannot be fabricated or omitted.
+/// The final report carries two data-generated appendices: a PRISMA-style
+/// search protocol (A) and a source provenance ledger (B). Internal audit and
+/// reproducibility bookkeeping is deliberately absent from the published
+/// document.
 class AcademicHighAppendix {
   const AcademicHighAppendix();
 
@@ -17,11 +15,7 @@ class AcademicHighAppendix {
     required List<ResearchEvidenceCard> cards,
     required List<String> queries,
     required bool isEnglish,
-    required String sectionSix,
     SearchProtocolStats? protocolStats,
-    SourceQualityResult? sourceQuality,
-    ResearchQualityGateReport? qualityGates,
-    List<String> auditWarnings = const [],
   }) {
     final stats = _SourceStats.from(cards);
     return [
@@ -34,15 +28,6 @@ class AcademicHighAppendix {
         isEnglish: isEnglish,
       ),
       _sourceLedger(cards: cards, stats: stats, isEnglish: isEnglish),
-      _reproducibilityChecklist(
-        cards: cards,
-        stats: stats,
-        sectionSix: sectionSix,
-        sourceQuality: sourceQuality,
-        qualityGates: qualityGates,
-        auditWarnings: auditWarnings,
-        isEnglish: isEnglish,
-      ),
     ].join('\n\n---\n\n');
   }
 
@@ -247,203 +232,6 @@ class AcademicHighAppendix {
         '| ${_cell(card.venue ?? '—', 60)} | ${_typeLabel(card.type, isEnglish)} '
         '| ${card.citationCount ?? '—'} | ${_identifier(card)} |',
       );
-    }
-    return buffer.toString().trimRight();
-  }
-
-  String _reproducibilityChecklist({
-    required List<ResearchEvidenceCard> cards,
-    required _SourceStats stats,
-    required String sectionSix,
-    required bool isEnglish,
-    SourceQualityResult? sourceQuality,
-    ResearchQualityGateReport? qualityGates,
-    List<String> auditWarnings = const [],
-  }) {
-    final code = sectionSix;
-    final hasCode = RegExp(r'```').hasMatch(code);
-    final hasProbabilistic = RegExp(
-      r'\b(?:pymc|stan|pytensor|numpyro)\b',
-      caseSensitive: false,
-    ).hasMatch(code);
-    final hasSeed = RegExp(r'(?:RANDOM_SEED|random_state|seed)\s*=\s*\d+')
-        .hasMatch(code);
-    final hasObserved = code.contains('observed=');
-    final hasScan = RegExp(r'\bscan\s*\(').hasMatch(code);
-
-    final rows = <(String, String, String)>[];
-    rows.add((
-      isEnglish
-          ? 'Runnable probabilistic code block'
-          : 'كتلة شفرة احتمالية قابلة للتشغيل',
-      hasCode && hasProbabilistic ? 'PASS' : 'FAIL',
-      hasCode && hasProbabilistic
-          ? (isEnglish
-                ? 'Section 10 contains a PyMC/Stan block.'
-                : 'القسم 10 يتضمن كتلة PyMC/Stan.')
-          : (isEnglish
-                ? 'No runnable PyMC/Stan block detected.'
-                : 'لم تُرصد كتلة PyMC/Stan قابلة للتشغيل.'),
-    ));
-    rows.add((
-      isEnglish ? 'Fixed random seed' : 'بذرة عشوائية ثابتة',
-      hasSeed ? 'PASS' : 'WARN',
-      hasSeed
-          ? (isEnglish
-                ? 'A seed assignment was found.'
-                : 'وُجد إسناد بذرة صريح.')
-          : (isEnglish
-                ? 'No explicit seed assignment found.'
-                : 'لم يُعثر على إسناد بذرة صريح.'),
-    ));
-    rows.add((
-      isEnglish ? 'Observed-data likelihood' : 'دالة احتمالية ببيانات مشاهدة',
-      hasObserved ? 'PASS' : 'FAIL',
-      hasObserved
-          ? (isEnglish ? '`observed=` is present.' : 'يوجد `observed=`.')
-          : (isEnglish ? '`observed=` is missing.' : '`observed=` مفقود.'),
-    ));
-    rows.add((
-      isEnglish ? 'State transition via scan' : 'انتقال الحالة عبر scan',
-      hasScan ? 'PASS' : 'WARN',
-      hasScan
-          ? (isEnglish ? 'A scan call was found.' : 'وُجد استدعاء scan.')
-          : (isEnglish ? 'No scan call found.' : 'لم يُعثر على استدعاء scan.'),
-    ));
-    rows.add((
-      isEnglish
-          ? 'Peer-reviewed / official source share'
-          : 'نسبة المصادر المحكّمة / الرسمية',
-      stats.total == 0
-          ? 'FAIL'
-          : (stats.academic + stats.official + stats.files) / stats.total >= 0.5
-          ? 'PASS'
-          : 'WARN',
-      stats.total == 0
-          ? (isEnglish ? 'No sources were retrieved.' : 'لم تُستورد أي مصادر.')
-          : '${stats.academic + stats.official + stats.files}/${stats.total} '
-                '(${((stats.academic + stats.official + stats.files) * 100 / stats.total).round()}%)',
-    ));
-    rows.add((
-      isEnglish ? 'Recency (last 5 years)' : 'الحداثة (آخر 5 سنوات)',
-      stats.total == 0
-          ? 'FAIL'
-          : stats.recent / stats.total >= 0.4
-          ? 'PASS'
-          : 'WARN',
-      stats.total == 0
-          ? (isEnglish ? 'No sources were retrieved.' : 'لم تُستورد أي مصادر.')
-          : '${stats.recent}/${stats.total} '
-                '(${(stats.recent * 100 / stats.total).round()}%)',
-    ));
-    rows.add((
-      isEnglish ? 'Venue diversity' : 'تنوع دور النشر',
-      stats.total == 0
-          ? 'FAIL'
-          : stats.venues >= (stats.total < 5 ? stats.total : 5)
-          ? 'PASS'
-          : 'WARN',
-      stats.total == 0
-          ? (isEnglish ? 'No sources were retrieved.' : 'لم تُستورد أي مصادر.')
-          : isEnglish
-          ? '${stats.venues} distinct venues across ${stats.total} sources.'
-          : '${stats.venues} دور نشر فريدة عبر ${stats.total} مصدرًا.',
-    ));
-    rows.add((
-      isEnglish ? 'Metadata completeness' : 'اكتمال البيانات الببليوغرافية',
-      stats.total == 0
-          ? 'FAIL'
-          : stats.complete == stats.total
-          ? 'PASS'
-          : 'WARN',
-      stats.total == 0
-          ? (isEnglish ? 'No sources were retrieved.' : 'لم تُستورد أي مصادر.')
-          : isEnglish
-          ? '${stats.complete}/${stats.total} sources have authors and a year.'
-          : '${stats.complete}/${stats.total} مصدرًا له مؤلفون وسنة نشر.',
-    ));
-    rows.add((
-      isEnglish ? 'Citation range guard' : 'حارس نطاق الاستشهادات',
-      'PASS',
-      isEnglish
-          ? 'Citations outside the verified range are removed before export.'
-          : 'تُحذف الاستشهادات خارج النطاق الموثق قبل التصدير.',
-    ));
-    if (sourceQuality != null) {
-      rows.add((
-        isEnglish ? 'Source-quality gate' : 'بوابة جودة المصادر',
-        sourceQuality.status,
-        isEnglish
-            ? sourceQuality.reasonsEn.join(' ')
-            : sourceQuality.reasonsAr.join(' '),
-      ));
-    }
-    if (qualityGates != null) {
-      rows.add((
-        isEnglish
-            ? 'Semantic attribution (zero-LLM)'
-            : 'الإسناد الدلالي (بلا نموذج)',
-        qualityGates.attribution.status,
-        qualityGates.attribution.summary(isEnglish: isEnglish),
-      ));
-      rows.add((
-        isEnglish ? 'Notation contract (zero-LLM)' : 'عقد الرموز (بلا نموذج)',
-        qualityGates.notation.status,
-        qualityGates.notation.summary(isEnglish: isEnglish),
-      ));
-      rows.add((
-        isEnglish
-            ? 'Cross-chapter redundancy (zero-LLM)'
-            : 'التكرار بين الفصول (بلا نموذج)',
-        qualityGates.redundancy.status,
-        qualityGates.redundancy.summary(isEnglish: isEnglish),
-      ));
-    }
-
-    final buffer = StringBuffer();
-    buffer.writeln(
-      isEnglish
-          ? '## Appendix C — Reproducibility & Integrity Checklist'
-          : '## الملحق ج — قائمة التحقق من إعادة الإنتاج والنزاهة',
-    );
-    buffer.writeln();
-    buffer.writeln(
-      isEnglish
-          ? 'Deterministic checks computed from Section 10 and the evidence '
-                'drawer. `WARN` means the report is usable but the item needs '
-                'author attention before submission.'
-          : 'فحوص حتمية محسوبة من القسم 10 ودرج الأدلة، وبوابات الإسناد '
-                'والرموز والتكرار تعمل بكود محلي دون أي طلب نموذج. تعني `WARN` '
-                'أن التقرير قابل للاستخدام لكن البند يحتاج مراجعة المؤلف قبل '
-                'الإرسال.',
-    );
-    buffer.writeln();
-    buffer.writeln(
-      isEnglish
-          ? '| Check | Status | Evidence |'
-          : '| الفحص | الحالة | الدليل |',
-    );
-    buffer.writeln('| --- | --- | --- |');
-    for (final row in rows) {
-      buffer.writeln('| ${row.$1} | ${row.$2} | ${_cell(row.$3, 140)} |');
-    }
-    final details = qualityGates?.detailsMarkdown(isEnglish: isEnglish) ?? '';
-    if (details.isNotEmpty) {
-      buffer.writeln();
-      buffer.writeln(details);
-    }
-    // Granular audit warnings live here, not as a FAIL banner in Section 12.
-    if (auditWarnings.isNotEmpty) {
-      buffer.writeln();
-      buffer.writeln(
-        isEnglish
-            ? '### Granular audit warnings'
-            : '### تحذيرات التدقيق التفصيلية',
-      );
-      buffer.writeln();
-      for (final warning in auditWarnings) {
-        buffer.writeln('- ${_cell(warning, 320)}');
-      }
     }
     return buffer.toString().trimRight();
   }

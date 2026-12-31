@@ -48,7 +48,7 @@ class AttributionReport {
       ? '$strong strong, $weak weak, $unchecked unjudged of $total citations'
       : '$strong قوي، $weak ضعيف، $unchecked غير محكوم من $total استشهاد';
 
-  /// The rows appended to Appendix C.
+  /// The diagnostic rows of the internal audit (never printed in the PDF).
   List<String> detailLines({required bool isEnglish}) => [
     for (final sample in samples)
       isEnglish

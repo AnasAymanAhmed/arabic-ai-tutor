@@ -1983,7 +1983,6 @@ class ResearchService {
     Map<String, String> hypothesisVerdicts = const {};
     List<String> engineLintIssues = const [];
     String engineDataSource = '';
-    var appendixAuditLines = const <String>[];
     var engineFourExecuted = false;
     var claimAudit = ClaimAuditReport.empty;
     var symbolGuard = SymbolGuardReport.clean;
@@ -3160,10 +3159,6 @@ class ResearchService {
         chapters: edited.chapters,
         ir: researchIr,
       );
-      appendixAuditLines = [
-        ...claimAudit.appendixLines(isEnglish: isEnglishReport),
-        ...symbolGuard.appendixLines(isEnglish: isEnglishReport),
-      ];
       progress(
         isEnglishReport
             ? '🧾 Chief-Editor audit: ${claimAudit.summary(isEnglish: true)} '
@@ -3304,7 +3299,6 @@ class ResearchService {
     final drawer = ResearchEvidenceDrawer(cards);
     var text = outcome.text;
     Map<String, dynamic>? integrity;
-    var auditWarnings = const <String>[];
     if (isAcademicHigh && evidenceMatrix != null) {
       progress(
         isEnglishReport
@@ -3328,10 +3322,6 @@ class ResearchService {
         pyodideExecuted: engineFourExecuted,
       );
       audit.notes.forEach(progress);
-      auditWarnings = [
-        ...audit.warnings,
-        ...appendixAuditLines,
-      ];
       text = '${audit.text.trimRight()}\n\n---\n\n${audit.summaryMarkdown}';
       integrity = {
         'researchIntegrityPassed': audit.passed,
@@ -3341,15 +3331,15 @@ class ResearchService {
     }
     // Strip any model-written bibliography BEFORE the deterministic appendices
     // are appended: a stray "## References" heading used to delete everything
-    // after it, including Appendices A–C.
+    // after it, including Appendices A–B.
     text = drawer.stripReferences(text);
     text = _sanitizeReferences(text, resolvedSources);
     if (isAcademicHigh) {
       text =
           '${text.trimRight()}\n\n---\n\n'
-          '${const AcademicHighAppendix().build(topic: prompt, cards: cards, queries: working.queries, isEnglish: isEnglishReport, sectionSix: drafts.length > 9 ? (drafts[9] ?? '') : (drafts.length > 5 ? (drafts[5] ?? '') : (drafts.isEmpty ? '' : (drafts.last ?? ''))), protocolStats: working.protocolStats, sourceQuality: const SourceQualityAudit().audit(cards), qualityGates: qualityGates, auditWarnings: auditWarnings)}';
+          '${const AcademicHighAppendix().build(topic: prompt, cards: cards, queries: working.queries, isEnglish: isEnglishReport, protocolStats: working.protocolStats)}';
     }
-    // Pinned bibliography: always the very last section, after Appendix C.
+    // Pinned bibliography: always the very last section, after the appendices.
     text = drawer.appendReferences(text, stripExisting: false);
     // Station 4 — the zero-LLM deterministic compiler runs last, after writing
     // and right before export: it repairs citation markers, unifies the section
@@ -3374,6 +3364,9 @@ class ResearchService {
         stationIndex: ResearchStation.audit,
       );
     }
+    // Publication gate: whatever path produced the text, the exported paper
+    // carries no internal audit appendix and no AI/pipeline self-reference.
+    text = _editor.sanitizeForPublication(text, isEnglish: isEnglishReport);
     final recovery = missing.isEmpty
         ? null
         : ResearchRecoveryState(

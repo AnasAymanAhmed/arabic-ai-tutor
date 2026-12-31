@@ -3,8 +3,8 @@ import 'citation_attribution_auditor.dart';
 import 'cross_chapter_redundancy_auditor.dart';
 import 'notation_contract_enforcer.dart';
 
-/// The three deterministic guards of Engine 3, reported together so Appendix C
-/// can print one honest row per guard.
+/// The three deterministic guards of Engine 3, reported together as one block
+/// of run diagnostics.
 class ResearchQualityGateReport {
   const ResearchQualityGateReport({
     this.attribution = const AttributionReport(),
@@ -34,7 +34,7 @@ class ResearchQualityGateReport {
               '${redundancy.summary(isEnglish: false)}.',
   ];
 
-  /// Bullets appended under Appendix C's table: only the items that need an
+  /// Bullets appended to the run diagnostics: only the items that need an
   /// author decision, never the whole audit log.
   String detailsMarkdown({required bool isEnglish}) {
     final lines = <String>[

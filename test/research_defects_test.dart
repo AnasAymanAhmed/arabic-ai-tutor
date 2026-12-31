@@ -75,8 +75,8 @@ Body of the second section.
     });
   });
 
-  group('Appendix C granular warnings', () {
-    test('audit warnings are rendered inside the checklist', () {
+  group('Publication appendices', () {
+    test('only Appendices A and B are generated', () {
       final appendix = const AcademicHighAppendix().build(
         topic: 'Seasonal state space forecasting',
         cards: const [
@@ -92,14 +92,11 @@ Body of the second section.
         ],
         queries: const ['seasonal state space forecasting'],
         isEnglish: true,
-        sectionSix: 'print("hello")',
-        auditWarnings: const [
-          'Citations — contested=1, unverified=0, unmapped=0, vouched=3.',
-        ],
       );
-      expect(appendix, contains('Appendix C'));
-      expect(appendix, contains('Granular audit warnings'));
-      expect(appendix, contains('contested=1'));
+      expect(appendix, contains('Appendix A'));
+      expect(appendix, contains('Appendix B'));
+      expect(appendix, isNot(contains('Appendix C')));
+      expect(appendix, isNot(contains('Granular audit warnings')));
     });
   });
 

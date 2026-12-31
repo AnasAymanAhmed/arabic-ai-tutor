@@ -1180,10 +1180,13 @@ class ResearchExportService {
   }) {
     final isEn = isEnglishReport(markdown);
     final resolvedTitle = resolveReportTitle(title, markdown);
-    final titled = ensureTitleHeading(
+    // The published document never carries the internal audit appendix or any
+    // AI/pipeline self-reference, whichever path produced the markdown.
+    final publishable = PdfExporter.sanitizeForPublication(
       PdfExporter.resolveFigureMarkers(markdown, figures: figures),
-      resolvedTitle,
+      isEnglish: isEn,
     );
+    final titled = ensureTitleHeading(publishable, resolvedTitle);
     // Un-fenced Python `#` comments would otherwise be parsed as chapters and
     // pollute the Table of Contents.
     final fenced = ResearchText.fenceUnfencedPython(titled);
