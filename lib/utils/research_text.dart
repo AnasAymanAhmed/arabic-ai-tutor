@@ -92,6 +92,139 @@ class ResearchText {
     ].join('\n\n');
   }
 
+  /// Rewrites raw LaTeX math inside fenced code comments into Unicode.
+  ///
+  /// Section 10 code is preserved verbatim in the PDF/Word export, so LaTeX
+  /// leaking into `#` comments (`R^{T×p}`, `\approx`, `\times`) reaches the
+  /// reader unchanged. Only comment text is touched; executable code is left
+  /// byte-for-byte intact.
+  static String sanitizeMathInCodeComments(String text) {
+    final lines = text.replaceAll('\r\n', '\n').split('\n');
+    var inFence = false;
+    for (var i = 0; i < lines.length; i++) {
+      if (lines[i].trimLeft().startsWith('```')) {
+        inFence = !inFence;
+        continue;
+      }
+      if (!inFence) continue;
+      final hash = lines[i].indexOf('#');
+      if (hash < 0) continue;
+      lines[i] =
+          '${lines[i].substring(0, hash)}${toUnicodeMath(lines[i].substring(hash))}';
+    }
+    return lines.join('\n');
+  }
+
+  static const Map<String, String> _latexUnicode = {
+    r'\approx': '≈',
+    r'\neq': '≠',
+    r'\leq': '≤',
+    r'\geq': '≥',
+    r'\times': '×',
+    r'\cdot': '·',
+    r'\odot': '⊙',
+    r'\parallel': '∥',
+    r'\triangle': '△',
+    r'\sim': '∼',
+    r'\infty': '∞',
+    r'\partial': '∂',
+    r'\nabla': '∇',
+    r'\sum': '∑',
+    r'\prod': '∏',
+    r'\int': '∫',
+    r'\pm': '±',
+    r'\to': '→',
+    r'\rightarrow': '→',
+    r'\leftarrow': '←',
+    r'\in': '∈',
+    r'\forall': '∀',
+    r'\exists': '∃',
+    r'\alpha': 'α',
+    r'\beta': 'β',
+    r'\gamma': 'γ',
+    r'\delta': 'δ',
+    r'\epsilon': 'ε',
+    r'\varepsilon': 'ε',
+    r'\zeta': 'ζ',
+    r'\eta': 'η',
+    r'\theta': 'θ',
+    r'\Theta': 'Θ',
+    r'\kappa': 'κ',
+    r'\lambda': 'λ',
+    r'\Lambda': 'Λ',
+    r'\mu': 'μ',
+    r'\nu': 'ν',
+    r'\xi': 'ξ',
+    r'\pi': 'π',
+    r'\rho': 'ρ',
+    r'\sigma': 'σ',
+    r'\Sigma': 'Σ',
+    r'\tau': 'τ',
+    r'\phi': 'φ',
+    r'\Phi': 'Φ',
+    r'\chi': 'χ',
+    r'\psi': 'ψ',
+    r'\omega': 'ω',
+    r'\Omega': 'Ω',
+    r'\Delta': 'Δ',
+  };
+
+  /// Converts a LaTeX fragment into readable Unicode (`R^{T×p}` → `ℝᵀˣᵖ`).
+  static String toUnicodeMath(String text) {
+    var out = text.replaceAll(r'\≈', '≈');
+    out = out.replaceAllMapped(
+      RegExp(r'\\text\{([^{}]*)\}'),
+      (match) => match.group(1)!.trim(),
+    );
+    out = out.replaceAllMapped(
+      RegExp(
+        r'\\(?:mathrm|operatorname|mathbf|boldsymbol|mathcal)\{([^{}]*)\}',
+      ),
+      (match) => match.group(1)!,
+    );
+    out = out.replaceAllMapped(
+      RegExp(r'\\hat\{([^{}]*)\}'),
+      (match) => '${match.group(1)}\u0302',
+    );
+    out = out.replaceAllMapped(
+      RegExp(r'\\(?:bar|overline)\{([^{}]*)\}'),
+      (match) => '${match.group(1)}\u0305',
+    );
+    out = out.replaceAllMapped(
+      RegExp(r'\\vec\{([^{}]*)\}'),
+      (match) => '${match.group(1)}\u20D7',
+    );
+    out = out.replaceAllMapped(
+      RegExp(r'\\frac\{([^{}]*)\}\{([^{}]*)\}'),
+      (match) => '${match.group(1)}/${match.group(2)}',
+    );
+    // Real coordinate spaces: R^p and R^{T×p} are typeset as ℝᵖ / ℝᵀˣᵖ.
+    out = out
+        .replaceAll(RegExp(r'R\s*\^\s*\{?\s*T\s*[×x]\s*p\s*\}?'), 'ℝᵀˣᵖ')
+        .replaceAll(RegExp(r'R\s*\^\s*\{?\s*p\s*\}?'), 'ℝᵖ');
+    _latexUnicode.forEach((from, to) => out = out.replaceAll(from, to));
+    out = out
+        .replaceAll(r'\begin{bmatrix}', '[')
+        .replaceAll(r'\end{bmatrix}', ']')
+        .replaceAll(r'\begin{matrix}', '[')
+        .replaceAll(r'\end{matrix}', ']')
+        .replaceAll(r'\\', '؛ ')
+        .replaceAll(RegExp(r'\\([A-Za-z]+)'), '')
+        .replaceAllMapped(
+          RegExp(r'\\[^\sA-Za-z]'),
+          (match) => match[0]!.substring(1),
+        )
+        .replaceAll(r'$$', '')
+        .replaceAll(r'$', '')
+        .replaceAll(r'\[', '')
+        .replaceAll(r'\]', '')
+        .replaceAll(r'\(', '')
+        .replaceAll(r'\)', '')
+        .replaceAll('{', '')
+        .replaceAll('}', '');
+    return out.replaceAll(RegExp(r'[ \t]{2,}'), ' ').trimRight();
+  }
+
   /// Percent-encoded URLs (especially Arabic ones) are unreadable in the UI.
   /// Decoding is best-effort: malformed input falls back to the raw value.
   static String decodeUrl(String url) {
@@ -112,11 +245,45 @@ class ResearchText {
   static final RegExp _latinScript = RegExp(r'[A-Za-z]');
 
   static const Set<String> _queryStopWords = {
-    'a', 'an', 'the', 'of', 'for', 'and', 'or', 'in', 'on', 'with',
-    'using', 'based', 'via', 'to', 'from', 'by', 'as', 'at', 'is', 'are',
-    'be', 'this', 'that', 'these', 'those', 'about', 'into', 'over',
-    'under', 'between', 'through', 'study', 'studies', 'paper', 'article',
-    'approach', 'approaches', 'method', 'methods',
+    'a',
+    'an',
+    'the',
+    'of',
+    'for',
+    'and',
+    'or',
+    'in',
+    'on',
+    'with',
+    'using',
+    'based',
+    'via',
+    'to',
+    'from',
+    'by',
+    'as',
+    'at',
+    'is',
+    'are',
+    'be',
+    'this',
+    'that',
+    'these',
+    'those',
+    'about',
+    'into',
+    'over',
+    'under',
+    'between',
+    'through',
+    'study',
+    'studies',
+    'paper',
+    'article',
+    'approach',
+    'approaches',
+    'method',
+    'methods',
   };
 
   static bool hasArabic(String text) => _arabicScript.hasMatch(text);
@@ -127,10 +294,11 @@ class ResearchText {
   static List<String> englishKeywords(String text, {int maxWords = 5}) {
     final seen = <String>{};
     final words = <String>[];
-    for (final raw in text
-        .toLowerCase()
-        .replaceAll(RegExp(r'[^a-z0-9\-\s]'), ' ')
-        .split(RegExp(r'\s+'))) {
+    for (final raw
+        in text
+            .toLowerCase()
+            .replaceAll(RegExp(r'[^a-z0-9\-\s]'), ' ')
+            .split(RegExp(r'\s+'))) {
       final word = raw.trim();
       if (word.length < 2 || _queryStopWords.contains(word)) continue;
       if (seen.add(word)) words.add(word);

@@ -500,10 +500,13 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    return WillPopScope(
-      onWillPop: () async {
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
         await _saveSettings();
-        return true;
+        if (!context.mounted) return;
+        Navigator.of(context).pop();
       },
       child: Directionality(
         textDirection: TextDirection.rtl,

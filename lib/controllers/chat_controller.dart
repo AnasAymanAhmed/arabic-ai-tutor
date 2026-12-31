@@ -136,33 +136,28 @@ class ChatController extends ChangeNotifier {
     await AppStorage.saveSession(session, saveMessages: false);
   }
 
-  Future<void> unloadSession(
-    Map<String, dynamic> session, {
-    required VoidCallback cancelResearch,
-  }) async {
+  /// Saves the session before it leaves the screen. A running generation or
+  /// research job keeps its message list loaded and untouched, so switching
+  /// chats or starting a new one never cancels the work in flight.
+  Future<void> unloadSession(Map<String, dynamic> session) async {
     if (session['messagesLoaded'] != true ||
         !_sessions.any((item) => identical(item.toMap(), session))) {
       return;
     }
-    if (isLoading &&
-        selectedModel == 'research-mode' &&
-        identical(session, activeChat)) {
-      cancelResearch();
-    }
-    if (isLoading && identical(session, activeChat)) {
-      flushStreamResponse();
-      streamGeneration++;
-      await streamSubscription?.cancel();
-      streamSubscription = null;
-      responseFlushTimer?.cancel();
-      responseFlushTimer = null;
-      clearStreamTarget();
-      isLoading = false;
-      if (!_disposed) notifyListeners();
-    }
     await AppStorage.saveSession(session);
+    if (_hasActiveWork(session)) return;
     session['messages'] = <Map<String, dynamic>>[];
     session['messagesLoaded'] = false;
+  }
+
+  bool _hasActiveWork(Map<String, dynamic> chat) {
+    if (!isLoading) return false;
+    if (identical(streamTargetChat, chat)) return true;
+    final messages = chat['messages'];
+    return messages is List &&
+        messages.whereType<Map>().any(
+          (message) => message['researchPhase'] == 'writing',
+        );
   }
 
   Future<void> stopGeneration() async {
@@ -447,7 +442,6 @@ class ChatController extends ChangeNotifier {
           (partial) {
             if (_disposed ||
                 generation != streamGeneration ||
-                !identical(activeChat, chat) ||
                 aiIndex >= messages.length) {
               return;
             }
@@ -456,7 +450,6 @@ class ChatController extends ChangeNotifier {
           onError: (error) {
             if (_disposed ||
                 generation != streamGeneration ||
-                !identical(activeChat, chat) ||
                 aiIndex >= messages.length) {
               return;
             }
@@ -483,7 +476,6 @@ class ChatController extends ChangeNotifier {
           onDone: () {
             if (_disposed ||
                 generation != streamGeneration ||
-                !identical(activeChat, chat) ||
                 aiIndex >= messages.length) {
               return;
             }
@@ -727,7 +719,6 @@ class ChatController extends ChangeNotifier {
   ) =>
       !_disposed &&
       generation == _researchGeneration &&
-      identical(activeChat, chat) &&
       (chat['messages'] as List).contains(message);
 
   Future<void> _saveResearchRun(
@@ -1277,9 +1268,20 @@ class ChatController extends ChangeNotifier {
               })
               .join('\n')
         : '';
-    final prompt =
+    final basePrompt =
         '$instruction\n\nالرد:\n$oldText'
         '${sourceContext.isEmpty ? '' : '\n\nمصادر الرد:\n$sourceContext'}';
+    // The edit must see the original image/file the answer was based on.
+    var attachments = const <ChatAttachment>[];
+    try {
+      attachments = await attachmentsFromMessage(message);
+    } catch (error) {
+      debugPrint('تعذر تحميل مرفقات الرسالة الأصلية: $error');
+    }
+    final prompt = textForModel(basePrompt, attachments);
+    final imageAttachments = attachments
+        .where((attachment) => attachment.isImage)
+        .toList(growable: false);
 
     if (message['modelId'] == 'research-mode') {
       final generation = ++_researchGeneration;
@@ -1295,6 +1297,7 @@ class ChatController extends ChangeNotifier {
           path: path,
           depth: ResearchDepth.low,
           keys: ResearchKeys.fromSettings(settings),
+          attachments: attachments,
           onProgress: (stage) => _setResearchStage(message, stage, generation),
         );
         if (!_isCurrentResearch(chat, message, generation)) return;
@@ -1350,14 +1353,11 @@ class ChatController extends ChangeNotifier {
           history: const [],
           userText: prompt,
           subjectId: selectedSubject.id,
+          attachments: imageAttachments,
         ).listen(
           queueStreamUpdate,
           onError: (error) {
-            if (_disposed ||
-                generation != streamGeneration ||
-                !identical(activeChat, chat)) {
-              return;
-            }
+            if (_disposed || generation != streamGeneration) return;
             responseFlushTimer?.cancel();
             message
               ..['text'] = oldText
@@ -1370,11 +1370,7 @@ class ChatController extends ChangeNotifier {
             showMessage('تعذر تعديل الرد: ${_friendlyAiError(error)}');
           },
           onDone: () {
-            if (_disposed ||
-                generation != streamGeneration ||
-                !identical(activeChat, chat)) {
-              return;
-            }
+            if (_disposed || generation != streamGeneration) return;
             flushStreamResponse(finish: true);
             streamSubscription = null;
             unawaited(AppStorage.saveSession(chat));
@@ -1771,7 +1767,6 @@ class ChatController extends ChangeNotifier {
         messages == null ||
         index == null ||
         streamTargetGeneration != streamGeneration ||
-        !identical(activeChat, chat) ||
         index >= messages.length) {
       if (finish) clearStreamTarget();
       return;
@@ -1783,12 +1778,16 @@ class ChatController extends ChangeNotifier {
     final displayedResponse = streamResponseRemoveBranding
         ? AssistantText.removeGeminiBranding(response)
         : response;
-    final followOutput = isNearBottom?.call() ?? false;
+    final followOutput =
+        identical(activeChat, chat) && (isNearBottom?.call() ?? false);
     messages[index]['text'] = displayedResponse;
     if (finish) isLoading = false;
     notifyListeners();
     if (followOutput) onFollowOutput?.call();
-    if (finish) clearStreamTarget();
+    if (finish) {
+      clearStreamTarget();
+      unawaited(AppStorage.saveSession(chat));
+    }
   }
 
   void clearStreamTarget() {

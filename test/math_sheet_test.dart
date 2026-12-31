@@ -1,6 +1,7 @@
 import 'package:arabic_ai_tutor/features/math_sheet/math_sheet.dart';
 import 'package:arabic_ai_tutor/widgets/message_bubble.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -26,7 +27,8 @@ void main() {
     });
 
     test('tolerates code fences around the JSON payload', () {
-      const raw = '```json\n{"steps":[{"en":"x = 7","ar":"الناتج"}],"answer":"x = 7"}\n```';
+      const raw =
+          '```json\n{"steps":[{"en":"x = 7","ar":"الناتج"}],"answer":"x = 7"}\n```';
 
       final solution = MathSolution.parse(raw);
 
@@ -40,7 +42,10 @@ void main() {
 
       final solution = MathSolution.parse(raw);
 
-      expect(solution.steps.map((step) => step.expression), ['2x = 12', 'x = 6']);
+      expect(solution.steps.map((step) => step.expression), [
+        '2x = 12',
+        'x = 6',
+      ]);
       expect(solution.answer, isEmpty);
     });
   });
@@ -73,22 +78,25 @@ void main() {
       expect(solution.note, 'تحقق بالتعويض');
     });
 
-    test('keeps unlabelled equation lines as steps and picks the last answer', () {
-      const reply = '''
+    test(
+      'keeps unlabelled equation lines as steps and picks the last answer',
+      () {
+        const reply = '''
 حل المعادلة:
 2x + 5 = 17
 2x = 12
 x = 6
 ''';
 
-      final solution = MathSolution.fromReply(reply);
+        final solution = MathSolution.fromReply(reply);
 
-      expect(solution.steps.map((step) => step.expression), [
-        '2x + 5 = 17',
-        '2x = 12',
-      ]);
-      expect(solution.answer, 'x = 6');
-    });
+        expect(solution.steps.map((step) => step.expression), [
+          '2x + 5 = 17',
+          '2x = 12',
+        ]);
+        expect(solution.answer, 'x = 6');
+      },
+    );
 
     test('reads the English answer keyword', () {
       const reply = '''
@@ -146,7 +154,10 @@ $$ DB = 4 \text{ cm} $$
 
       final solution = MathSolution.fromReply(reply);
 
-      expect(solution.steps.map((step) => step.expression), ['2x = 12', '2x = 12']);
+      expect(solution.steps.map((step) => step.expression), [
+        '2x = 12',
+        '2x = 12',
+      ]);
     });
   });
 
@@ -270,9 +281,7 @@ $$ DB = 4 \text{ cm} $$
           ),
         ),
       );
-      final bytes = await tester.runAsync(
-        () => MathSheetImage.capture(key),
-      );
+      final bytes = await tester.runAsync(() => MathSheetImage.capture(key));
       expect(bytes, isNotNull);
       expect(bytes!.length, greaterThan(100));
       expect(bytes.sublist(1, 4), equals(<int>[0x50, 0x4E, 0x47]));
@@ -324,11 +333,14 @@ $$ DB = 4 \text{ cm} $$
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: Center(
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(12),
               child: SizedBox(
                 width: 420,
-                height: 594,
-                child: MathNotebookSheet(solution: solution, settings: settings),
+                child: MathNotebookSheet(
+                  solution: solution,
+                  settings: settings,
+                ),
               ),
             ),
           ),
@@ -359,7 +371,8 @@ $$ DB = 4 \text{ cm} $$
 
       expect(find.text('خطوات الحل'), findsOneWidget);
       expect(find.text('المعطيات'), findsOneWidget);
-      expect(find.text('الخطوات'), findsOneWidget);
+      // The header already says «خطوات الحل», so «الخطوات» is never repeated.
+      expect(find.text('الخطوات'), findsNothing);
       expect(find.textContaining('x = 6'), findsWidgets);
       expect(find.textContaining('نطرح 5 من الطرفين'), findsOneWidget);
     });
@@ -378,21 +391,106 @@ $$ DB = 4 \text{ cm} $$
       expect(find.text('المعطيات'), findsNothing);
       expect(find.text('القانون'), findsNothing);
       expect(find.textContaining('تحقق بالتعويض'), findsNothing);
-      expect(find.text('الخطوات'), findsOneWidget);
+      expect(find.text('خطوات الحل'), findsOneWidget);
     });
 
-    testWidgets('shows the Arabic side note in the dual language mode',
-        (tester) async {
+    testWidgets('shows the Arabic side note in the dual language mode', (
+      tester,
+    ) async {
       await pumpSheet(
         tester,
         solution: solution,
-        settings: const MathSheetSettings(
-          language: MathSheetLanguage.dualSide,
-        ),
+        settings: const MathSheetSettings(language: MathSheetLanguage.dualSide),
       );
 
       expect(find.textContaining('نطرح 5 من الطرفين'), findsOneWidget);
       expect(find.textContaining('2x = 12'), findsOneWidget);
+    });
+
+    testWidgets('follows an English question into an LTR English sheet', (
+      tester,
+    ) async {
+      await pumpSheet(
+        tester,
+        solution: const MathSolution(
+          steps: [
+            MathStep(expression: 'x = 6', note: 'Divide both sides by 2'),
+          ],
+          answer: 'x = 6',
+        ),
+        settings: const MathSheetSettings(
+          language: MathSheetLanguage.followQuestion,
+        ),
+      );
+
+      expect(find.textContaining('Final answer'), findsOneWidget);
+      final direction = tester.widget<Directionality>(
+        find
+            .descendant(
+              of: find.byType(MathNotebookSheet),
+              matching: find.byType(Directionality),
+            )
+            .first,
+      );
+      expect(direction.textDirection, TextDirection.ltr);
+    });
+
+    testWidgets('keeps an Arabic solution RTL in follow-question mode', (
+      tester,
+    ) async {
+      await pumpSheet(
+        tester,
+        solution: solution,
+        settings: const MathSheetSettings(
+          language: MathSheetLanguage.followQuestion,
+        ),
+      );
+
+      expect(find.text('المعطيات'), findsOneWidget);
+      final direction = tester.widget<Directionality>(
+        find
+            .descendant(
+              of: find.byType(MathNotebookSheet),
+              matching: find.byType(Directionality),
+            )
+            .first,
+      );
+      expect(direction.textDirection, TextDirection.rtl);
+    });
+
+    testWidgets('renders bare LaTeX commands through Math.tex', (tester) async {
+      await pumpSheet(
+        tester,
+        solution: const MathSolution(
+          steps: [
+            MathStep(
+              expression: r'\overline{AB} \parallel \overline{CD}',
+              note: r'\triangle ABC',
+            ),
+          ],
+          answer: r'\overrightarrow{AB} = 2 \text{ cm}',
+        ),
+        settings: const MathSheetSettings(language: MathSheetLanguage.english),
+      );
+
+      expect(find.byType(Math), findsWidgets);
+      expect(find.textContaining(r'\overline{AB}'), findsNothing);
+      expect(find.textContaining(r'\triangle'), findsNothing);
+    });
+
+    testWidgets('grows naturally instead of shrinking with FittedBox', (
+      tester,
+    ) async {
+      await pumpSheet(
+        tester,
+        solution: solution,
+        settings: const MathSheetSettings(fontSize: 18),
+      );
+
+      expect(find.byType(FittedBox), findsNothing);
+      expect(find.byType(AspectRatio), findsNothing);
+      final text = tester.widget<Text>(find.text('خطوات الحل'));
+      expect(text.style?.fontSize, 22);
     });
   });
 }

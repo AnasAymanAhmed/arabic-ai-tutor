@@ -467,6 +467,12 @@ class IntegrityAuditOutcome {
   bool get passed => failures.isEmpty;
 }
 
+/// Dimension label of a failure line (`Equation ↔ code — details` → label).
+String _failureHeadline(String failure) {
+  final index = failure.indexOf(' — ');
+  return index < 0 ? failure : failure.substring(0, index);
+}
+
 /// Single unified 4-perspective peer review and research integrity audit that
 /// runs after all chapters are assembled: mathematical, methodological,
 /// code/reproducibility, and citation/integrity.
@@ -553,34 +559,20 @@ class ResearchIntegrityAuditor {
       );
     }
     if (!equationAudit.passed) {
+      // One consolidated Section 10 defect list: the data-flow and state-space
+      // audits already contribute their issues to [equationAudit.issues], so
+      // repeating them as separate failures tripled the same list.
+      final defects = <String>{
+        ...equationAudit.issues,
+        ...equationAudit.dataFlow.issues,
+        ...equationAudit.stateSpace.issues,
+        if (equationAudit.modelStructureStatus == 'FAIL')
+          equationAudit.modelStructureEvidence,
+      };
       failures.add(
         isEnglish
-            ? 'Equation ↔ code — ${equationAudit.issues.join('; ')}.'
-            : 'المعادلات ↔ الشفرة — ${equationAudit.issues.join('؛ ')}.',
-      );
-    }
-    if (!equationAudit.dataFlow.passed) {
-      failures.add(
-        isEnglish
-            ? 'PyMC data flow — ${equationAudit.dataFlow.issues.join('; ')}.'
-            : 'تدفق بيانات PyMC — ${equationAudit.dataFlow.issues.join('؛ ')}.',
-      );
-    }
-    if (!equationAudit.stateSpace.passed) {
-      failures.add(
-        isEnglish
-            ? 'State-space matrix — ${equationAudit.stateSpace.issues.join('; ')}.'
-            : 'مصفوفة فضاء الحالة — '
-                  '${equationAudit.stateSpace.issues.join('؛ ')}.',
-      );
-    }
-    if (equationAudit.modelStructureStatus == 'FAIL') {
-      failures.add(
-        isEnglish
-            ? 'Model structure (Sections 2/3/6) — '
-                  '${equationAudit.modelStructureEvidence}'
-            : 'بنية النموذج (الأقسام 2/3/6) — '
-                  '${equationAudit.modelStructureEvidence}',
+            ? 'Equation ↔ code — ${defects.join('; ')}.'
+            : 'المعادلات ↔ الشفرة — ${defects.join('؛ ')}.',
       );
     }
     if (!metricsAudit.passed) {
@@ -701,14 +693,14 @@ class ResearchIntegrityAuditor {
                   ? 'All deterministic audits passed.'
                   : 'Blocking audits passed; non-blocking warnings: '
                         '${warnings.join('; ')}')
-            : '${failures.join('; ')}'
+            : 'Blocking dimensions: ${failures.map(_failureHeadline).join('; ')}'
                   '${warnings.isEmpty ? '' : ' Non-blocking: ${warnings.join('; ')}'}',
         evidenceAr: failures.isEmpty
             ? (warnings.isEmpty
                   ? 'نجحت كل عمليات التدقيق الحتمية.'
                   : 'نجحت البوابات المانعة؛ تحذيرات غير مانعة: '
                         '${warnings.join('؛ ')}')
-            : '${failures.join('؛ ')}'
+            : 'الأبعاد المانعة: ${failures.map(_failureHeadline).join('؛ ')}'
                   '${warnings.isEmpty ? '' : ' غير مانع: ${warnings.join('؛ ')}'}',
       ),
       IntegritySummaryRow(
@@ -809,8 +801,8 @@ class ResearchIntegrityAuditor {
         evidenceAr: equationAudit.dataFlow.evidenceReason,
       ),
       IntegritySummaryRow(
-        dimensionEn: 'Model structure consistency (2/3/6)',
-        dimensionAr: 'اتساق بنية النموذج (2/3/6)',
+        dimensionEn: 'Model structure consistency (2/3/10)',
+        dimensionAr: 'اتساق بنية النموذج (2/3/10)',
         result: equationAudit.modelStructureStatus,
         evidenceEn: equationAudit.modelStructureEvidence,
         evidenceAr: equationAudit.modelStructureEvidence,

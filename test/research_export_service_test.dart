@@ -175,7 +175,7 @@ F_mat = [[1, 0], [0, 1]]
 [1] First source. https://example.org/a
 ''';
     final html = ResearchExportService.buildDocumentHtml('Paper', markdown);
-    final headings = RegExp(r'<h2>([^<]*)</h2>')
+    final headings = RegExp(r'<h2(?:[^>]*)>([^<]*)</h2>')
         .allMatches(html)
         .map((m) => m.group(1)!)
         .toList();
@@ -578,10 +578,12 @@ Ledger content.
     final toc = RegExp(
       r'<ol class="toc">([\s\S]*?)</ol>',
     ).firstMatch(html)!.group(1)!;
-    expect(RegExp(r'<li dir="auto">').allMatches(toc).length, 8);
+    expect(RegExp(r'<li[^>]* dir="auto">').allMatches(toc).length, 11);
     expect(
       toc.trimRight(),
-      endsWith('<li dir="auto">References &amp; Verified Sources</li>'),
+      endsWith(
+        '<li class="unnumbered" dir="auto">References &amp; Verified Sources</li>',
+      ),
     );
     expect(toc, contains('<li class="appendix" dir="auto">Appendix A'));
     expect(html, contains('<h2 class="appendix-heading">Appendix A'));
@@ -616,5 +618,42 @@ $$\mathcal{N}(0, 1), \varepsilon_t, \beta^\top, \quad \gamma^{j,k,t},
     ]) {
       expect(html, isNot(contains(raw)), reason: raw);
     }
+  });
+
+  test('references stay unnumbered in both the TOC and the body', () {
+    final buffer = StringBuffer('# Academic Research Report\n\n');
+    for (var i = 1; i <= 3; i++) {
+      buffer.writeln('## Section $i\n\nBody $i.\n');
+    }
+    buffer.writeln('## Appendix A — Search protocol\n\nA.\n');
+    buffer.writeln(
+      '## References & Verified Sources\n\n'
+      '[1] Smith, J. (2020). Paper. https://doi.org/10.1000/x\n',
+    );
+    final html = ResearchExportService.buildDocumentHtml(
+      'Academic Research Report',
+      buffer.toString(),
+    );
+
+    expect(
+      html,
+      contains(
+        '<h2 class="appendix-heading">References &amp; Verified Sources</h2>',
+      ),
+    );
+    expect(html, isNot(contains('4. References')));
+    expect(html, isNot(contains('5. References')));
+    final toc = RegExp(
+      r'<ol class="toc">([\s\S]*?)</ol>',
+    ).firstMatch(html)!.group(1)!;
+    expect(
+      toc,
+      contains(
+        '<li class="unnumbered" dir="auto">References &amp; Verified Sources</li>',
+      ),
+    );
+    // Body numbering skips the appendix too, so content chapters stay 1..3.
+    expect(html, contains('<h2>1. Section 1</h2>'));
+    expect(html, contains('<h2>3. Section 3</h2>'));
   });
 }

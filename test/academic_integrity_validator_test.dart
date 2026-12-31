@@ -512,7 +512,7 @@ model {
         );
         expect(summary, contains('Audit Evidence & Reason'));
         expect(summary, contains('PyMC data-flow audit'));
-        expect(summary, contains('Model structure consistency (2/3/6)'));
+        expect(summary, contains('Model structure consistency (2/3/10)'));
         expect(
           summary,
           contains('STATICALLY VERIFIED (No Live Runtime Execution)'),
@@ -825,4 +825,26 @@ with pm.Model() as model:
       );
     },
   );
+
+  test('Python quality audit rejects the N(...) shorthand', () {
+    const validator = AcademicIntegrityValidator();
+    final issues = validator.auditPythonQuality(
+      '```python\n'
+      '# y_t ~ N(theta_t, sigma_e)\n'
+      'import pymc as pm\n'
+      '```',
+    );
+    expect(issues.join(' '), contains('`N(...)`'));
+    expect(
+      validator.auditPythonQuality(
+        '```python\n'
+        '# y_t ~ Normal(theta_t, sigma_e)\n'
+        'import pymc as pm\n'
+        'with pm.Model():\n'
+        '    pm.Normal("y_obs", mu=0.0, sigma=1.0, observed=y)\n'
+        '```',
+      ),
+      isEmpty,
+    );
+  });
 }

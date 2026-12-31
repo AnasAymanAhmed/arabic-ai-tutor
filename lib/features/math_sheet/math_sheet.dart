@@ -220,6 +220,21 @@ class MathSheetSettings {
     );
   }
 
+  /// Resolves «حسب لغة السؤال» from the question first, then from the rendered
+  /// solution, so labels and text direction match the original language.
+  MathSheetLanguage effectiveLanguage({
+    String question = '',
+    String solutionText = '',
+  }) {
+    if (language != MathSheetLanguage.followQuestion) return language;
+    final probe = question.trim().isNotEmpty ? question : solutionText;
+    return MathSheetLanguageDetector.isEnglish(probe)
+        ? MathSheetLanguage.english
+        : MathSheetLanguage.arabic;
+  }
+
+  bool get isEnglishSheet => language == MathSheetLanguage.english;
+
   /// خط اليد يُحاكى بميل خفيف وتباعد أوسع حتى يُضاف ملف خط يد مخصص لاحقًا.
   bool get rendersHandwriting =>
       hand == MathSheetHand.handwriting ||
@@ -292,6 +307,21 @@ T _byName<T extends Enum>(List<T> values, Object? name, T fallback) {
     if (value.name == name) return value;
   }
   return fallback;
+}
+
+/// Decides the actual sheet language when the user picked «حسب لغة السؤال».
+class MathSheetLanguageDetector {
+  MathSheetLanguageDetector._();
+
+  static final RegExp _arabic = RegExp(r'[\u0600-\u06FF]');
+  static final RegExp _latin = RegExp(r'[A-Za-z]');
+
+  /// English only when the text carries Latin letters and no Arabic at all;
+  /// maths-only input keeps the app's Arabic default.
+  static bool isEnglish(String text) {
+    if (text.trim().isEmpty) return false;
+    return !_arabic.hasMatch(text) && _latin.hasMatch(text);
+  }
 }
 
 class MathSheetSettingsStore {
@@ -682,12 +712,11 @@ class MathSheetGenerator {
   }
 
   static String _buildPrompt(String question, MathSheetSettings settings) {
-    final languageRule = switch (settings.language) {
-      MathSheetLanguage.arabic =>
-        'اكتب كل النصوص بالعربية، واترك الأرقام والقوانين كما هي.',
-      MathSheetLanguage.english => 'اكتب كل النصوص بالإنجليزية.',
-      MathSheetLanguage.dualSide =>
-        'اكتب "en" للإنجليزية (الخطوة نفسها)، و"ar" شرح عربي قصير جدًا بجانبها.',
+    final effective = settings.effectiveLanguage(question: question);
+    final languageRule = switch (effective) {
+      MathSheetLanguage.arabic => 'اكتب النص والشرح بالعربية داخل "en" و"ar" (الورقة عربية بالكامل)، واترك الأرقام والقوانين كما هي.',
+      MathSheetLanguage.english => 'اكتب النص والشرح بالإنجليزية بالكامل داخل "en" و"ar" (الورقة إنجليزية واتجاهها LTR)، ولا تستخدم أي كلمات عربية.',
+      MathSheetLanguage.dualSide => 'اكتب "en" للإنجليزية (الخطوة نفسها)، و"ar" شرح عربي قصير جدًا بجانبها.',
       MathSheetLanguage.englishThenArabic =>
         'اكتب "en" بالإنجليزية، و"ar" ترجمة عربية كاملة للخطوة.',
       MathSheetLanguage.followQuestion =>
@@ -755,8 +784,11 @@ class _SheetLabels {
     required this.isEnglish,
   });
 
-  factory _SheetLabels.of(MathSheetSettings settings) {
-    if (settings.language == MathSheetLanguage.english) {
+  factory _SheetLabels.of(
+    MathSheetSettings settings, {
+    required bool isEnglish,
+  }) {
+    if (isEnglish) {
       return const _SheetLabels(
         given: 'Given',
         required: 'Required',
@@ -789,25 +821,41 @@ class MathNotebookSheet extends StatelessWidget {
     required this.settings,
   });
 
-  static const double _pageRatio = 1 / 1.4142;
+  /// Direction/labels come from the question or the solution itself when the
+  /// setting is «حسب لغة السؤال».
+  bool get _isEnglish =>
+      settings.effectiveLanguage(solutionText: _solutionText()) ==
+      MathSheetLanguage.english;
+
+  String _solutionText() => [
+    solution.topic,
+    ...solution.given,
+    solution.required,
+    solution.formula,
+    ...solution.steps.map((step) => '${step.expression} ${step.note}'),
+    solution.answer,
+    solution.note,
+  ].where((part) => part.trim().isNotEmpty).join(' ');
 
   @override
   Widget build(BuildContext context) {
     final template = _templateFile(settings.templatePath);
     final ink = settings.paper.isDark ? Colors.white : settings.ink.color;
-    final secondary =
-        settings.paper.isDark ? const Color(0xFFB9C4D8) : const Color(0xFF5F6B7F);
+    final secondary = settings.paper.isDark
+        ? const Color(0xFFB9C4D8)
+        : const Color(0xFF5F6B7F);
+    final isEnglish = _isEnglish;
 
-    return AspectRatio(
-      aspectRatio: _pageRatio,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(14),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            ColoredBox(color: settings.paper.paperColor),
-            if (template != null)
-              Opacity(
+    // The sheet grows to its natural height inside the page scroll view: no
+    // AspectRatio and no FittedBox, so long solutions keep a readable font.
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(14),
+      child: Stack(
+        children: [
+          Positioned.fill(child: ColoredBox(color: settings.paper.paperColor)),
+          if (template != null)
+            Positioned.fill(
+              child: Opacity(
                 opacity: settings.templateOpacity.clamp(0.2, 1).toDouble(),
                 child: Image.file(
                   template,
@@ -815,45 +863,47 @@ class MathNotebookSheet extends StatelessWidget {
                   errorBuilder: (_, __, ___) => const SizedBox.shrink(),
                 ),
               ),
-            if (settings.paper.hasLines)
-              CustomPaint(
+            ),
+          if (settings.paper.hasLines)
+            Positioned.fill(
+              child: CustomPaint(
                 painter: _RuledPaperPainter(
                   lineColor: settings.paper.lineColor,
                   marginColor: _marginColor(),
                 ),
               ),
-            if (settings.showRings && settings.paper == MathSheetPaper.notebook)
-              CustomPaint(painter: _RingsPainter(dark: settings.paper.isDark)),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(30, 22, 22, 22),
-              child: Directionality(
-                textDirection: _SheetLabels.of(settings).isEnglish
-                    ? TextDirection.ltr
-                    : TextDirection.rtl,
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    return FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: AlignmentDirectional.topStart,
-                      child: SizedBox(
-                        width: constraints.maxWidth,
-                        child: _buildContent(ink: ink, secondary: secondary),
-                      ),
-                    );
-                  },
-                ),
+            ),
+          if (settings.showRings && settings.paper == MathSheetPaper.notebook)
+            Positioned.fill(
+              child: CustomPaint(
+                painter: _RingsPainter(dark: settings.paper.isDark),
               ),
             ),
-          ],
-        ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(30, 22, 22, 22),
+            child: Directionality(
+              textDirection: isEnglish ? TextDirection.ltr : TextDirection.rtl,
+              child: _buildContent(
+                ink: ink,
+                secondary: secondary,
+                isEnglish: isEnglish,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  Widget _buildContent({required Color ink, required Color secondary}) {
-    final labels = _SheetLabels.of(settings);
-    final textDirection =
-        labels.isEnglish ? TextDirection.ltr : TextDirection.rtl;
+  Widget _buildContent({
+    required Color ink,
+    required Color secondary,
+    required bool isEnglish,
+  }) {
+    final labels = _SheetLabels.of(settings, isEnglish: isEnglish);
+    final textDirection = labels.isEnglish
+        ? TextDirection.ltr
+        : TextDirection.rtl;
     final base = TextStyle(
       fontFamily: settings.fontFamily,
       fontSize: settings.fontSize,
@@ -901,7 +951,8 @@ class MathNotebookSheet extends StatelessWidget {
     }
 
     if (settings.showSteps && solution.steps.isNotEmpty) {
-      children.add(_sectionTitle(labels.steps, ink, textDirection));
+      // The header already carries the steps title, so numbering them must not
+      // repeat «الخطوات» right underneath it.
       for (var i = 0; i < solution.steps.length; i++) {
         children.add(
           _stepRow(
@@ -1091,6 +1142,8 @@ class MathNotebookSheet extends StatelessWidget {
     }
 
     final showNote = settings.explainEachStep && step.note.isNotEmpty;
+    // Notes follow the sheet language: an English sheet must not flip them RTL.
+    final noteDirection = textDirection;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Row(
@@ -1107,7 +1160,7 @@ class MathNotebookSheet extends StatelessWidget {
                   Padding(
                     padding: const EdgeInsets.only(top: 1),
                     child: _direction(
-                      TextDirection.rtl,
+                      noteDirection,
                       MathText(
                         text: step.note,
                         style: base.copyWith(
@@ -1266,7 +1319,7 @@ class _RingsPainter extends CustomPainter {
   bool shouldRepaint(_RingsPainter oldDelegate) => oldDelegate.dark != dark;
 }
 
-/// يرسم نص عربي/إنجليزي مع دعم مقاطع LaTeX بين `$...$`.
+/// يرسم نص عربي/إنجليزي مع دعم مقاطع LaTeX داخل `$...$` أو أوامر LaTeX مباشرة.
 class MathText extends StatelessWidget {
   final String text;
   final TextStyle style;
@@ -1283,6 +1336,10 @@ class MathText extends StatelessWidget {
   static final RegExp _latinRun = RegExp(
     r'[A-Za-z0-9][A-Za-z0-9+\-*/=().,\[\]{}^_ ]*[A-Za-z0-9)]',
   );
+  static final RegExp _dollarMath = RegExp(
+    r'\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$',
+  );
+  static final RegExp _latexCommand = RegExp(r'\\[A-Za-z]+');
 
   /// يحمي المقاطع اللاتينية/الرياضية داخل الجملة العربية من انقلاب ترتيبها.
   String _isolateLatinRuns(String raw) {
@@ -1292,56 +1349,244 @@ class MathText extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final segments = _split(_isolateLatinRuns(text));
+    final segments = _split(text);
     if (segments.length == 1 && !segments.first.isMath) {
       return Text(
-        segments.first.value,
+        _isolateLatinRuns(segments.first.value),
         style: style,
         maxLines: maxLines,
         overflow: maxLines == null ? null : TextOverflow.ellipsis,
       );
     }
-    return Wrap(
-      spacing: 3,
-      runSpacing: 2,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        for (final segment in segments)
-          segment.isMath
-              ? Directionality(
+    // Text.rich flows the prose and keeps each formula atomic, so a maths
+    // expression can never be sliced across two lines.
+    return Text.rich(
+      TextSpan(
+        style: style,
+        children: [
+          for (final segment in segments)
+            if (segment.isMath)
+              WidgetSpan(
+                alignment: PlaceholderAlignment.middle,
+                child: Directionality(
                   textDirection: TextDirection.ltr,
                   child: Math.tex(
                     segment.value,
                     textStyle: style,
                     mathStyle: MathStyle.text,
-                    onErrorFallback: (_) => Text(
-                      segment.value,
-                      style: style.copyWith(fontFamily: 'monospace'),
-                    ),
+                    onErrorFallback: (_) =>
+                        Text(unicodeFallback(segment.value), style: style),
                   ),
-                )
-              : Text(segment.value, style: style),
-      ],
+                ),
+              )
+            else
+              TextSpan(text: _isolateLatinRuns(segment.value)),
+        ],
+      ),
+      maxLines: maxLines,
+      overflow: maxLines == null ? null : TextOverflow.ellipsis,
     );
   }
 
   List<_MathSegment> _split(String raw) {
     final segments = <_MathSegment>[];
-    final pattern = RegExp(r'\$\$([^$]+)\$\$|\$([^$]+)\$');
     var cursor = 0;
-    for (final match in pattern.allMatches(raw)) {
+    for (final match in _dollarMath.allMatches(raw)) {
       if (match.start > cursor) {
-        segments.add(_MathSegment(raw.substring(cursor, match.start), false));
+        segments.addAll(_splitLatex(raw.substring(cursor, match.start)));
       }
       final formula = (match.group(1) ?? match.group(2) ?? '').trim();
       if (formula.isNotEmpty) segments.add(_MathSegment(formula, true));
       cursor = match.end;
     }
     if (cursor < raw.length) {
-      segments.add(_MathSegment(raw.substring(cursor), false));
+      segments.addAll(_splitLatex(raw.substring(cursor)));
     }
     if (segments.isEmpty) segments.add(_MathSegment(raw, false));
     return segments;
+  }
+
+  /// Bare commands such as `\overline{AB} \parallel \overline{CD}` are maths
+  /// too; they are lifted out of the prose and rendered by [Math.tex].
+  List<_MathSegment> _splitLatex(String text) {
+    final segments = <_MathSegment>[];
+    var cursor = 0;
+    for (final match in _latexCommand.allMatches(text)) {
+      if (match.start < cursor) continue;
+      final end = _latexExpressionEnd(text, match.start);
+      if (end <= match.start) continue;
+      if (match.start > cursor) {
+        segments.add(_MathSegment(text.substring(cursor, match.start), false));
+      }
+      segments.add(_MathSegment(text.substring(match.start, end).trim(), true));
+      cursor = end;
+    }
+    if (cursor < text.length) {
+      segments.add(_MathSegment(text.substring(cursor), false));
+    }
+    return segments;
+  }
+
+  /// Consumes a LaTeX expression from [start]: commands, brace/bracket groups,
+  /// scripts, numbers and short segment labels. Prose words end the expression.
+  static int _latexExpressionEnd(String text, int start) {
+    var i = start;
+    int? lastEnd;
+    while (i < text.length) {
+      final char = text[i];
+      if (char == '\\') {
+        final command = RegExp(r'^\\[A-Za-z]+').firstMatch(text.substring(i));
+        if (command == null) {
+          i += 2;
+          lastEnd = i;
+          continue;
+        }
+        i += command.end;
+        lastEnd = i;
+        continue;
+      }
+      if (char == '{' || char == '[' || char == '(') {
+        final close = char == '{' ? '}' : (char == '[' ? ']' : ')');
+        final closeAt = _matchingBracket(text, i, char, close);
+        if (closeAt < 0) break;
+        i = closeAt + 1;
+        lastEnd = i;
+        continue;
+      }
+      if (char == '_' || char == '^') {
+        i++;
+        if (i < text.length && text[i] == '{') {
+          final closeAt = _matchingBracket(text, i, '{', '}');
+          if (closeAt < 0) break;
+          i = closeAt + 1;
+        } else if (i < text.length) {
+          i++;
+        }
+        lastEnd = i;
+        continue;
+      }
+      if (RegExp(r'[0-9]').hasMatch(char)) {
+        while (i < text.length && RegExp(r'[0-9.]').hasMatch(text[i])) {
+          i++;
+        }
+        lastEnd = i;
+        continue;
+      }
+      if (RegExp(r'[A-Z]').hasMatch(char)) {
+        var j = i;
+        while (j < text.length && RegExp(r'[A-Za-z]').hasMatch(text[j])) {
+          j++;
+        }
+        // More than three letters is an ordinary word, not a labelled figure.
+        if (j - i > 3) break;
+        i = j;
+        lastEnd = i;
+        continue;
+      }
+      if (RegExp(r'[a-z]').hasMatch(char)) {
+        // A single lowercase symbol is a maths variable.
+        i++;
+        lastEnd = i;
+        continue;
+      }
+      if (char == ' ' || char == '\t') {
+        var j = i;
+        while (j < text.length && (text[j] == ' ' || text[j] == '\t')) {
+          j++;
+        }
+        if (j >= text.length) break;
+        final next = text[j];
+        final continues =
+            next == '\\' ||
+            RegExp(r'[0-9A-Z{(\[=+\-*/|×·<>≈≠≤≥:±→∈^_]').hasMatch(next);
+        if (!continues) break;
+        i = j;
+        continue;
+      }
+      if ('=+-*/|×·.,<>≈≠≤≥:±→∈'.contains(char)) {
+        i++;
+        lastEnd = i;
+        continue;
+      }
+      break;
+    }
+    var end = lastEnd ?? start;
+    while (end > start && ' \t,.;:=+-*/|×·'.contains(text[end - 1])) {
+      end--;
+    }
+    return end;
+  }
+
+  static int _matchingBracket(
+    String text,
+    int open,
+    String opener,
+    String closer,
+  ) {
+    var depth = 0;
+    for (var i = open; i < text.length; i++) {
+      if (text[i] == opener) depth++;
+      if (text[i] == closer) {
+        depth--;
+        if (depth == 0) return i;
+      }
+    }
+    return -1;
+  }
+
+  /// Last-resort readable form when [Math.tex] cannot parse a fragment.
+  static String unicodeFallback(String tex) {
+    var out = tex.replaceAll(r'\≈', '≈');
+    const replacements = <String, String>{
+      r'\approx': '≈',
+      r'\neq': '≠',
+      r'\leq': '≤',
+      r'\geq': '≥',
+      r'\times': '×',
+      r'\cdot': '·',
+      r'\parallel': '∥',
+      r'\triangle': '△',
+      r'\sim': '∼',
+      r'\theta': 'θ',
+      r'\sigma': 'σ',
+      r'\mu': 'μ',
+      r'\gamma': 'γ',
+      r'\epsilon': 'ε',
+      r'\varepsilon': 'ε',
+      r'\beta': 'β',
+      r'\alpha': 'α',
+      r'\sum': '∑',
+      r'\sqrt': '√',
+      r'\pm': '±',
+      r'\to': '→',
+      r'\rightarrow': '→',
+      r'\in': '∈',
+      r'\odot': '⊙',
+    };
+    replacements.forEach((from, to) => out = out.replaceAll(from, to));
+    out = out.replaceAllMapped(
+      RegExp(r'\\text\{([^{}]*)\}'),
+      (match) => match.group(1)!.trim(),
+    );
+    out = out.replaceAllMapped(
+      RegExp(r'\\overrightarrow\{([^{}]*)\}'),
+      (match) => '${match.group(1)}\u20D7',
+    );
+    out = out.replaceAllMapped(
+      RegExp(r'\\overline\{([^{}]*)\}'),
+      (match) => '${match.group(1)}\u0305',
+    );
+    out = out.replaceAllMapped(
+      RegExp(r'\\frac\{([^{}]*)\}\{([^{}]*)\}'),
+      (match) => '(${match.group(1)})/(${match.group(2)})',
+    );
+    out = out
+        .replaceAll('{', '')
+        .replaceAll('}', '')
+        .replaceAll(RegExp(r'\\[A-Za-z]+'), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    return out;
   }
 }
 
@@ -1538,17 +1783,7 @@ class _MathSheetPageState extends State<MathSheetPage> {
     final solution = _solution;
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('ورقة الماث'),
-        actions: [
-          if (solution != null)
-            IconButton(
-              tooltip: 'حفظ كصورة',
-              onPressed: _saving ? null : _saveImage,
-              icon: const Icon(Icons.download_rounded),
-            ),
-        ],
-      ),
+      appBar: AppBar(title: const Text('ورقة الماث')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -1710,16 +1945,7 @@ class _MathSheetPreviewPageState extends State<MathSheetPreviewPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('ورقة الماث'),
-        actions: [
-          IconButton(
-            tooltip: 'حفظ كصورة',
-            onPressed: _saving ? null : _saveImage,
-            icon: const Icon(Icons.download_rounded),
-          ),
-        ],
-      ),
+      appBar: AppBar(title: const Text('ورقة الماث')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [

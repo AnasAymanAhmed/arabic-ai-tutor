@@ -14,18 +14,33 @@ android {
         targetCompatibility = JavaVersion.VERSION_21
     }
 
+    signingConfigs {
+        // Stable personal keystore so every APK upgrade installs over the
+        // previous build instead of failing with "App not installed".
+        create("personal") {
+            storeFile = file("personal-release.jks")
+            storePassword = "personal123456"
+            keyAlias = "personal_key"
+            keyPassword = "personal123456"
+        }
+    }
+
     defaultConfig {
         applicationId = "com.anas.tutor.arabic_ai_tutor"
         minSdk = 24
         targetSdk = 37
-        versionCode = flutter.versionCode
+        // Monotonic per-build code: Android only accepts an update when the
+        // new versionCode is strictly greater than the installed one.
+        versionCode = (System.currentTimeMillis() / 60000).toInt()
         versionName = flutter.versionName
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("personal")
+        }
         release {
-            // Debug keys allow installing CI/local release APKs; replace with a release keystore for store distribution.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("personal")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

@@ -164,10 +164,7 @@ class _ChatScreenState extends State<ChatScreen> {
   set _activeChat(Map<String, dynamic>? value) =>
       _chatController.setActiveChat(value);
   bool get _isLoading => _chatController.isLoading;
-  set _isLoading(bool value) => _chatController.isLoading = value;
   bool get _isPreparingMessage => _chatController.isPreparingMessage;
-  set _isPreparingMessage(bool value) =>
-      _chatController.isPreparingMessage = value;
   bool _showScrollBtn = false;
   bool _isScrolled = false;
   StreamSubscription<List<SharedMediaFile>>? _sharingSubscription;
@@ -364,17 +361,11 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _unloadSession(Map<String, dynamic> session) async {
-    await _chatController.unloadSession(
-      session,
-      cancelResearch: () => _cancelActiveResearch(session),
-    );
+    await _chatController.unloadSession(session);
   }
 
   void _stopGeneration() =>
       unawaited(_chatController.stopGeneration());
-
-  void _cancelActiveResearch(Map<String, dynamic> chat) =>
-      _chatController.cancelResearch(chat);
 
   void _scrollToBottom() {
     Future.delayed(const Duration(milliseconds: 80), () {

@@ -642,6 +642,12 @@ class AcademicIntegrityValidator {
         '`def normal_logpdf(...)` or use `pm.Normal`/`scipy.stats.norm`.',
       );
     }
+    if (RegExp(r'(?<![\w.])N\s*\(').hasMatch(code)) {
+      issues.add(
+        '`N(...)` shorthand is banned in Section 10 header comments and code; '
+        'write `Normal(...)` or `pm.Normal(...)` explicitly.',
+      );
+    }
     return issues;
   }
 
@@ -1575,8 +1581,8 @@ class AcademicIntegrityValidator {
             'لم تُدقَّق أي مصفوفة انتقال `F_mat`.',
       ),
       IntegritySummaryRow(
-        dimensionEn: 'Model structure consistency (2/3/6)',
-        dimensionAr: 'اتساق بنية النموذج (2/3/6)',
+        dimensionEn: 'Model structure consistency (2/3/10)',
+        dimensionAr: 'اتساق بنية النموذج (2/3/10)',
         result: eq?.modelStructureStatus ?? 'N/A',
         evidenceEn:
             eq?.modelStructureEvidence ??
