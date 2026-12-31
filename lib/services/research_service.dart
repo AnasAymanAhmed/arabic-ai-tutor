@@ -29,11 +29,13 @@ import 'engines/foundations_engine.dart';
 import 'engines/literature_engine.dart';
 import 'engines/mathematics_engine.dart';
 import 'engines/verification_engine.dart';
+import 'math_formalism_validator.dart';
 import 'python_runner_service.dart';
 import 'research_audit.dart';
 import 'research_cancellation.dart';
 import 'research_evidence_engine.dart';
 import 'research_integrity_validator.dart';
+import 'research_ir_compiler.dart';
 import 'research_quality_gates.dart';
 import 'research_search_providers.dart';
 
@@ -546,6 +548,8 @@ class ResearchService {
       const KnowledgeGraphSynthesizer();
   final FoundationsEngine _foundations = const FoundationsEngine();
   final MathematicsEngine _mathematics = const MathematicsEngine();
+  final ResearchIrCompiler _irCompiler = const ResearchIrCompiler();
+  final MathFormalismValidator _mathValidator = const MathFormalismValidator();
   final ExperimentsEngine _experiments = const ExperimentsEngine();
   final VerificationEngine _verification = const VerificationEngine();
   late final ResearchSearchProviders _searchProviders;
@@ -1944,6 +1948,71 @@ class ResearchService {
       );
     }
 
+    // Engine 2's Research Architect: the deterministic ResearchIR.json artefact
+    // is compiled and validated BEFORE Engine 3 runs, so every formal section is
+    // governed by one typed symbol/dimensionality table, one falsifiable
+    // hypothesis matrix, one acyclic concept DAG and one locked baseline list.
+    var researchIr = ResearchIr.empty;
+    if (isAcademicHigh) {
+      progress(
+        isEnglishReport
+            ? '🧩 Engine 2 — Research Architect: compiling ResearchIR.json (Pass 2A, temperature 0.10)...'
+            : '🧩 المحرك الثاني — مهندس البحث: تصريف ResearchIR.json (التمريرة 2A، الحرارة 0.10)...',
+        stationIndex: ResearchStation.contract,
+      );
+      final irCompilation = await _irCompiler.build(
+        topic: prompt,
+        chapters: working.plan.chapters,
+        cards: cards,
+        dossier: _dossier,
+        lessons: lessons.lessons,
+        isEnglish: isEnglishReport,
+        modelForm: modelContract.modelForm,
+        observationEquation: modelContract.observationEquation,
+        stateEquation: modelContract.stateEquation,
+        complete: (system, user) => _completeWithFallback(
+          keys,
+          system: system,
+          user: user,
+          preferredProvider: _preferredFor(keys, 1),
+          jsonResponse: true,
+          trackHealth: false,
+          maxAttempts: 1,
+          temperature: ResearchIrCompiler.passATemperature,
+        ),
+      );
+      researchIr = irCompilation.ir;
+      if (irCompilation.repairs.isNotEmpty) {
+        progress(
+          isEnglishReport
+              ? '🛠️ ResearchIR deterministic repairs: ${irCompilation.repairs.take(3).join('; ')}'
+              : '🛠️ إصلاحات حتمية على ResearchIR: ${irCompilation.repairs.take(3).join('؛ ')}',
+          stationIndex: ResearchStation.contract,
+        );
+      }
+      if (irCompilation.issues.isNotEmpty) {
+        progress(
+          isEnglishReport
+              ? '🛡️ ResearchIR validator rejected the agent answer (${irCompilation.issues.take(2).join('; ')}); the deterministic artefact is locked.'
+              : '🛡️ رفض مدقق ResearchIR إجابة الوكيل (${irCompilation.issues.take(2).join('؛ ')}); ثُبّت العقد الحتمي.',
+          stationIndex: ResearchStation.contract,
+        );
+      }
+      progress(
+        isEnglishReport
+            ? '🔒 ResearchIR locked: ${researchIr.toSummary(isEnglish: true)} — hypothesis ids ${researchIr.hypothesisIds.join(', ')}; baselines ${researchIr.baselineNames.join(', ')}.'
+            : '🔒 ثُبّت ResearchIR: ${researchIr.toSummary(isEnglish: false)} — معرفات الفرضيات ${researchIr.hypothesisIds.join('، ')}؛ النماذج المرجعية ${researchIr.baselineNames.join('، ')}.',
+        stationIndex: ResearchStation.contract,
+      );
+      await saveEngine(
+        AcademicEngine.foundations,
+        contract: {
+          ...modelContract.toJson(),
+          'researchIr': researchIr.toJson(),
+        },
+      );
+    }
+
     Future<void> runChapter(
       int index, {
       bool recovery = false,
@@ -2055,6 +2124,20 @@ class ResearchService {
           knowledgeGraphBlock: knowledgeGraph.toPromptBlock(
             isEnglish: isEnglishReport,
           ),
+          irBlock: isAcademicHigh
+              ? _irCompiler.splitPassSuffix(
+                  chapterIndex: index,
+                  ir: researchIr,
+                  isEnglish: isEnglishReport,
+                )
+              : '',
+          mathFormalismBlock: isAcademicHigh && index >= 2 && index <= 5
+              ? _mathValidator.promptSuffix(
+                  chapterIndex: index,
+                  ir: researchIr,
+                  isEnglish: isEnglishReport,
+                )
+              : '',
           preferredProviderOverride: recovery ? preferred : provider,
           timeout: recovery ? _recoveryChapterTimeout : timeout,
           onStage: (stage) => progress(
@@ -2295,6 +2378,47 @@ class ResearchService {
             chapter: index + 1,
           );
         }
+        // Engine 3's deterministic 10-pillar audit: tensor dimensionality,
+        // unit homogeneity, LaTeX canonicalisation and hypothesis traceability.
+        final formalism = _mathValidator.validate(
+          text,
+          ir: researchIr,
+          isEnglish: isEnglishReport,
+          requireTheoremAndLemma: index == 2,
+        );
+        if (formalism.repairs.isNotEmpty) {
+          latexIssueCount += formalism.repairs.length;
+        }
+        if (!formalism.passed) {
+          progress(
+            isEnglishReport
+                ? '🧮 Engine 3 formalism audit, Section ${index + 1}: ${formalism.messages.take(3).join('; ')}'
+                : '🧮 تدقيق الصياغة الرياضية (المحرك الثالث) للقسم ${index + 1}: ${formalism.messages.take(3).join('؛ ')}',
+            stationIndex: ResearchStation.audit,
+            chapter: index + 1,
+          );
+        }
+      }
+      // Pass 3C — validate the MathToCodeSpec.json artefact (or lock the
+      // deterministic one) before Engine 4 consumes the implementation section.
+      final mathCodeIndex = chapterCount >= 11 ? 9 : 5;
+      if (chapterCount > mathCodeIndex) {
+        final codeText = drafts[mathCodeIndex] ?? '';
+        final spec = MathToCodeSpec.tryParse(codeText) ??
+            _mathValidator.deterministicSpec(ir: researchIr);
+        final specIssues = const MathToCodeSpecValidator().validate(spec);
+        progress(
+          specIssues.isEmpty
+              ? (isEnglishReport
+                    ? '✅ MathToCodeSpec.json validated (log-posterior, O(·) ledger, log-sum-exp, Cholesky, gradient clipping, SEED = 42).'
+                    : '✅ تم التحقق من MathToCodeSpec.json (اللوغاريتم اللاحق، سجل O(·)، log-sum-exp، Cholesky، تقصيص التدرج، SEED = 42).')
+              : (isEnglishReport
+                    ? '⚠️ MathToCodeSpec.json defects: ${specIssues.take(3).map((issue) => issue.message).join('; ')}'
+                    : '⚠️ عيوب في MathToCodeSpec.json: ${specIssues.take(3).map((issue) => issue.message).join('؛ ')}'),
+          stationIndex: ResearchStation.audit,
+          chapter: mathCodeIndex + 1,
+        );
+        latexIssueCount += specIssues.length;
       }
       // Guarantee the relationship structure of Section 2: when the writer
       // fell back to paper-by-paper summaries, the deterministic edge list is
@@ -2386,11 +2510,18 @@ class ResearchService {
           ),
         );
         final revised = drafts[index];
-        if (revised == null || revised.trim().isEmpty) {
+        // Fallback protection: a garbled, truncated or offline reply must never
+        // overwrite a proof that already passed the formal audit.
+        if (revised == null ||
+            revised.trim().isEmpty ||
+            !_mathValidator.acceptsCriticRevision(
+              original: draft,
+              candidate: revised,
+            )) {
           progress(
             isEnglishReport
-                ? '⚠️ The revision of Section ${index + 1} did not complete; the previous draft is kept.'
-                : '⚠️ لم تكتمل مراجعة القسم ${index + 1}؛ تُحتفظ المسودة السابقة.',
+                ? '⚠️ The revision of Section ${index + 1} did not complete or was rejected by the proof guard; the previous draft is kept.'
+                : '⚠️ لم تكتمل مراجعة القسم ${index + 1} أو رفضها حارس البرهان؛ تُحتفظ المسودة السابقة.',
             stationIndex: ResearchStation.writing,
             chapter: index + 1,
           );
@@ -3468,6 +3599,8 @@ class ResearchService {
     String? revisionFeedback,
     String episodicLessons = '',
     String knowledgeGraphBlock = '',
+    String irBlock = '',
+    String mathFormalismBlock = '',
     ResearchProvider? preferredProviderOverride,
     Duration? timeout,
     int maxProviderAttempts = 3,
@@ -3592,6 +3725,8 @@ class ResearchService {
         episodicLessons,
       if (knowledgeGraphBlock.trim().isNotEmpty && index == 1)
         knowledgeGraphBlock,
+      if (irBlock.trim().isNotEmpty) irBlock,
+      if (mathFormalismBlock.trim().isNotEmpty) mathFormalismBlock,
       if (roleMandate.isNotEmpty) roleMandate,
       if (isAcademicHigh) _enginePromptSuffix(index, total, isEnglish),
       'الموضوع العام للبحث: $topic',
@@ -3637,7 +3772,17 @@ class ResearchService {
                     ]
                 : _openRouterModels[index % _openRouterModels.length])
           : null,
-      temperature: isAcademicHigh && index >= 2 && index <= 9 ? 0.15 : 0.35,
+      // Engine 2 Pass 2B writes Sections 1–2 at 0.30; Engine 3 writes the formal
+      // sections 3–6 at 0.10; Engine 4 keeps 0.15.
+      temperature: isAcademicHigh
+          ? index <= 1
+                ? ResearchIrCompiler.passBTemperature
+                : index <= 5
+                ? MathFormalismValidator.temperature
+                : index <= 9
+                ? 0.15
+                : 0.35
+          : 0.35,
     );
     // Academic HIGH sections are long; cap a single attempt so one stalled
     // provider cannot hang the whole run for 30 minutes.
