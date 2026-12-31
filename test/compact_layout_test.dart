@@ -1,6 +1,7 @@
 import 'package:arabic_ai_tutor/utils/responsive_layout.dart';
 import 'package:arabic_ai_tutor/widgets/chat_input.dart';
 import 'package:arabic_ai_tutor/widgets/research_pipeline_stage_bar.dart';
+import 'package:arabic_ai_tutor/widgets/research_progress_tracker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -122,6 +123,39 @@ void main() {
       const Offset(-120, 0),
     );
     await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the engine tracker card fits a 300dp floating window', (
+    tester,
+  ) async {
+    await pumpAt(
+      tester,
+      const Size(300, 720),
+      ResearchProgressTracker(
+        isRunning: true,
+        status: 'المحرك الثالث — الصياغة الرياضية الرسمية',
+        log: const [
+          'المحرك الأول — البحث والتوثيق: 10 مصادر مفتوحة',
+          'المحرك الثاني — التأسيس وعقد الرموز',
+        ],
+        chapters: const [
+          {'index': 0, 'title': 'Problem Formulation', 'status': 'done', 'words': 1200},
+          {'index': 1, 'title': 'Identifiability', 'status': 'running', 'words': 0},
+        ],
+        startedAtMs: DateTime.now().millisecondsSinceEpoch,
+        colorScheme: ThemeData(useMaterial3: true).colorScheme,
+        isAcademicHigh: true,
+        phase: 'writing',
+        trace: const [
+          {'s': 2, 't': 'كتابة 11 فصلًا على العقد المقفول'},
+        ],
+        onStop: () {},
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 60));
+
+    expect(tester.takeException(), isNull);
     expect(tester.takeException(), isNull);
   });
 

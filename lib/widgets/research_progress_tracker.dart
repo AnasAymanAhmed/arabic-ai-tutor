@@ -573,13 +573,19 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
               color: color,
             ),
             const SizedBox(width: 4),
-            Text(
-              engine.label,
-              style: TextStyle(
-                fontFamily: 'Cairo',
-                fontSize: 10.5,
-                fontWeight: active ? FontWeight.w700 : FontWeight.w600,
-                color: color,
+            // A 300 dp floating window cannot fit the longest engine label at
+            // its natural width, so the chip shrinks instead of overflowing.
+            Flexible(
+              child: Text(
+                engine.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: 'Cairo',
+                  fontSize: 10.5,
+                  fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+                  color: color,
+                ),
               ),
             ),
           ],

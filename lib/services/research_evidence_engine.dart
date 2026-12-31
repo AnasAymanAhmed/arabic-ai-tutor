@@ -1040,7 +1040,14 @@ class EvidenceCollector {
           .replaceAll(RegExp(r'\s+'), ' ')
           .trim();
       if (text.isEmpty) continue;
-      final chunks = _chunks(text, researchCardContentBudget).take(3).toList();
+      // The full document enters the drawer: a 40-page PDF used to be cut to
+      // three ~2,800-character chunks (~1,000 words) which silently dropped the
+      // evidence the report needed.
+      final chunks = _chunks(
+        text,
+        researchCardContentBudget,
+        maxChunks: maxPdfDocumentChunks,
+      );
       for (var index = 0; index < chunks.length; index++) {
         cards.add(
           ResearchEvidenceCard(
@@ -1058,10 +1065,16 @@ class EvidenceCollector {
     return cards;
   }
 
-  static List<String> _chunks(String text, int size) {
+  static const int maxPdfDocumentChunks = 14;
+
+  static List<String> _chunks(
+    String text,
+    int size, {
+    int maxChunks = 4,
+  }) {
     final chunks = <String>[];
     var start = 0;
-    while (start < text.length && chunks.length < 4) {
+    while (start < text.length && chunks.length < maxChunks) {
       if (text.length - start <= size) {
         chunks.add(text.substring(start).trim());
         break;

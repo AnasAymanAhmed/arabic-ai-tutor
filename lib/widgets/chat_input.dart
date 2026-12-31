@@ -407,6 +407,9 @@ class ChatInputState extends State<ChatInput> {
             mimeType: 'application/pdf',
             fileName: fileName,
             textContent: result.extractedText,
+            pageTexts: [
+              for (final page in result.pages) page.text.trim(),
+            ],
           ),
         );
         if (!mounted) return;

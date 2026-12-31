@@ -17,8 +17,13 @@ import 'academic_high_appendix.dart';
 import 'engines/engine_checkpoint.dart';
 import 'engines/critic_actor.dart';
 import 'engines/knowledge_graph.dart';
+import 'evidence_dossier.dart';
+import 'full_text_synthesizer.dart';
+import 'research_fulltext_harvester.dart';
+import 'research_query_angles.dart';
 import 'research_lessons.dart';
 import 'research_task_router.dart';
+import 'research_workspace_service.dart';
 import 'engines/experiments_engine.dart';
 import 'engines/foundations_engine.dart';
 import 'engines/literature_engine.dart';
@@ -485,18 +490,32 @@ class ResearchService {
   static const selfHealingBudget = Duration(seconds: 90);
   static const selfHealingMaxAttempts = 1;
 
+  /// Every academic generation call now asks for the 8192-token ceiling so a
+  /// single stage can return 5,000+ words without being clipped.
+  static const int maxOutputTokens = 8192;
+
   ResearchService({
     http.Client? client,
     Duration? chapterTimeout,
     Duration? recoveryChapterTimeout,
     PythonRunnerService? pythonRunner,
     EngineCheckpointStore? checkpointStore,
+    FullTextHarvester? harvester,
+    ResearchWorkspaceService? workspaceService,
+    EvidenceRanker? ranker,
+    FullTextSynthesizer? synthesizer,
+    bool enableFullTextHarvest = true,
   }) : _client = client ?? http.Client(),
        _chapterTimeout = chapterTimeout ?? defaultChapterTimeout,
        _recoveryChapterTimeout =
            recoveryChapterTimeout ?? defaultChapterTimeout,
        _pythonRunner = pythonRunner ?? PythonRunnerService(),
-       _checkpoints = checkpointStore ?? const EngineCheckpointStore() {
+       _checkpoints = checkpointStore ?? const EngineCheckpointStore(),
+       _harvester = harvester ?? FullTextHarvester(client: client),
+       _workspaces = workspaceService ?? ResearchWorkspaceService(),
+       _ranker = ranker ?? const EvidenceRanker(),
+       _synthesizer = synthesizer ?? const FullTextSynthesizer(),
+       _fullTextHarvest = enableFullTextHarvest {
     _searchProviders = ResearchSearchProviders(client: _client);
     _collector = EvidenceCollector(providers: _searchProviders);
     _adaptiveResearcher = AdaptiveResearcher(collector: _collector);
@@ -515,6 +534,12 @@ class ResearchService {
   final Duration _recoveryChapterTimeout;
   final PythonRunnerService _pythonRunner;
   final EngineCheckpointStore _checkpoints;
+  final FullTextHarvester _harvester;
+  final ResearchWorkspaceService _workspaces;
+  final EvidenceRanker _ranker;
+  final FullTextSynthesizer _synthesizer;
+  final bool _fullTextHarvest;
+  EvidenceDossier _dossier = EvidenceDossier.empty;
   final LiteratureEngine _literature = const LiteratureEngine();
   final CriticActorDebate _debate = const CriticActorDebate();
   final KnowledgeGraphSynthesizer _knowledgeGraph =
@@ -555,7 +580,21 @@ class ResearchService {
   void close() {
     _client.close();
     _searchProviders.close();
+    _harvester.close();
   }
+
+  /// Engine 5 calls this the moment the final report is saved: the ephemeral
+  /// workspace dies silently, with no user action and no leftover bytes.
+  Future<void> discardWorkspace(String? runId) async {
+    final id = (runId ?? '').trim();
+    if (id.isEmpty) return;
+    _dossier = EvidenceDossier.empty;
+    await _workspaces.discard(id);
+  }
+
+  /// The dossier ranked by the last Engine 1 run (empty when the harvest was
+  /// skipped or produced nothing).
+  EvidenceDossier get lastDossier => _dossier;
 
   Future<ResearchResult> answer({
     required String prompt,
@@ -1094,6 +1133,20 @@ class ResearchService {
         stats: collection.stats,
       );
     }
+    // Engine 1 stage 2 — the 10-source full-text arsenal. The harvested corpus
+    // goes to the ephemeral workspace, and only the locally ranked dossier
+    // reaches the prompts.
+    final fullTextDigest = path == ResearchPath.academic
+        ? await _harvestFullTexts(
+            subject: subject,
+            queries: effectiveQueries,
+            attachments: attachments,
+            keys: keys,
+            runId: runId,
+            progress: progress,
+            isEnglish: reportIsEnglish,
+          )
+        : '';
     var provisionalPlan = _planner.heuristicPlan(
       topic: subject,
       pathName: path.name,
@@ -1265,7 +1318,192 @@ class ResearchService {
       provider: 'evidence-gate',
       package: package,
       log: log,
+      evidence: fullTextDigest.trim().isEmpty ? null : fullTextDigest,
     );
+  }
+
+  /// Harvests the ten open sources, stores every document in the ephemeral
+  /// workspace, ranks the paragraphs locally and returns the Map-Reduce digest
+  /// handed to the synthesis chapters.
+  ///
+  /// Fully best-effort: a missing plugin, an offline device or a dead endpoint
+  /// degrades to an empty digest instead of failing the research run.
+  Future<String> _harvestFullTexts({
+    required String subject,
+    required List<String> queries,
+    required List<ChatAttachment> attachments,
+    required ResearchKeys keys,
+    required String? runId,
+    required void Function(String stage) progress,
+    required bool isEnglish,
+  }) async {
+    if (!_fullTextHarvest) return '';
+    final id = (runId ?? '').trim().isNotEmpty
+        ? runId!.trim()
+        : 'run-${DateTime.now().microsecondsSinceEpoch}';
+    ResearchWorkspace workspace;
+    try {
+      workspace = await _workspaces.start(id);
+    } on Object catch (error) {
+      progress(
+        '⚠️ تعذر تهيئة مساحة العمل المؤقتة (${sanitizeErrorMessage(error)})؛ '
+        'سيستمر البحث بدرج الأدلة العادي.',
+      );
+      return '';
+    }
+    try {
+      final userDocs = await _ingestUserDocuments(
+        workspace: workspace,
+        attachments: attachments,
+        keys: keys,
+        progress: progress,
+      );
+      final angles = ResearchQueryAngles.expand(subject, seeds: queries);
+      progress(
+        '📡 المحرك الأول — حصاد 10 مصادر مفتوحة بأربعة محاور: '
+        '${angles.map((angle) => angle.query).join(' • ')}',
+      );
+      final report = await _harvester.harvest(
+        topic: subject,
+        angles: angles,
+        workspace: workspace,
+        onProgress: progress,
+      );
+      final documents = <HarvestedDocument>[
+        ...userDocs,
+        ...report.documents,
+      ];
+      if (documents.isEmpty) {
+        progress(
+          '⚠️ لم يُعد أي مصدر نصًا قابلًا للاستخدام في هذه الجولة؛ '
+          'سيعتمد التقرير على بطاقات الأدلة المعتادة.',
+        );
+        return '';
+      }
+      final dossier = _ranker.rank(
+        topic: subject,
+        queries: [
+          for (final angle in angles) angle.query,
+          ...queries,
+        ],
+        documents: documents,
+      );
+      _dossier = dossier;
+      if (dossier.isEmpty) return '';
+      try {
+        await workspace.saveDossier(dossier.toJson());
+      } on Object {
+        // The digest is what the writer needs; a lost JSON copy is harmless.
+      }
+      progress('🧮 ترتيب BM25 + درجات الأدلة محليًا: ${dossier.summary}.');
+      final digest = await _synthesizer.synthesize(
+        dossier: dossier,
+        isEnglish: isEnglish,
+        onProgress: progress,
+        complete: (system, user) => _completeWithFallback(
+          keys,
+          system: system,
+          user: user,
+          preferredProvider: keys.google.isNotEmpty
+              ? ResearchProvider.google
+              : _preferredFor(keys, 0),
+          maxAttempts: 2,
+          temperature: 0.2,
+        ),
+      );
+      return digest;
+    } on Object catch (error) {
+      progress(
+        '⚠️ تعذر إكمال حصاد النصوص الكاملة '
+        '(${sanitizeErrorMessage(error)})؛ يستمر البحث.',
+      );
+      return '';
+    }
+  }
+
+  /// Writes every page of every attached PDF into `user_docs/` as an indexed
+  /// chunk (`[UserDoc-1, Page 7]`) with no word cap. Scanned pages are rendered
+  /// as images and sent through the vision fallback.
+  Future<List<HarvestedDocument>> _ingestUserDocuments({
+    required ResearchWorkspace workspace,
+    required List<ChatAttachment> attachments,
+    required ResearchKeys keys,
+    required void Function(String stage) progress,
+  }) async {
+    final pdfs = attachments
+        .where((item) => item.isPdfText)
+        .toList(growable: false);
+    if (pdfs.isEmpty) return const [];
+    final documents = <HarvestedDocument>[];
+    var pages = 0;
+    for (var index = 0; index < pdfs.length; index++) {
+      final pdf = pdfs[index];
+      final documentIndex = index + 1;
+      final name = pdf.fileName ?? pdf.pdfName ?? 'ملف PDF ${index + 1}';
+      final pageImages = <int, ChatAttachment>{};
+      for (final attachment in attachments) {
+        if (!attachment.isPdfPage || attachment.pdfName != name) continue;
+        final number = int.tryParse(
+          RegExp(r'-\s*(\d+)$').firstMatch(attachment.fileName ?? '')?.group(1) ??
+              '',
+        );
+        if (number != null) pageImages[number] = attachment;
+      }
+      final pageTexts = pdf.pageTexts;
+      final pageCount = pageTexts.isEmpty
+          ? (pageImages.keys.isEmpty ? 1 : pageImages.keys.reduce(math.max))
+          : pageTexts.length;
+      for (var page = 1; page <= pageCount; page++) {
+        var text = page > pageTexts.length ? '' : pageTexts[page - 1].trim();
+        final image = pageImages[page];
+        if (text.isEmpty && image != null) {
+          text = await _ocrPage(image, keys);
+        }
+        await workspace.writeUserDocPage(
+          documentIndex: documentIndex,
+          page: page,
+          text: text,
+          pdfName: name,
+          scanned: text.isEmpty,
+        );
+        pages++;
+        if (text.isEmpty) continue;
+        documents.add(
+          HarvestedDocument(
+            channel: 'user_docs',
+            source: '[UserDoc-$documentIndex, Page $page]',
+            title: name,
+            text: text,
+            fullText: true,
+          ),
+        );
+      }
+    }
+    progress(
+      '📄 ملفات المستخدم: $pages صفحة كاملة أُفرغت إلى user_docs/ بلا أي سقف '
+      'للكلمات.',
+    );
+    return documents;
+  }
+
+  /// Vision/OCR fallback for one scanned page. Returns an empty string when no
+  /// Google key is configured or the page cannot be read.
+  Future<String> _ocrPage(ChatAttachment image, ResearchKeys keys) async {
+    if (keys.google.isEmpty || image.bytes.isEmpty) return '';
+    try {
+      final result = await _googleGenerate(
+        keys.google.first,
+        'Transcribe every word of this scanned document page verbatim, '
+        'keeping numbers, table cells, equations and references. '
+        'Return only the transcription.',
+        attachments: [image],
+        useSearch: false,
+        temperature: 0,
+      );
+      return result.text.trim();
+    } on Object {
+      return '';
+    }
   }
 
   Future<ResearchResult> createPlan({
@@ -1558,6 +1796,19 @@ class ResearchService {
         : null;
     final evidenceMatrixBlock =
         evidenceMatrix?.toMarkdown(isEnglish: isEnglishReport) ?? '';
+    // Engine 1's Map-Reduce digest of the harvested full texts. It is clipped
+    // to the prompt budget here so every chapter receives the same ranked
+    // evidence without re-reading the workspace.
+    final harvestDossierBlock = _clipDossier(evidence ?? '');
+    if (harvestDossierBlock.isNotEmpty) {
+      progress(
+        isEnglishReport
+            ? '📚 Full-text dossier attached: ${harvestDossierBlock.split(RegExp(r"\s+")).length} words of ranked harvest evidence.'
+            : '📚 أُرفق درج النصوص الكاملة: '
+                  '${harvestDossierBlock.split(RegExp(r"\s+")).length} كلمة من '
+                  'أدلة الحصاد المرتّبة.',
+      );
+    }
     if (isAcademicHigh && evidenceMatrixBlock.isNotEmpty) {
       progress(
         isEnglishReport
@@ -1785,6 +2036,7 @@ class ResearchService {
               .toList(growable: false),
           notationContract: notationContract,
           evidenceMatrix: evidenceMatrixBlock,
+          fullTextDossier: harvestDossierBlock,
           minCitations: minCitationsFor(index),
           canonicalContract: canonicalContract,
           structuralEquation: structuralEquation,
@@ -2546,6 +2798,7 @@ class ResearchService {
                 .toList(growable: false),
             notationContract: notationContract,
             evidenceMatrix: evidenceMatrixBlock,
+            fullTextDossier: harvestDossierBlock,
             minCitations: minCitationsFor(index),
             canonicalContract: canonicalContract,
             structuralEquation: structuralEquation,
@@ -2924,6 +3177,15 @@ class ResearchService {
 
   /// Jaccard overlap of 5-word shingles, used to stop a chapter from
   /// re-emitting an earlier chapter under a different heading.
+  /// Clips the harvest digest to the chapter prompt budget without cutting a
+  /// word in half.
+  static String _clipDossier(String text, {int limit = 7000}) {
+    final trimmed = text.trim();
+    if (trimmed.length <= limit) return trimmed;
+    final cut = trimmed.lastIndexOf(' ', limit);
+    return '${trimmed.substring(0, cut > limit ~/ 2 ? cut : limit).trimRight()}…';
+  }
+
   static double sectionSimilarity(String a, String b) {
     Set<String> shingles(String text) {
       final words = text
@@ -3195,6 +3457,7 @@ class ResearchService {
     required List<String> planTitles,
     String notationContract = '',
     String evidenceMatrix = '',
+    String fullTextDossier = '',
     int minCitations = 0,
     CanonicalEquationContract canonicalContract =
         CanonicalEquationContract.empty,
@@ -3265,6 +3528,10 @@ class ResearchService {
         isEnglish
             ? 'EVIDENCE & VERIFICATION MATRIX (map claims to these exact [k] only):\n$evidenceMatrix'
             : 'مصفوفة الأدلة والتحقق (اربط الادعاءات بهذه الأرقام [k] فقط):\n$evidenceMatrix',
+      if (isAcademic && fullTextDossier.trim().isNotEmpty)
+        isEnglish
+            ? 'HARVESTED FULL-TEXT EVIDENCE — locally ranked paragraphs from ar5iv, Europe PMC, CORE, DOAJ, OpenAlex, Semantic Scholar, CrossRef, World Bank, Open-Meteo and Wikipedia/Wikidata/OpenLibrary, plus the user PDFs. Quote these values verbatim and name the harvest source ([H#]) inline; never invent a number that is absent here.\n$fullTextDossier'
+            : 'أدلة النصوص الكاملة المحصودة — فقرات مرتّبة محليًا من ar5iv وEurope PMC وCORE وDOAJ وOpenAlex وSemantic Scholar وCrossRef وWorld Bank وOpen-Meteo وWikipedia/Wikidata/OpenLibrary، ومن ملفات المستخدم. اقتبس هذه القيم حرفيًا واذكر مصدر الحصاد ([H#]) داخل النص، ولا تختلق رقمًا غير موجود هنا.\n$fullTextDossier',
       if (isAcademicHigh && index >= 2)
         (index == 2 || index == 4 || index == codeIndex)
             ? canonicalContract.toPromptBlock(isEnglish: isEnglish)
@@ -3989,6 +4256,14 @@ class ResearchService {
     return const {401, 402, 403, 429}.contains(error.statusCode);
   }
 
+  /// True when the provider rejected the requested completion ceiling.
+  static bool _rejectsMaxTokens(Object error) {
+    if (error is! ResearchProviderException) return false;
+    if (error.statusCode != 400) return false;
+    final message = error.message.toLowerCase();
+    return message.contains('max_tokens') || message.contains('max tokens');
+  }
+
   Future<String> _completeWithFallback(
     ResearchKeys keys, {
     required String system,
@@ -4070,6 +4345,7 @@ class ResearchService {
       var providerExhausted = keysToTry.isNotEmpty;
       for (final key in keysToTry) {
         Object? keyError;
+        var omitMaxTokens = false;
         for (final model in models) {
           for (var attempt = 0; attempt < maxAttempts; attempt++) {
             try {
@@ -4082,12 +4358,19 @@ class ResearchService {
                 user: user,
                 jsonResponse: jsonResponse,
                 temperature: temperature,
+                maxTokens: omitMaxTokens ? 0 : maxOutputTokens,
               );
               onProviderUsed?.call(key);
               return result;
             } on Object catch (error) {
               lastError = error;
               keyError = error;
+              // A free endpoint may cap completion length below the 8192
+              // ceiling; drop the field instead of losing the provider.
+              if (!omitMaxTokens && _rejectsMaxTokens(error)) {
+                omitMaxTokens = true;
+                continue;
+              }
               if (!_isRetryable(error) || attempt == maxAttempts - 1) break;
               if (_isNetworkError(error)) {
                 onStage?.call(
@@ -4191,6 +4474,7 @@ class ResearchService {
     required String user,
     bool jsonResponse = false,
     double temperature = 0.35,
+    int maxTokens = maxOutputTokens,
   }) async {
     final response = await _client
         .post(
@@ -4206,6 +4490,7 @@ class ResearchService {
               {'role': 'user', 'content': user},
             ],
             'temperature': temperature,
+            if (maxTokens > 0) 'max_tokens': maxTokens,
             if (jsonResponse) 'response_format': {'type': 'json_object'},
           }),
         )
@@ -4255,6 +4540,7 @@ class ResearchService {
       ],
       'generationConfig': {
         'temperature': temperature,
+        'maxOutputTokens': maxOutputTokens,
         if (jsonResponse) 'responseMimeType': 'application/json',
       },
       if (useSearch)
