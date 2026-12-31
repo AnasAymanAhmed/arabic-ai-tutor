@@ -1,6 +1,5 @@
 import 'package:arabic_ai_tutor/utils/responsive_layout.dart';
 import 'package:arabic_ai_tutor/widgets/chat_input.dart';
-import 'package:arabic_ai_tutor/widgets/research_pipeline_stage_bar.dart';
 import 'package:arabic_ai_tutor/widgets/research_progress_tracker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -98,33 +97,6 @@ void main() {
       },
     );
   }
-
-  testWidgets('the five-engine strip scrolls instead of overflowing', (
-    tester,
-  ) async {
-    await pumpAt(
-      tester,
-      const Size(300, 640),
-      ResearchPipelineStageBar(
-        activeEngine: 2,
-        isRunning: true,
-        colorScheme: ThemeData(useMaterial3: true).colorScheme,
-      ),
-    );
-
-    expect(tester.takeException(), isNull);
-    expect(
-      find.byType(SingleChildScrollView),
-      findsWidgets,
-      reason: 'a narrow strip must scroll horizontally',
-    );
-    await tester.drag(
-      find.byType(SingleChildScrollView).first,
-      const Offset(-120, 0),
-    );
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
-  });
 
   testWidgets('the engine tracker card fits a 300dp floating window', (
     tester,

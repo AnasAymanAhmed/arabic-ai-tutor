@@ -1,9 +1,12 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:arabic_ai_tutor/services/pdf_exporter.dart';
 import 'package:arabic_ai_tutor/services/research_export_service.dart';
+import 'package:arabic_ai_tutor/services/research_service.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/testing.dart';
 import 'package:pdf/pdf.dart';
 
 const String _pngA =
@@ -12,6 +15,9 @@ const String _pngA =
 const String _pngB =
     'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEElEQVR42mNgYPj/H4KhDAA/'
     '0gf5XBPgQgAAAABJRU5ErkJggg==';
+const String _pngC =
+    'iVBORw0KGgoAAAANSUhEUgAAAAMAAAADCAYAAABWKLW/AAAAEUlEQVR42mPgOiH3H4YZcHIA'
+    'SaARaPTolE4AAAAASUVORK5CYII=';
 
 void main() {
   group('PdfExporter figures', () {
@@ -114,6 +120,76 @@ void main() {
   });
 
   group('PDF publication pipeline', () {
+    test(
+      'Engine 4 fig_N markers survive sanitisation and reach the PDF as '
+      'Figures 1-3',
+      () async {
+        PdfExporter.registerEngineFigures({
+          'fig_1_forecast_uncertainty.png': _pngA,
+          'fig_2_baseline_ablation_bench.png': _pngB,
+          'fig_3_calibration_residuals.png': _pngC,
+        });
+        addTearDown(PdfExporter.clearEngineFigures);
+
+        const report = '''
+# Experiments
+
+## 10. Reproducible Implementation
+
+![Forecast with uncertainty](fig_1_forecast_uncertainty.png)
+
+![Locked baselines vs ablation variants](fig_2_baseline_ablation_bench.png)
+
+![Calibration and residuals](fig_3_calibration_residuals.png)
+
+See https://example.org/bsts for the protocol.
+''';
+        final service = ResearchService(client: MockClient((_) async {
+          throw const SocketException('offline');
+        }));
+        addTearDown(service.close);
+        final sanitized = service.sanitizeReferencesForExport(
+          report,
+          const [
+            ResearchSource(
+              title: 'Protocol',
+              uri: 'https://example.org/bsts',
+              snippet: 'protocol',
+            ),
+          ],
+        );
+        // The sanitiser must never strip the figure payloads.
+        expect(sanitized, contains('![Forecast with uncertainty](fig_1'));
+        expect(sanitized, contains('fig_2_baseline_ablation_bench.png'));
+        expect(sanitized, contains('fig_3_calibration_residuals.png'));
+        expect(sanitized, isNot(contains('!Forecast with uncertainty')));
+
+        String? capturedHtml;
+        ResearchExportService.htmlToPdfConverter = ({
+          required String html,
+          required PdfPageFormat format,
+        }) async {
+          capturedHtml = html;
+          return Uint8List.fromList(utf8.encode('%PDF-1.7\nFAKE'));
+        };
+        addTearDown(() => ResearchExportService.htmlToPdfConverter = null);
+
+        await ResearchExportService.buildPdfBytes(
+          title: 'Bayesian Time Series',
+          markdown: sanitized,
+          mathFontBytes: Uint8List.fromList([1, 2, 3, 4]),
+        );
+
+        expect(capturedHtml, isNotNull);
+        final captions = RegExp(
+          r'figcaption>Figure (\d+):',
+        ).allMatches(capturedHtml!).map((match) => match.group(1)).toList();
+        expect(captions, ['1', '2', '3']);
+        expect(capturedHtml, contains('data:image/png;base64,'));
+        expect(capturedHtml, isNot(contains('fig_1_forecast_uncertainty.png')));
+      },
+    );
+
     test('all three figures, the math font and soft-wrapped DOIs reach the PDF', () async {
       String? capturedHtml;
       ResearchExportService.htmlToPdfConverter = ({

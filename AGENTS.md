@@ -8,7 +8,7 @@ Repository memory for `arabic-ai-tutor` (Flutter Android app, Redmi Note 13
 ```bash
 flutter pub get
 flutter analyze          # keep at the 28 pre-existing deprecation infos
-flutter test             # 341 tests, must stay green
+flutter test             # all tests must stay green
 flutter build apk --release --target-platform android-arm64
 ```
 
@@ -45,6 +45,24 @@ flutter build apk --release --target-platform android-arm64
    (`maxOutputTokens`) and OpenAI-compatible (`max_tokens`) call; a provider that
    rejects the ceiling is retried without the field (`_rejectsMaxTokens`).
 
+## Provider timeouts, stall watchdog & recovery
+
+- `defaultChapterTimeout` / `generationTimeout` = **240 s** (`ResearchService`);
+  `MathFormalismValidator.timeout` and `MathematicsEngine.timeout` match it.
+- `stallWatchdog` = **90 s**: one attempt that produces no response in 90 s
+  throws `_StallTimeout`, which is *never* retried on the same key — the run
+  fails over to the next key of the **same provider/tier** first and only then
+  to a cross-tier backup (Google). The 19-key rotation order is untouched; the
+  watchdog is injectable as `ResearchService(stallTimeout: …)` for tests.
+- A stalled key is not marked exhausted (`_isKeyExhaustion` only matches
+  401/402/403/429), so the next run still uses the full pool.
+- Failed (`!`) chapters get one automatic pre-Engine-5 recovery pass
+  (`recoveredOnce`), then Engine 5 runs. Anything still missing is offered to
+  the user through the **إكمال الفصول الناقصة** button
+  (`ResearchProgressTracker.onRetryRemaining` → `resume-missing` →
+  `ChatController.resumeMissingChapters`), which reloads the saved checkpoint,
+  writes only the missing chapters, and re-runs Engine 5 + the PDF export.
+
 ## Engine 2 → Engine 3 contract (`ResearchIR`)
 
 `ResearchIrCompiler` (`lib/services/research_ir_compiler.dart`) runs after the
@@ -66,7 +84,7 @@ episodic lessons and the knowledge graph, before any section is written:
   `AcademicEngine.foundations` (`contract['researchIr']`).
 
 `MathFormalismValidator` (`lib/services/math_formalism_validator.dart`) governs
-Sections 3–6 (`temperature 0.10`, `timeout 180s`) and audits them with
+Sections 3–6 (`temperature 0.10`, `timeout 240s`) and audits them with
 `TensorDimensionalityChecker`, `UnitHomogeneityGuard`, `LatexCanonicalizer`
 (longest-command-first glyph normalisation) and `HypothesisTraceability`
 (`[Supports H1]`). `MathToCodeSpec`/`MathToCodeSpecValidator` check the Pass 3C
@@ -97,6 +115,12 @@ station:
   (`fig_1_forecast_uncertainty.png`, `fig_2_baseline_ablation_bench.png`,
   `fig_3_calibration_residuals.png`); every other section keeps
   `figure_sec<N>.png`.
+- The captured base64 PNGs are handed to `PdfExporter.registerEngineFigures()`
+  (cleared per run in `_beginRun`). `PdfExporter.protectImageMarkers()` shields
+  `![Caption](fig_N.png)` and `data:image/png;base64,…` markers from
+  `ResearchService._sanitizeReferences` (`restoreImageMarkers` puts them back),
+  so the report keeps resolvable markers instead of bare `!Caption` lines and
+  the PDF embeds Figure 1–3 in canonical order.
 - Offline/timeout keeps the clean skeleton (`skeleton` is restored when the
   executed script was the deterministic protocol) and only appends a note.
 - The executed code station is authoritative: the pre-export textual scan skips
@@ -115,7 +139,8 @@ runs inside `ResearchService.executePlan()` right after the quality gates:
 - `auditClaims()` flags unsupported numeric claims (`weakAttribution`) and
   `[n]` outside the approved bibliography (`orphanCitation`); its lines go into
   Appendix C through `auditWarnings`, never into body prose.
-- `checkSymbols()` whitelists English filler words, standard acronyms and the
+- `checkSymbols()` whitelists English filler words, the statistical acronyms
+  (`BMA`, `BSTS`, `SARIMA`, `CRPS`, `ELPD`, `PSIS`, `PINN`, `WAIC`, …) and the
   single-letter sets/matrices defined in `ResearchIR`.
 - `lessonsFromAudit()` keeps ≤ 3 lessons per run; `rememberLessons()` merges
   them into `research_episodic_lessons` (`ResearchLessons.maxLessons = 15`).
@@ -129,3 +154,24 @@ runs inside `ResearchService.executePlan()` right after the quality gates:
 PDF handling never truncates: `PdfAttachmentService.extractPages()` returns every
 page (text or a rendered PNG for scanned pages) and `ChatAttachment.pageTexts`
 carries them into the workspace as `[UserDoc-N, Page X]` chunks.
+
+## Android / HyperOS floating windows
+
+- `AndroidManifest.xml` keeps `android:hardwareAccelerated="true"` on both
+  `<application>` and `.MainActivity`, `android:resizeableActivity="true"`,
+  `android:supportsPictureInPicture="false"`, `MANAGE_EXTERNAL_STORAGE`, and the
+  full `configChanges` list (`orientation|…|uiMode`).
+- `MainActivity.kt` overrides `getRenderMode() = RenderMode.texture` and
+  `getTransparencyMode() = TransparencyMode.opaque`: a `SurfaceView` loses its
+  buffer when HyperOS recreates the surface during a floating-window resize.
+- `PythonRunnerService.runWithHealing()` mounts the Pyodide `WebViewWidget`
+  inside a 1×1 `Opacity(0.0)` `OverlayEntry` for the lifetime of one execution
+  only and removes it in `finally`, so the Flutter texture is never blanked.
+
+## Research screen UI
+
+- The five-engine card lives only in `ResearchProgressTracker`; the old
+  `ResearchPipelineStageBar` strip was deleted, so never re-add a second engine
+  strip above the tracker.
+- The research composer hint is `اكتب موضوع البحث أو أرفق مراجعك...` with a start
+  (right) inset so the RTL glyphs are not clipped at 300 dp.

@@ -108,6 +108,23 @@ void main() {
       expect(result.repairs.join(' '), contains('unclosed "{"'));
     });
 
+    test('normalises pmatrix environments into bracketed matrices', () {
+      final environment = canonicalizer.canonicalize(
+        r'$\begin{pmatrix} a & b \\ c & d \end{pmatrix}$',
+      );
+      expect(environment.text, contains('[ a, b ; c, d ]'));
+      expect(environment.text, isNot(contains('pmatrix')));
+
+      final array = canonicalizer.canonicalize(
+        r'$\begin{array}{cc} a & b \\ c & d \end{array}$',
+      );
+      expect(array.text, contains('[ a, b ; c, d ]'));
+
+      final artifact = canonicalizer.canonicalize(r'A = pmatrix a & b \\ c & d');
+      expect(artifact.text, isNot(contains('pmatrix')));
+      expect(artifact.text, contains('[ a, b ; c, d ]'));
+    });
+
     test('balances \\left and \\right pairs', () {
       final unclosed = canonicalizer.canonicalize(r'\left( x + y');
       expect(unclosed.text, contains(r'\right.'));
@@ -303,7 +320,7 @@ void main() {
     test('publishes the Engine 3 contract constants', () {
       expect(MathFormalismValidator.temperature, 0.10);
       expect(MathFormalismValidator.maxTokens, 8192);
-      expect(MathFormalismValidator.timeout, const Duration(seconds: 180));
+      expect(MathFormalismValidator.timeout, const Duration(seconds: 240));
       expect(MathFormalismValidator.pillars, hasLength(10));
     });
 

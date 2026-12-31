@@ -1716,13 +1716,15 @@ class MessageBubble extends StatelessWidget {
       }
     }
     // Runs persisted before the recovery state existed only know which chapter
-    // states failed; they fall back to a full plan execution.
-    if (msg['researchPhase'] != 'partial') return const [];
+    // states are unfinished; they fall back to a full plan execution.
+    if (msg['researchStatus'] is String) return const [];
     final rawChapters = msg['researchChapters'];
     if (rawChapters is! List) return const [];
     return [
       for (final chapter in rawChapters.whereType<Map>())
-        if (chapter['status'] == 'failed' && chapter['index'] is num)
+        if (chapter['status'] != 'done' &&
+            chapter['status'] != 'review' &&
+            chapter['index'] is num)
           (chapter['index'] as num).toInt() + 1,
     ];
   }

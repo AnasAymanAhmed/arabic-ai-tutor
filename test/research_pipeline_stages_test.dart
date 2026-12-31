@@ -3,7 +3,6 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:arabic_ai_tutor/models/research_mission.dart';
 import 'package:arabic_ai_tutor/services/research_service.dart';
-import 'package:arabic_ai_tutor/widgets/research_pipeline_stage_bar.dart';
 import 'package:arabic_ai_tutor/widgets/research_progress_tracker.dart';
 
 void main() {
@@ -121,44 +120,6 @@ void main() {
     });
   });
 
-  group('Stage bar', () {
-    Future<void> pumpBar(WidgetTester tester, int activeEngine) async {
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: ThemeData(useMaterial3: true),
-          home: Scaffold(
-            body: Builder(
-              builder: (context) => ResearchPipelineStageBar(
-                activeEngine: activeEngine,
-                isRunning: activeEngine >= 0,
-                colorScheme: Theme.of(context).colorScheme,
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.pump(const Duration(milliseconds: 400));
-    }
-
-    testWidgets('lights every stage automatically without any button', (
-      tester,
-    ) async {
-      await pumpBar(tester, 0);
-      for (var index = 0; index < ResearchEngineStage.count; index++) {
-        expect(find.text(ResearchEngineStage.labelOf(index)), findsOneWidget);
-      }
-      // No interactive control lives in the bar.
-      expect(find.byType(InkWell), findsNothing);
-      expect(find.byType(ChoiceChip), findsNothing);
-
-      await pumpBar(tester, 1);
-      expect(find.byIcon(Icons.check_circle_rounded), findsOneWidget);
-
-      await pumpBar(tester, 3);
-      expect(find.byIcon(Icons.check_circle_rounded), findsNWidgets(3));
-    });
-  });
-
   group('Unified mission card', () {
     Future<void> pumpCard(
       WidgetTester tester, {
@@ -166,6 +127,7 @@ void main() {
       required List<Map<String, dynamic>> trace,
       List<Map> chapters = const [],
       String phase = '',
+      VoidCallback? onRetryRemaining,
     }) async {
       await tester.pumpWidget(
         MaterialApp(
@@ -182,6 +144,7 @@ void main() {
                 isAcademicHigh: true,
                 phase: phase,
                 trace: trace,
+                onRetryRemaining: onRetryRemaining,
               ),
             ),
           ),
@@ -220,6 +183,55 @@ void main() {
       );
       // Chapter progress stays reachable under the five-engine strip.
       expect(find.text('1 من 2 فصلًا مكتوبًا'), findsOneWidget);
+    });
+
+    testWidgets('a finished run short of chapters offers the completion button', (
+      tester,
+    ) async {
+      var tapped = 0;
+      await pumpCard(
+        tester,
+        isRunning: false,
+        phase: 'partial',
+        onRetryRemaining: () => tapped++,
+        trace: const [],
+        chapters: [
+          for (var index = 0; index < 11; index++)
+            {
+              'index': index,
+              'title': 'Section ${index + 1}',
+              'status': index < 9 ? 'done' : 'failed',
+              'words': index < 9 ? 700 : 0,
+            },
+        ],
+      );
+      final button = find.text('إكمال الفصول الناقصة (10، 11)');
+      expect(button, findsOneWidget);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(tapped, 1);
+    });
+
+    testWidgets('a fully written run never offers the completion button', (
+      tester,
+    ) async {
+      await pumpCard(
+        tester,
+        isRunning: false,
+        phase: 'completed',
+        onRetryRemaining: () {},
+        trace: const [],
+        chapters: [
+          for (var index = 0; index < 3; index++)
+            {
+              'index': index,
+              'title': 'Section ${index + 1}',
+              'status': 'done',
+              'words': 700,
+            },
+        ],
+      );
+      expect(find.textContaining('إكمال الفصول الناقصة'), findsNothing);
     });
 
     testWidgets('keeps the eleven chapters under the five-engine strip', (

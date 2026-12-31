@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../models/chat_attachment.dart';
@@ -30,6 +31,7 @@ import 'engines/literature_engine.dart';
 import 'engines/mathematics_engine.dart';
 import 'engines/verification_engine.dart';
 import 'math_formalism_validator.dart';
+import 'pdf_exporter.dart';
 import 'python_runner_service.dart';
 import 'verification_editor_service.dart';
 import 'research_audit.dart';
@@ -478,12 +480,17 @@ class ResearchRecoveryState {
 }
 
 class ResearchService {
-  static const defaultChapterTimeout = Duration(seconds: 180);
+  static const defaultChapterTimeout = Duration(seconds: 240);
 
-  /// Academic generation requests are allowed 180s: the mathematical and
+  /// Academic generation requests are allowed 240s: the mathematical and
   /// experimental engines routinely return 1500–2200 word derivations, and a
   /// 90s socket timeout used to be misread as an exhausted key.
-  static const generationTimeout = Duration(seconds: 180);
+  static const generationTimeout = Duration(seconds: 240);
+
+  /// A single attempt that produces no byte for 90s is treated as a stall: the
+  /// run immediately fails over to the next key of the *same* provider/tier
+  /// before any cross-tier backup provider is considered.
+  static const stallWatchdog = Duration(seconds: 90);
 
   /// A defective chapter is regenerated at most once, with a hard 90-second
   /// cap, and the whole pre-export healing pass is capped at 90 seconds too.
@@ -501,6 +508,7 @@ class ResearchService {
     http.Client? client,
     Duration? chapterTimeout,
     Duration? recoveryChapterTimeout,
+    Duration? stallTimeout,
     PythonRunnerService? pythonRunner,
     EngineCheckpointStore? checkpointStore,
     FullTextHarvester? harvester,
@@ -512,6 +520,7 @@ class ResearchService {
        _chapterTimeout = chapterTimeout ?? defaultChapterTimeout,
        _recoveryChapterTimeout =
            recoveryChapterTimeout ?? defaultChapterTimeout,
+       _stallTimeout = stallTimeout ?? stallWatchdog,
        _pythonRunner = pythonRunner ?? PythonRunnerService(),
        _checkpoints = checkpointStore ?? const EngineCheckpointStore(),
        _harvester = harvester ?? FullTextHarvester(client: client),
@@ -535,6 +544,7 @@ class ResearchService {
   final http.Client _client;
   final Duration _chapterTimeout;
   final Duration _recoveryChapterTimeout;
+  final Duration _stallTimeout;
   final PythonRunnerService _pythonRunner;
   final EngineCheckpointStore _checkpoints;
   final FullTextHarvester _harvester;
@@ -570,6 +580,7 @@ class ResearchService {
 
   void _beginRun() {
     _health.reset();
+    PdfExporter.clearEngineFigures();
   }
 
   /// The academic deep path is one automatic three-engine pipeline, so the level
@@ -2598,7 +2609,9 @@ class ResearchService {
       );
     }
     var missing = missingChapterIndexes();
+    final recoveredOnce = <int>{};
     if (isAcademicHigh && allowRecoveryPass && missing.isNotEmpty && !stopped) {
+      recoveredOnce.addAll(missing);
       progress(
         isEnglishReport
             ? 'Auto-recovery pass: retrying ${missing.length} unfinished section(s) on a different provider...'
@@ -2731,6 +2744,11 @@ class ResearchService {
         hypothesisVerdicts = run.verdicts;
         engineLintIssues = run.lintIssues;
         engineDataSource = run.dataSource;
+        // Keep the captured PNG buffers addressable so a `fig_N.png` marker in
+        // the report resolves to the real chart during PDF/Word export.
+        if (run.figures.isNotEmpty) {
+          PdfExporter.registerEngineFigures(run.figures);
+        }
         if (run.sectionText != experimentDraft) {
           drafts[experimentIndex] = run.sectionText;
           chapterStates[experimentIndex]['words'] = run.sectionText
@@ -3050,6 +3068,30 @@ class ResearchService {
       }
     }
 
+    // One last recovery pass before Engine 5: every chapter still marked
+    // failed (`!`) gets exactly one more attempt, so a transient provider stall
+    // never ships a gap into the final report.
+    if (isAcademicHigh && allowRecoveryPass && !stopped) {
+      final unrecovered = missingChapterIndexes()
+          .where((index) => !recoveredOnce.contains(index))
+          .toList();
+      if (unrecovered.isNotEmpty) {
+        progress(
+          isEnglishReport
+              ? '♻️ Final recovery pass before Engine 5: '
+                    '${unrecovered.length} failed section(s) retried once...'
+              : '♻️ جولة الاستكمال الأخيرة قبل المحرك الخامس: إعادة محاولة '
+                    '${unrecovered.length} فصلاً فاشلاً مرة واحدة...',
+          stationIndex: ResearchStation.writing,
+        );
+        _health.reset();
+        await Future.wait([
+          for (final index in unrecovered) runChapter(index, recovery: true),
+        ]);
+        missing = missingChapterIndexes();
+      }
+    }
+
     // Engine 3 — three deterministic quality guards run before assembly and
     // spend no model request: unsupported citations get tagged, duplicated
     // paragraphs become cross-references, and the notation contract is audited.
@@ -3283,6 +3325,7 @@ class ResearchService {
         matrix: evidenceMatrix,
         isEnglish: isEnglishReport,
         chapterFailures: chapterFailures,
+        pyodideExecuted: engineFourExecuted,
       );
       audit.notes.forEach(progress);
       auditWarnings = [
@@ -3873,6 +3916,7 @@ class ResearchService {
       onProviderUsed: onProviderUsed,
       maxAttempts: maxProviderAttempts,
       taskClass: taskClass,
+      stallTimeout: _stallTimeout,
       preferredProvider:
           preferredProviderOverride ?? _preferredForTask(keys, index, taskClass),
       preferredOpenRouterModel: depth == ResearchDepth.high
@@ -4533,6 +4577,7 @@ class ResearchService {
     int maxAttempts = 3,
     double temperature = 0.35,
     ResearchTaskClass taskClass = ResearchTaskClass.light,
+    Duration? stallTimeout,
   }) async {
     Object? lastError;
     var attempted = false;
@@ -4573,6 +4618,7 @@ class ResearchService {
           trackHealth: trackHealth,
           maxAttempts: maxAttempts,
           temperature: temperature,
+          requestTimeout: stallTimeout ?? generationTimeout,
           onError: (error) {
             lastError = error;
             googleError = error;
@@ -4581,6 +4627,11 @@ class ResearchService {
           onSuccess: (key) => onProviderUsed?.call(key),
         );
         if (result != null) return result.text;
+        if (googleError is _StallTimeout) {
+          onStage?.call(
+            _stallMessage(provider, stallTimeout ?? generationTimeout),
+          );
+        }
         if (trackHealth && _isKeyExhaustion(googleError ?? const Object())) {
           _health.markProviderUnhealthy(provider);
         }
@@ -4602,6 +4653,7 @@ class ResearchService {
       for (final key in keysToTry) {
         Object? keyError;
         var omitMaxTokens = false;
+        var stalled = false;
         for (final model in models) {
           for (var attempt = 0; attempt < maxAttempts; attempt++) {
             try {
@@ -4615,12 +4667,19 @@ class ResearchService {
                 jsonResponse: jsonResponse,
                 temperature: temperature,
                 maxTokens: omitMaxTokens ? 0 : maxOutputTokens,
+                requestTimeout: stallTimeout ?? generationTimeout,
               );
               onProviderUsed?.call(key);
               return result;
             } on Object catch (error) {
               lastError = error;
               keyError = error;
+              // A stalled key never gets a second attempt: fail over to the
+              // next key of the same provider/tier immediately.
+              if (error is _StallTimeout) {
+                stalled = true;
+                break;
+              }
               // A free endpoint may cap completion length below the 8192
               // ceiling; drop the field instead of losing the provider.
               if (!omitMaxTokens && _rejectsMaxTokens(error)) {
@@ -4636,6 +4695,14 @@ class ResearchService {
               await Future<void>.delayed(_retryDelay(attempt, error));
             }
           }
+          if (stalled) break;
+        }
+        if (stalled) {
+          onStage?.call(
+            _stallMessage(provider, stallTimeout ?? generationTimeout),
+          );
+          providerExhausted = false;
+          continue;
         }
         if (keyError != null && _isKeyExhaustion(keyError)) {
           if (trackHealth) _health.markKeyUnhealthy(key);
@@ -4667,6 +4734,7 @@ class ResearchService {
     bool trackHealth = true,
     int maxAttempts = 3,
     double temperature = 0.35,
+    Duration requestTimeout = generationTimeout,
     void Function(Object error)? onError,
     void Function(String stage)? onStage,
     void Function(String key)? onSuccess,
@@ -4681,11 +4749,15 @@ class ResearchService {
             useSearch: useSearch,
             jsonResponse: jsonResponse,
             temperature: temperature,
+            requestTimeout: requestTimeout,
           );
           onSuccess?.call(key);
           return result;
         } on Object catch (error) {
           onError?.call(error);
+          // A stalled key is skipped immediately: the next key of the same
+          // provider is tried before any cross-tier fallback.
+          if (error is _StallTimeout) break;
           if (!_isRetryable(error) || attempt == maxAttempts - 1) {
             if (trackHealth && _isKeyExhaustion(error)) {
               _health.markKeyUnhealthy(key);
@@ -4703,6 +4775,7 @@ class ResearchService {
   }
 
   static bool _isRetryable(Object error) {
+    if (error is _StallTimeout) return false;
     if (error is SocketException) return true;
     if (error is TimeoutException) return true;
     if (error is http.ClientException) return true;
@@ -4713,6 +4786,12 @@ class ResearchService {
     }
     return true;
   }
+
+  /// Stage message for a 90s stall: the next key of the same provider is tried
+  /// before any cross-tier backup provider.
+  static String _stallMessage(ResearchProvider provider, Duration limit) =>
+      '⏱️ لم يستجب مفتاح ${provider.name} خلال ${limit.inSeconds} ثانية — '
+      'التبديل إلى المفتاح التالي في نفس المزود...';
 
   static Duration _retryDelay(int attempt, [Object? error]) {
     if (error != null && _isNetworkError(error)) {
@@ -4731,26 +4810,32 @@ class ResearchService {
     bool jsonResponse = false,
     double temperature = 0.35,
     int maxTokens = maxOutputTokens,
+    Duration requestTimeout = generationTimeout,
   }) async {
-    final response = await _client
-        .post(
-          Uri.parse(endpoint),
-          headers: {
-            'Authorization': 'Bearer $key',
-            'Content-Type': 'application/json',
-          },
-          body: jsonEncode({
-            'model': model,
-            'messages': [
-              {'role': 'system', 'content': system},
-              {'role': 'user', 'content': user},
-            ],
-            'temperature': temperature,
-            if (maxTokens > 0) 'max_tokens': maxTokens,
-            if (jsonResponse) 'response_format': {'type': 'json_object'},
-          }),
-        )
-        .timeout(generationTimeout);
+    final http.Response response;
+    try {
+      response = await _client
+          .post(
+            Uri.parse(endpoint),
+            headers: {
+              'Authorization': 'Bearer $key',
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({
+              'model': model,
+              'messages': [
+                {'role': 'system', 'content': system},
+                {'role': 'user', 'content': user},
+              ],
+              'temperature': temperature,
+              if (maxTokens > 0) 'max_tokens': maxTokens,
+              if (jsonResponse) 'response_format': {'type': 'json_object'},
+            }),
+          )
+          .timeout(requestTimeout);
+    } on TimeoutException {
+      throw _StallTimeout(requestTimeout);
+    }
     final decoded = _decodeResponse(response);
     final choices = decoded['choices'];
     if (choices is List && choices.isNotEmpty) {
@@ -4769,6 +4854,7 @@ class ResearchService {
     required bool useSearch,
     bool jsonResponse = false,
     double temperature = 0.35,
+    Duration requestTimeout = generationTimeout,
   }) async {
     final uri = Uri.https(
       'generativelanguage.googleapis.com',
@@ -4804,13 +4890,18 @@ class ResearchService {
           {'google_search': <String, dynamic>{}},
         ],
     };
-    final response = await _client
-        .post(
-          uri,
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode(body),
-        )
-        .timeout(generationTimeout);
+    final http.Response response;
+    try {
+      response = await _client
+          .post(
+            uri,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode(body),
+          )
+          .timeout(requestTimeout);
+    } on TimeoutException {
+      throw _StallTimeout(requestTimeout);
+    }
     final decoded = _decodeResponse(response);
     final text = _googleText(decoded);
     if (text.isEmpty) {
@@ -4924,12 +5015,27 @@ class ResearchService {
     return result;
   }
 
+  /// Exposes the deterministic reference/link sanitiser so a regression test can
+  /// prove Engine 4's figure markers survive it.
+  @visibleForTesting
+  String sanitizeReferencesForExport(
+    String text,
+    List<ResearchSource> sources,
+  ) => _sanitizeReferences(text, sources);
+
   String _sanitizeReferences(String text, List<ResearchSource> sources) {
+    // Engine 4 figures (`![Caption](data:image/png;base64,…)` or
+    // `![Caption](fig_1_…png)`) must survive the link sanitiser below, which
+    // used to turn them into a bare `!Caption` line.
+    final protected = PdfExporter.protectImageMarkers(text);
     final codeBlocks = <String>[];
-    var result = text.replaceAllMapped(RegExp(r'```[\s\S]*?```'), (match) {
-      codeBlocks.add(match.group(0)!);
-      return '___RESEARCH_CODE_${codeBlocks.length - 1}___';
-    });
+    var result = protected.text.replaceAllMapped(
+      RegExp(r'```[\s\S]*?```'),
+      (match) {
+        codeBlocks.add(match.group(0)!);
+        return '___RESEARCH_CODE_${codeBlocks.length - 1}___';
+      },
+    );
     result = result
         .replaceAll('[بدون مؤلف]', '')
         .replaceAll(RegExp(r'\[\s*بدون\s*مؤلف\s*\]'), '')
@@ -4995,12 +5101,25 @@ class ResearchService {
         codeBlocks[index],
       );
     }
-    return result;
+    return PdfExporter.restoreImageMarkers(result, protected.images);
   }
 
   static const String _researchSystemInstruction =
       'أنت مساعد بحثي دقيق. لا تدّعِ تصفح مصدر لم يتم تزويدك به، ولا تختلق '
       'روابط أو مراجع أو اقتباسات.';
+}
+
+/// A provider attempt that produced no response within the 90s stall watchdog.
+/// It is never retried on the same key: the run fails over to the next key of
+/// the same provider/tier first.
+class _StallTimeout implements Exception {
+  const _StallTimeout(this.limit);
+
+  final Duration limit;
+
+  @override
+  String toString() =>
+      'stalled: no response within ${limit.inSeconds}s';
 }
 
 class ResearchProviderException implements Exception {

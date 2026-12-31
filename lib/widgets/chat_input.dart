@@ -709,11 +709,16 @@ class ChatInputState extends State<ChatInput> {
                         hintText: widget.isResearchMode
                             ? 'اكتب موضوع البحث أو أرفق مراجعك...'
                             : 'اكتب سؤالك هنا...',
+                        hintMaxLines: 2,
                         hintStyle: TextStyle(fontFamily: 'Cairo'),
                         filled: false,
-                        contentPadding: EdgeInsets.symmetric(
-                          vertical: 12,
-                          horizontal: 4,
+                        // RTL hint needs a start (right) inset so the first
+                        // glyph is never clipped by the field border.
+                        contentPadding: const EdgeInsetsDirectional.only(
+                          start: 10,
+                          end: 4,
+                          top: 12,
+                          bottom: 12,
                         ),
                         border: InputBorder.none,
                         enabledBorder: InputBorder.none,

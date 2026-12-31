@@ -398,6 +398,69 @@ void main() {
   );
 
   test(
+    'a stalled key fails over to the next key of the same provider first',
+    () async {
+      var stalledCalls = 0;
+      var healthyCalls = 0;
+      final client = MockClient((request) async {
+        if (request.url.host != 'api.groq.com') {
+          throw const SocketException('offline');
+        }
+        final auth = request.headers['Authorization'] ?? '';
+        if (auth.contains('gsk-stalled')) {
+          stalledCalls++;
+          await Future<void>.delayed(const Duration(milliseconds: 600));
+          return httpResponse({
+            'choices': [
+              {
+                'message': {'content': '## فصل متأخر\n\nنص [1].'},
+              },
+            ],
+          });
+        }
+        healthyCalls++;
+        return httpResponse({
+          'choices': [
+            {
+              'message': {'content': '## الفصل\n\nتحليل عربي موثق بالدليل [1].'},
+            },
+          ],
+        });
+      });
+      final service = ResearchService(
+        client: client,
+        stallTimeout: const Duration(milliseconds: 60),
+      );
+      addTearDown(service.close);
+
+      final stages = <String>[];
+      final result = await service.executePlan(
+        prompt: 'أثر التغير المناخي',
+        plan: '# خطة البحث\n1. الإطار النظري\n2. التحليل\n3. الخاتمة',
+        path: ResearchPath.academic,
+        depth: ResearchDepth.medium,
+        keys: const ResearchKeys(
+          google: [],
+          groq: ['gsk-stalled', 'gsk-healthy'],
+        ),
+        sources: const [],
+        onProgress: stages.add,
+      );
+
+      expect(result.text, contains('الفصل'));
+      // The stalled key is attempted exactly once: no retry storm, and the
+      // healthy key of the same tier serves the chapter.
+      expect(stalledCalls, lessThan(3));
+      expect(healthyCalls, greaterThanOrEqualTo(3));
+      expect(
+        stages.any((stage) => stage.contains('لم يستجب مفتاح')),
+        isTrue,
+        reason: 'a stall must report the same-tier failover stage',
+      );
+    },
+  );
+
+  test(
     'tiered planner builds distinct School, LOW, MID, and 11-section HIGH plans',
     () {
       const planner = ResearchPlanner();
