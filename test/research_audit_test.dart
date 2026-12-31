@@ -308,6 +308,12 @@ A real claim is supported [Verified] [1].
     );
     expect(outcome.passed, isFalse);
     expect(outcome.failures.first, contains('Section 2'));
-    expect(outcome.summaryMarkdown, contains('minimum is 857'));
+    expect(outcome.failures.join(' '), contains('minimum is 857'));
+    // The summary lists blocking dimensions once instead of repeating the
+    // full defect list three times.
+    expect(
+      outcome.summaryMarkdown,
+      contains('Blocking dimensions: Section 2'),
+    );
   });
 }

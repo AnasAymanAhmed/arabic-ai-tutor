@@ -1014,6 +1014,11 @@ class ResearchExportService {
 
   static bool _isAppendixTitle(String title) => _appendixTitle.hasMatch(title);
 
+  /// Appendices and the bibliography carry their own heading, so they never
+  /// receive a numeric chapter prefix in the TOC or the PDF body.
+  static bool _isUnnumberedTitle(String title) =>
+      _isAppendixTitle(title) || _referencesTitle.hasMatch(title);
+
   /// Pins the bibliography to the very end of the document, merging any
   /// duplicate reference chapters. Guarantees references never disappear from
   /// the last pages of the exported PDF.
@@ -1097,13 +1102,13 @@ class ResearchExportService {
     final body = StringBuffer();
     var chapterNumber = 0;
     for (final chapter in chapters) {
-      final isAppendix = _isAppendixTitle(chapter.title);
-      if (!isAppendix) chapterNumber++;
+      final isUnnumbered = _isUnnumberedTitle(chapter.title);
+      if (!isUnnumbered) chapterNumber++;
       body
         ..writeln('<div class="chapter-break"></div>')
         ..writeln(
-          '<h2${isAppendix ? ' class="appendix-heading"' : ''}>'
-          '${isAppendix ? _escapeHtml(chapter.title) : '$chapterNumber. ${_escapeHtml(chapter.title)}'}</h2>',
+          '<h2${isUnnumbered ? ' class="appendix-heading"' : ''}>'
+          '${isUnnumbered ? _escapeHtml(chapter.title) : '$chapterNumber. ${_escapeHtml(chapter.title)}'}</h2>',
         )
         ..writeln(
           _postProcessHtml(_sanitizeHtml(_markdownToHtml(chapter.body))),
@@ -1118,8 +1123,9 @@ class ResearchExportService {
         ..writeln('<ol class="toc">');
       for (final chapter in chapters) {
         final isAppendix = _isAppendixTitle(chapter.title);
+        final isUnnumbered = _isUnnumberedTitle(chapter.title);
         contents.writeln(
-          '<li${isAppendix ? ' class="appendix"' : ''} dir="auto">'
+          '<li${isAppendix ? ' class="appendix"' : (isUnnumbered ? ' class="unnumbered"' : '')} dir="auto">'
           '${_escapeHtml(chapter.title)}</li>',
         );
       }
@@ -1199,6 +1205,7 @@ class ResearchExportService {
     a { color: #0b5cad; text-decoration: none; word-break: break-all; }
     ol.toc li { margin-bottom: 6pt; font-size: 11pt; }
     ol.toc li.appendix { list-style: none; }
+    ol.toc li.unnumbered { list-style: none; }
     h2.appendix-heading { border-bottom-style: dashed; }
     .toc-block { margin-top: 18pt; page-break-inside: auto; }
     .toc-block h1 { page-break-after: avoid; }

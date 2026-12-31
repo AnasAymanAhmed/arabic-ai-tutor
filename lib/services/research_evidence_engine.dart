@@ -939,6 +939,18 @@ class EvidenceCollector {
       ...searchCards,
       ..._pdfCards(attachments),
     ];
+    if (ReferenceCurator.isStatisticalOrEngineeringTopic(topic)) {
+      final clinicalBefore = merged.length;
+      merged = merged
+          .where((card) => !ReferenceCurator.isClinicalOnlyReference(card))
+          .toList(growable: false);
+      if (merged.length != clinicalBefore) {
+        onProgress?.call(
+          '🧪 تصفية التخصص: استُبعدت ${clinicalBefore - merged.length} '
+          'ورقة طبية/سريرية صرفة خارج نطاق البحث الإحصائي/الهندسي.',
+        );
+      }
+    }
     if (strictAcademic) {
       final before = merged.length;
       merged = merged
@@ -1570,17 +1582,87 @@ class ResearchPlanner {
             for (final chapter in parsed.chapters)
               if (topicProfile.isRelevantChapter(chapter.title)) chapter,
           ];
-    if (locked.length < effectiveChapterCount * 0.6 ||
-        (isHigh && locked.length != 11)) {
+    final canonical = isHigh
+        ? canonicalizeAcademicHighChapters(locked, isEnglish: isEnglish)
+        : locked;
+    if (canonical.length < effectiveChapterCount * 0.6 ||
+        (isHigh && canonical.length != 11)) {
       return heuristic;
     }
     return parsed.copyWith(
-      chapters: locked,
+      chapters: canonical,
       questions: questions,
       methodology: heuristic.methodology,
       temporalScope: heuristic.temporalScope,
       notationContract: heuristic.notationContract,
     );
+  }
+
+  static const String _implementationTitleEn =
+      'Reproducible Implementation Pipeline';
+  static const String _implementationTitleAr =
+      'مسار التنفيذ البرمجي القابل لإعادة الإنتاج';
+  static const String _limitationsTitleEn =
+      'Critical Limitations & Open Research Frontiers';
+  static const String _limitationsTitleAr =
+      'القيود النقدية والآفاق البحثية المفتوحة';
+
+  static final RegExp _implementationTitlePattern = RegExp(
+    r'(?:reproducible\s+implementation|implementation\s+pipeline|'
+    r'مسار\s+التنفيذ|التنفيذ\s+البرمجي)',
+    caseSensitive: false,
+  );
+  static final RegExp _limitationsTitlePattern = RegExp(
+    r'(?:critical\s+limitations|open\s+research\s+frontiers|'
+    r'القيود\s+النقدية|الآفاق\s+البحثية)',
+    caseSensitive: false,
+  );
+
+  /// Keeps the 11-section Academic HIGH outline canonical: duplicate titles are
+  /// collapsed and Section 10 / Section 11 are pinned to their exact roles, so
+  /// «Reproducible Implementation Pipeline» can never appear twice.
+  static List<ResearchChapter> canonicalizeAcademicHighChapters(
+    List<ResearchChapter> chapters, {
+    required bool isEnglish,
+  }) {
+    final seen = <String>{};
+    final unique = <ResearchChapter>[];
+    for (final chapter in chapters) {
+      final key = ReferenceCurator.normalizeTitle(chapter.title);
+      if (key.isEmpty || !seen.add(key)) continue;
+      unique.add(chapter);
+    }
+
+    ResearchChapter? implementation;
+    ResearchChapter? limitations;
+    for (final chapter in unique) {
+      if (implementation == null &&
+          _implementationTitlePattern.hasMatch(chapter.title)) {
+        implementation = chapter;
+        continue;
+      }
+      if (limitations == null &&
+          _limitationsTitlePattern.hasMatch(chapter.title)) {
+        limitations = chapter;
+      }
+    }
+    if (implementation == null || limitations == null) {
+      return unique.length > 11 ? unique.take(11).toList() : unique;
+    }
+
+    final body = unique
+        .where((chapter) => chapter != implementation && chapter != limitations)
+        .take(9)
+        .toList(growable: false);
+    return [
+      ...body,
+      implementation.copyWith(
+        title: isEnglish ? _implementationTitleEn : _implementationTitleAr,
+      ),
+      limitations.copyWith(
+        title: isEnglish ? _limitationsTitleEn : _limitationsTitleAr,
+      ),
+    ];
   }
 
   ResearchPlan heuristicPlan({

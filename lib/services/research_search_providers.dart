@@ -90,9 +90,8 @@ class ResearchSearchResults {
     this.stats,
   });
 
-  String get evidence => [
-    for (final source in sources) source.toPromptBlock(),
-  ].join('\n\n');
+  String get evidence =>
+      [for (final source in sources) source.toPromptBlock()].join('\n\n');
 }
 
 /// Curates retrieved references before they reach the evidence drawer.
@@ -125,10 +124,11 @@ class ReferenceCurator {
       .replaceAll(_whitespace, ' ')
       .trim();
 
-  static List<String> titleTokens(String title) => normalizeTitle(title)
-      .split(' ')
-      .where((token) => token.isNotEmpty)
-      .toList(growable: false);
+  static List<String> titleTokens(String title) =>
+      normalizeTitle(title)
+          .split(' ')
+          .where((token) => token.isNotEmpty)
+          .toList(growable: false);
 
   /// Rejects truncated/placeholder titles that cannot identify a real work.
   static bool isUsableTitle(String title) {
@@ -230,6 +230,110 @@ class ReferenceCurator {
   static bool isEligibleStrictReference(ResearchEvidenceCard card) {
     if (card.type == 'file') return true;
     return hasVerifiableMetadata(card) && isMethodologicallyRelevant(card);
+  }
+
+  /// Clinical/medical vocabulary used to detect papers that belong to a
+  /// different discipline than a statistical, engineering or time-series study.
+  static const List<String> clinicalKeywords = [
+    'clinical',
+    'patient',
+    'patients',
+    'intravenous',
+    'disease',
+    'hospital',
+    'therapy',
+    'treatment',
+    'diagnosis',
+    'dosage',
+    'drug',
+    'medication',
+    'medical',
+    'mortality',
+    'epidemiolog',
+    'surgery',
+    'surgical',
+    'nurse',
+    'vaccine',
+    'infection',
+    'cancer',
+    'tumor',
+    'tumour',
+    'randomized controlled trial',
+    'placebo',
+    'syndrome',
+    'pathology',
+    'intensive care',
+    'مرضى',
+    'مريض',
+    'سريري',
+    'علاج',
+    'دواء',
+    'طبي',
+    'تشخيص',
+    'جراح',
+    'مستشفى',
+    'وباء',
+    'لقاح',
+    'ورم',
+    'سرطان',
+    'عدوى',
+  ];
+
+  static const List<String> statisticalEngineeringKeywords = [
+    'statistic',
+    'statistical',
+    'probability',
+    'probabilistic',
+    'estimation',
+    'regression',
+    'control system',
+    'control theory',
+    'signal processing',
+    'engineering',
+    'optimization',
+    'numerical',
+    'algorithm',
+    'simulation',
+    'modeling',
+    'modelling',
+    'forecast',
+    'time series',
+    'state space',
+    'bayesian',
+    'احصاء',
+    'إحصاء',
+    'هندسة',
+    'تحكم',
+    'إشارة',
+    'خوارزمية',
+    'محاكاة',
+    'نمذجة',
+    'تنبؤ',
+    'سلاسل زمنية',
+    'بايزي',
+  ];
+
+  static bool isClinicalReference(ResearchEvidenceCard card) {
+    if (card.type == 'file') return false;
+    final haystack =
+        '${card.title} ${card.excerpt ?? ''} ${card.abstractText ?? ''} '
+                '${card.venue ?? ''}'
+            .toLowerCase();
+    return clinicalKeywords.any(haystack.contains);
+  }
+
+  /// True only when the paper is purely medical/clinical: a medical paper that
+  /// also develops time-series or statistical methodology stays eligible.
+  static bool isClinicalOnlyReference(ResearchEvidenceCard card) =>
+      isClinicalReference(card) && !isMethodologicallyRelevant(card);
+
+  /// A statistical/engineering/time-series topic must not inherit medical
+  /// papers; a medical topic (e.g. disease prediction) keeps its own sources.
+  static bool isStatisticalOrEngineeringTopic(String topic) {
+    final lower = topic.toLowerCase();
+    if (clinicalKeywords.any(lower.contains)) return false;
+    return statisticalEngineeringKeywords.any(lower.contains) ||
+        methodologicalKeywords.any(lower.contains);
   }
 
   bool isDuplicate(ResearchEvidenceCard first, ResearchEvidenceCard second) {
@@ -486,8 +590,7 @@ class ResearchSearchProviders {
         final query = queries[index % queries.length];
         // Academic HIGH never appends the Arabic "latest studies" suffix: it
         // lengthens the query and mixes scripts inside an English AND search.
-        final fullQuery =
-            academicHigh || profile.querySuffix == null
+        final fullQuery = academicHigh || profile.querySuffix == null
             ? query
             : '$query ${profile.querySuffix}';
         tasks.add((
@@ -532,9 +635,10 @@ class ResearchSearchProviders {
             (
               perPage: academicHigh
                   ? 10
-                  : (targetCards / limitedOpenAlexQueries.length)
-                        .ceil()
-                        .clamp(4, 8),
+                  : (targetCards / limitedOpenAlexQueries.length).ceil().clamp(
+                      4,
+                      8,
+                    ),
             ),
             errors,
             topicProfile,
@@ -766,9 +870,7 @@ class ResearchSearchProviders {
         if (!backward.contains(work) && work != id) backward.add(work);
       }
       for (final work in seed.relatedWorks) {
-        if (!related.contains(work) &&
-            work != id &&
-            !backward.contains(work)) {
+        if (!related.contains(work) && work != id && !backward.contains(work)) {
           related.add(work);
         }
       }
@@ -777,8 +879,7 @@ class ResearchSearchProviders {
     final query = seeds.first.query ?? seeds.first.title;
     final passes = <Future<List<ResearchEvidenceCard>>>[
       _searchOpenAlexFiltered(
-        filter:
-            'cites:${seedIds.join('|')},from_publication_date:2024-01-01',
+        filter: 'cites:${seedIds.join('|')},from_publication_date:2024-01-01',
         query: query,
         perPage: perPass,
         sort: 'publication_date:desc',
@@ -806,14 +907,16 @@ class ResearchSearchProviders {
           topicProfile: topicProfile,
         ),
     ];
-    final results = await Future.wait(passes.map((task) async {
-      try {
-        return await task.timeout(const Duration(seconds: 30));
-      } on Object catch (error) {
-        errors.add('snowball: $error');
-        return const <ResearchEvidenceCard>[];
-      }
-    }));
+    final results = await Future.wait(
+      passes.map((task) async {
+        try {
+          return await task.timeout(const Duration(seconds: 30));
+        } on Object catch (error) {
+          errors.add('snowball: $error');
+          return const <ResearchEvidenceCard>[];
+        }
+      }),
+    );
     return [for (final batch in results) ...batch];
   }
 
@@ -1027,8 +1130,7 @@ class ResearchSearchProviders {
       final query = value.trim();
       if (query.isEmpty) continue;
       if (queries.any(
-        (existing) =>
-            existing.toLowerCase() == query.toLowerCase(),
+        (existing) => existing.toLowerCase() == query.toLowerCase(),
       )) {
         continue;
       }
