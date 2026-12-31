@@ -8,6 +8,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:http/http.dart' as http;
 import '../features/math_sheet/math_sheet.dart';
 import '../models/answer_style.dart';
+import '../models/research_pdf_style.dart';
 import '../models/skill.dart';
 import '../services/offline_ai_service.dart';
 import '../storage/app_storage.dart';
@@ -38,21 +39,31 @@ class _SettingsPageState extends State<SettingsPage> {
   late TextEditingController researchGoogleCtrl;
   late TextEditingController researchGroqCtrl;
   late TextEditingController researchOpenRouterCtrl;
+  late TextEditingController researchSambaNovaCtrl;
+  late TextEditingController researchMistralCtrl;
   late TextEditingController researchTavilyCtrl;
+  late ResearchPdfStyle _pdfStyle;
   late TextEditingController instCtrl;
   AnswerStyleSettings _answerStyle = const AnswerStyleSettings();
   late bool isDark;
   late bool _offlineGpuEnabled;
   late double chatFontSize;
   final List<bool> _showGeminiKeys = [false, false, false];
-  final List<bool> _showResearchKeys = [false, false, false, false];
+  final List<bool> _showResearchKeys = [
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+  ];
   bool _isModelDownloaded = false;
   String? _modelPath;
   int? _modelSize;
   String? _modelError;
   final List<_KeyHealth> _keyHealth = List<_KeyHealth>.filled(3, const _KeyHealth.checking());
   final List<_KeyHealth> _researchKeyHealth = List<_KeyHealth>.filled(
-    4,
+    6,
     const _KeyHealth.checking(),
   );
   DateTime? _curriculumLastUpdated;
@@ -75,9 +86,16 @@ class _SettingsPageState extends State<SettingsPage> {
     researchOpenRouterCtrl = TextEditingController(
       text: widget.settings['researchOpenRouterKeys'] ?? '',
     );
+    researchSambaNovaCtrl = TextEditingController(
+      text: widget.settings['researchSambaNovaKeys'] ?? '',
+    );
+    researchMistralCtrl = TextEditingController(
+      text: widget.settings['researchMistralKeys'] ?? '',
+    );
     researchTavilyCtrl = TextEditingController(
       text: widget.settings['researchTavilyKeys'] ?? '',
     );
+    _pdfStyle = ResearchPdfStyle.fromSettings(widget.settings);
     instCtrl = TextEditingController(text: widget.settings['customInstruction']);
     _answerStyle = AnswerStyleSettings.fromMap(widget.settings);
     isDark = widget.settings['isDark'] ?? true;
@@ -96,6 +114,8 @@ class _SettingsPageState extends State<SettingsPage> {
     researchGoogleCtrl.dispose();
     researchGroqCtrl.dispose();
     researchOpenRouterCtrl.dispose();
+    researchSambaNovaCtrl.dispose();
+    researchMistralCtrl.dispose();
     researchTavilyCtrl.dispose();
     instCtrl.dispose();
     super.dispose();
@@ -291,13 +311,16 @@ class _SettingsPageState extends State<SettingsPage> {
     final clipboard = await Clipboard.getData(Clipboard.kTextPlain);
     final text = clipboard?.text ?? '';
     final matches = RegExp(
-      r'(?:AQ\.[A-Za-z0-9_.-]+|AIza[A-Za-z0-9_-]{25,}|gsk_[A-Za-z0-9_-]+|sk-or-[A-Za-z0-9_-]+|tvly-[A-Za-z0-9_-]+)',
+      r'(?:AQ\.[A-Za-z0-9_.-]+|AIza[A-Za-z0-9_-]{25,}|gsk_[A-Za-z0-9_-]+|sk-or-[A-Za-z0-9_-]+|tvly-[A-Za-z0-9_-]+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})',
     ).allMatches(text).map((match) => match.group(0)!).toSet();
     if (matches.isEmpty) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('لم يتم العثور على مفاتيح Google أو Groq أو OpenRouter أو Tavily.'),
+            content: Text(
+              'لم يتم العثور على مفاتيح Google أو Groq أو OpenRouter أو '
+              'SambaNova أو Mistral أو Tavily.',
+            ),
           ),
         );
       }
@@ -307,6 +330,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final google = <String>[];
     final groq = <String>[];
     final openRouter = <String>[];
+    final sambaNova = <String>[];
     final tavily = <String>[];
     for (final key in matches) {
       if (key.startsWith('AQ.') || key.startsWith('AIza')) {
@@ -317,11 +341,15 @@ class _SettingsPageState extends State<SettingsPage> {
         openRouter.add(key);
       } else if (key.startsWith('tvly-')) {
         tavily.add(key);
+      } else {
+        // SambaNova Cloud issues UUID-shaped keys.
+        sambaNova.add(key);
       }
     }
     researchGoogleCtrl.text = google.join(', ');
     researchGroqCtrl.text = groq.join(', ');
     researchOpenRouterCtrl.text = openRouter.join(', ');
+    researchSambaNovaCtrl.text = sambaNova.join(', ');
     researchTavilyCtrl.text = tavily.join(', ');
     await _saveSettings();
     await _checkResearchKeys();
@@ -351,11 +379,16 @@ class _SettingsPageState extends State<SettingsPage> {
       researchGroqCtrl,
       researchOpenRouterCtrl,
       researchTavilyCtrl,
+      researchSambaNovaCtrl,
+      researchMistralCtrl,
     ];
     setState(() {
       _researchKeyHealth.setAll(
         0,
-        List<_KeyHealth>.filled(4, const _KeyHealth.checking()),
+        List<_KeyHealth>.filled(
+          controllers.length,
+          const _KeyHealth.checking(),
+        ),
       );
     });
     final results = await Future.wait([
@@ -378,6 +411,8 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
       1 => Uri.parse('https://api.groq.com/openai/v1/models'),
       2 => Uri.parse('https://openrouter.ai/api/v1/models'),
+      4 => Uri.parse('https://api.sambanova.ai/v1/models'),
+      5 => Uri.parse('https://api.mistral.ai/v1/models'),
       _ => Uri.https('api.tavily.com', '/search'),
     };
     try {
@@ -428,7 +463,12 @@ class _SettingsPageState extends State<SettingsPage> {
     widget.settings['researchGroqKeys'] = researchGroqCtrl.text.trim();
     widget.settings['researchOpenRouterKeys'] =
         researchOpenRouterCtrl.text.trim();
+    widget.settings['researchSambaNovaKeys'] =
+        AppStorage.normalizeResearchKeys(researchSambaNovaCtrl.text).join(', ');
+    widget.settings['researchMistralKeys'] =
+        AppStorage.normalizeResearchKeys(researchMistralCtrl.text).join(', ');
     widget.settings['researchTavilyKeys'] = researchTavilyCtrl.text.trim();
+    widget.settings['researchPdfStyle'] = _pdfStyle.id;
     widget.settings['customInstruction'] = instCtrl.text.trim();
     widget.settings.addAll(_answerStyle.toMap());
     widget.settings['isDark'] = isDark;
@@ -484,14 +524,15 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   String _researchKeysSummary() {
+    final total = _researchKeyHealth.length;
     final checking =
         _researchKeyHealth.where((key) => key.status == _KeyStatus.checking).length;
-    if (checking == 4) return 'حالة مفاتيح البحوث غير معروفة';
+    if (checking == total) return 'حالة مفاتيح البحوث غير معروفة';
     final online =
         _researchKeyHealth.where((key) => key.status == _KeyStatus.online).length;
     final errors =
         _researchKeyHealth.where((key) => key.status == _KeyStatus.error).length;
-    if (online == 4) return 'المزوّدون الأربعة متصلون';
+    if (online == total) return 'المزوّدون الستة متصلون';
     if (online == 0 && errors > 0) return 'تعذر التحقق من مفاتيح بعض المزوّدين';
     if (online == 0) return 'لم يتم التحقق من مفاتيح البحث بعد';
     return '$online مزوّد متصل • $errors يحتاج إلى مراجعة';
@@ -760,7 +801,8 @@ class _SettingsPageState extends State<SettingsPage> {
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
                 subtitle: Text(
-                  'Google وGroq وOpenRouter وTavily للبحث الأكاديمي والويب',
+                  'Google وGroq وOpenRouter وSambaNova وMistral وTavily '
+                  'للبحث الأكاديمي والويب',
                   style: TextStyle(color: colorScheme.onSurfaceVariant),
                 ),
                 childrenPadding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
@@ -822,6 +864,38 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                   const SizedBox(height: 10),
                   _researchKeyField(
+                    controller: researchSambaNovaCtrl,
+                    index: 4,
+                    label: 'SambaNova Cloud — مفاتيح متعددة (حتى '
+                        '${AppStorage.maxResearchKeysPerProvider})',
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'DeepSeek-R1 وMeta-Llama-3.3-70B-Instruct — تدوير تلقائي '
+                    'عند 429 أو تجاوز مهلة 90 ثانية.',
+                    style: TextStyle(
+                      color: colorScheme.onSurfaceVariant,
+                      fontSize: 11,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  _researchKeyField(
+                    controller: researchMistralCtrl,
+                    index: 5,
+                    label: 'Mistral AI — مفاتيح متعددة (حتى '
+                        '${AppStorage.maxResearchKeysPerProvider})',
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'mistral-large-latest وcodestral-latest — تدوير تلقائي عند '
+                    '429 أو تجاوز مهلة 90 ثانية.',
+                    style: TextStyle(
+                      color: colorScheme.onSurfaceVariant,
+                      fontSize: 11,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  _researchKeyField(
                     controller: researchTavilyCtrl,
                     index: 3,
                     label: 'Tavily (tvly-) — مفاتيح مفصولة بفواصل',
@@ -843,6 +917,59 @@ class _SettingsPageState extends State<SettingsPage> {
                       label: const Text('حفظ المفاتيح'),
                     ),
                   ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            Card(
+              color: colorScheme.surfaceContainerLow,
+              clipBehavior: Clip.antiAlias,
+              child: ExpansionTile(
+                leading: Icon(Icons.picture_as_pdf_outlined, color: colorScheme.primary),
+                title: Text(
+                  '🎨 قالب تصدير PDF',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                subtitle: Text(
+                  _pdfStyle.label,
+                  style: TextStyle(color: colorScheme.onSurfaceVariant),
+                ),
+                childrenPadding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                children: [
+                  for (final style in ResearchPdfStyle.values)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      selected: style == _pdfStyle,
+                      trailing: Icon(
+                        style == _pdfStyle
+                            ? Icons.radio_button_checked
+                            : Icons.radio_button_unchecked,
+                        color: style == _pdfStyle
+                            ? colorScheme.primary
+                            : colorScheme.onSurfaceVariant,
+                      ),
+                      title: Text(
+                        style.label,
+                        style: const TextStyle(fontFamily: 'Cairo'),
+                      ),
+                      subtitle: Text(
+                        style.isLuxury
+                            ? 'HTML + CSS + KaTeX: ترويسات كحلية هادئة، صناديق '
+                                'نظريات مظللة، جداول مقارنة مخططة، وأشكال '
+                                'المحرك الرابع بدقة عالية.'
+                            : 'تنضيد أكاديمي أحادي اللون كلاسيكي مع الحواشي '
+                                'والجداول والمراجع.',
+                        style: TextStyle(
+                          color: colorScheme.onSurfaceVariant,
+                          fontSize: 12,
+                        ),
+                      ),
+                      onTap: () async {
+                        if (_pdfStyle == style) return;
+                        setState(() => _pdfStyle = style);
+                        await _saveSettings();
+                      },
+                    ),
                 ],
               ),
             ),

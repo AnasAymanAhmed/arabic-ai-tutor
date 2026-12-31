@@ -869,7 +869,12 @@ We assume ε_t ~ N(0, σ²).
       );
     }
 
-    expect(result.text, contains('Research Integrity & Verification Summary'));
+    // Section 12 never reaches the paper: it stays in the run diagnostics.
+    expect(
+      result.text,
+      isNot(contains('Research Integrity & Verification Summary')),
+    );
+    expect(result.integrity, isNotNull);
     expect(result.text, contains('References & Verified Sources'));
     expect(result.text, contains('Analysis for section 7'));
     expect(result.text, isNot(contains('Academic Research Report')));

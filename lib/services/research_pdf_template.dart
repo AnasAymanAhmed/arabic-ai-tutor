@@ -1,0 +1,204 @@
+import '../models/research_pdf_style.dart';
+
+/// The institutional HTML + CSS template of the luxury PDF export.
+///
+/// Both stylesheets wrap the exact same body markup, so switching style never
+/// changes the paper: only the typography, the callout boxes, the zebra-striped
+/// comparison tables and the math rendering differ. The luxury sheet keeps
+/// print-safe rules (`page-break-inside`, `page-break-before`) so
+/// `Printing.convertHtml` paginates it like the standard sheet.
+class ResearchPdfTemplate {
+  ResearchPdfTemplate._();
+
+  /// KaTeX version pinned for deterministic rendering. The MathML/CSS fallback
+  /// below keeps every formula legible if the stylesheet cannot be fetched.
+  static const String katexVersion = '0.16.11';
+  static const String katexBaseUrl =
+      'https://cdn.jsdelivr.net/npm/katex@$katexVersion/dist';
+
+  /// Institutional palette: calm navy headers over slate text.
+  static const String navy = '#1E3A8A';
+  static const String slate = '#334155';
+
+  /// The class that marks the luxury document in the exported HTML.
+  static const String luxuryBodyClass = 'luxury';
+
+  static String stylesheetFor(
+    ResearchPdfStyle style, {
+    required bool isEn,
+    required String dir,
+    required String align,
+    required String pageSize,
+  }) => style.isLuxury
+      ? luxuryStylesheet(isEn: isEn, dir: dir, align: align, pageSize: pageSize)
+      : standardStylesheet(
+          isEn: isEn,
+          dir: dir,
+          align: align,
+          pageSize: pageSize,
+        );
+
+  /// Classic monochrome academic typesetting.
+  static String standardStylesheet({
+    required bool isEn,
+    required String dir,
+    required String align,
+    required String pageSize,
+  }) {
+    final borderSide = isEn ? 'border-left' : 'border-right';
+    final marginSide = isEn ? 'margin-left' : 'margin-right';
+    return '''
+    @page { size: $pageSize; margin: 18mm 16mm; mso-page-orientation: ${pageSize.contains('landscape') ? 'landscape' : 'portrait'}; }
+    body { direction: $dir; text-align: $align; font-family: Cairo, 'Noto Sans', 'NotoSansMath', 'Noto Sans Math', 'Noto Sans Symbols 2', 'Segoe UI', 'Segoe UI Symbol', 'DejaVu Sans', 'Arial Unicode MS', Arial, sans-serif; line-height: 1.75; font-size: 10.5pt; color: #1e293b; }
+    .cover { text-align: center; padding-top: 2.4cm; page-break-after: auto; }
+    .cover-card { border: 1.5pt solid #1e3a5f; border-radius: 10pt; padding: 28pt 24pt; margin: 0 auto; max-width: 85%; background: #f8fafc; }
+    .cover h1 { font-size: 24pt; color: #143252; margin: 0 0 14pt 0; line-height: 1.35; }
+    .cover .subtitle { color: #334155; font-size: 12pt; margin: 0 0 6pt 0; }
+    .cover .date { color: #64748b; font-size: 10pt; margin: 0; }
+    .chapter-break { page-break-before: always; }
+    .slide { page-break-after: always; padding: 14pt; }
+    h1, h2, h3, h4 { color: #143252; page-break-after: avoid; }
+    h2 { font-size: 15.5pt; border-bottom: 1pt solid #cbd5e1; padding-bottom: 4pt; margin-top: 4pt; }
+    h3 { font-size: 12.5pt; margin-top: 12pt; }
+    p, li, blockquote { unicode-bidi: plaintext; }
+    table { border-collapse: collapse; width: 100%; direction: $dir; margin: 10pt 0; font-size: 9pt; page-break-inside: auto; }
+    table.short-table, .short-table { page-break-inside: avoid; }
+    thead { display: table-header-group; }
+    tr { page-break-inside: avoid; page-break-after: auto; }
+    th, td { border: 0.75pt solid #94a3b8; padding: 6px 8px; vertical-align: top; }
+    th { background: #e8eef5; font-weight: 700; color: #0f2942; }
+    pre { font-family: Consolas, 'DejaVu Sans Mono', 'Noto Sans Mono', 'Courier New', monospace; direction: ltr; text-align: left; background: #f1f5f9; border: 0.75pt solid #cbd5e1; border-radius: 4pt; padding: 8pt 10pt; font-size: 8.5pt; line-height: 1.45; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
+    code { font-family: Consolas, 'Courier New', monospace; direction: ltr; unicode-bidi: embed; background: #f1f5f9; padding: 1px 3px; border-radius: 2pt; font-size: 9pt; white-space: pre-wrap; }
+    pre code { background: transparent; padding: 0; }
+    .code-block { break-inside: avoid; page-break-inside: avoid; }
+    .code-block pre { white-space: pre; overflow-x: hidden; font-size: 8.5pt; }
+    blockquote { $borderSide: 3pt solid #3b6ea5; $marginSide: 0; padding: 6pt 12pt; color: #334155; background: #f8fafc; margin-top: 8pt; margin-bottom: 8pt; }
+    a { color: #0b5cad; text-decoration: none; word-break: break-all; }
+    .ref-url { word-break: break-all; overflow-wrap: anywhere; unicode-bidi: plaintext; }
+    .math, .math-callout, .frac { font-family: 'NotoSansMath', 'Noto Sans Math', 'DejaVu Sans', serif; }
+    ol.toc li { margin-bottom: 6pt; font-size: 11pt; }
+    ol.toc li.appendix { list-style: none; }
+    ol.toc li.unnumbered { list-style: none; }
+    h2.appendix-heading { border-bottom-style: dashed; }
+    .toc-block { margin-top: 18pt; page-break-inside: auto; }
+    .toc-block h1 { page-break-after: avoid; }
+    li { margin-bottom: 3pt; }
+    sub, sup { font-size: 70%; line-height: 0; }
+    .frac { display: inline-flex; flex-direction: column; vertical-align: middle; text-align: center; margin: 0 2px; }
+    .frac .num { border-bottom: 1pt solid #1e293b; padding: 0 3px; line-height: 1.1; }
+    .frac .den { padding: 0 3px; line-height: 1.1; }
+    .math-callout { border: 1pt solid #3b6ea5; border-${isEn ? 'left' : 'right'}: 4pt solid #3b6ea5; background: #eef4fb; border-radius: 4pt; padding: 8pt 12pt; margin: 10pt 0; page-break-inside: avoid; }
+    .math-callout p { margin: 0; }
+    .chart-figure { margin: 12pt 0; text-align: center; page-break-inside: avoid; }
+    .chart-figure img { max-width: 100%; height: auto; }
+    .chart-figure figcaption { margin-top: 6pt; font-size: 9pt; color: #334155; font-style: italic; }
+    svg.chart { display: inline-block; max-width: 100%; height: auto; }
+    hr { border: 0; border-top: 0.75pt solid #cbd5e1; margin: 14pt 0; }
+''';
+  }
+
+  /// The coloured journal layout: navy headers, shaded theorem/hypothesis
+  /// callouts, zebra-striped comparison tables and KaTeX math.
+  static String luxuryStylesheet({
+    required bool isEn,
+    required String dir,
+    required String align,
+    required String pageSize,
+  }) {
+    final accentSide = isEn ? 'left' : 'right';
+    final marginSide = isEn ? 'margin-left' : 'margin-right';
+    return '''
+    @page { size: $pageSize; margin: 20mm 17mm 18mm 17mm; mso-page-orientation: ${pageSize.contains('landscape') ? 'landscape' : 'portrait'}; }
+    body { direction: $dir; text-align: $align; font-family: Cairo, 'Noto Sans', 'NotoSansMath', 'Noto Sans Math', 'DejaVu Sans', Arial, sans-serif; line-height: 1.8; font-size: 11pt; color: $slate; background: #ffffff; }
+    .cover { text-align: center; padding: 1.6cm 0 0.6cm 0; page-break-after: auto; }
+    .cover-card { border: 0; border-radius: 14pt; padding: 34pt 26pt; margin: 0 auto; max-width: 92%; color: #ffffff; background: linear-gradient(135deg, $navy 0%, #274a9c 62%, #3b6ea5 100%); box-shadow: 0 6pt 18pt rgba(30, 58, 138, 0.24); }
+    .cover h1 { font-size: 25pt; color: #ffffff; margin: 0 0 16pt 0; line-height: 1.3; letter-spacing: 0.2pt; }
+    .cover .subtitle { color: #dbeafe; font-size: 12.5pt; margin: 0 0 8pt 0; letter-spacing: 0.4pt; }
+    .cover .date { color: #bfdbfe; font-size: 10pt; margin: 0; }
+    .chapter-break { page-break-before: always; }
+    .slide { page-break-after: always; padding: 16pt; }
+    h1, h2, h3, h4 { color: $navy; page-break-after: avoid; }
+    h1 { font-size: 19pt; letter-spacing: 0.2pt; }
+    h2 { font-size: 15.5pt; border-$accentSide: 5pt solid $navy; $marginSide: 0; padding: 2pt 0 4pt 10pt; margin-top: 14pt; background: linear-gradient(90deg, rgba(30, 58, 138, 0.07), rgba(255, 255, 255, 0)); }
+    h3 { font-size: 12.5pt; color: #1e40af; margin-top: 13pt; }
+    p, li, blockquote { unicode-bidi: plaintext; }
+    table { border-collapse: collapse; width: 100%; direction: $dir; margin: 12pt 0; font-size: 9.5pt; page-break-inside: auto; box-shadow: 0 1pt 4pt rgba(15, 23, 42, 0.08); }
+    table.short-table, .short-table { page-break-inside: avoid; }
+    thead { display: table-header-group; }
+    tr { page-break-inside: avoid; page-break-after: auto; }
+    th, td { border: 0.6pt solid #c7d2fe; padding: 7px 9px; vertical-align: top; }
+    th { background: $navy; color: #ffffff; font-weight: 700; letter-spacing: 0.2pt; }
+    tbody tr:nth-child(even) td { background: #f1f5f9; }
+    tbody tr:nth-child(odd) td { background: #ffffff; }
+    pre { font-family: Consolas, 'DejaVu Sans Mono', 'Courier New', monospace; direction: ltr; text-align: left; background: #0f172a; color: #e2e8f0; border-radius: 6pt; padding: 9pt 11pt; font-size: 8.5pt; line-height: 1.5; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; page-break-inside: avoid; }
+    code { font-family: Consolas, 'Courier New', monospace; direction: ltr; unicode-bidi: embed; background: #eef2ff; color: #1e3a8a; padding: 1px 4px; border-radius: 3pt; font-size: 9pt; }
+    pre code { background: transparent; color: inherit; padding: 0; }
+    .code-block { break-inside: avoid; page-break-inside: avoid; }
+    .code-block pre { white-space: pre; overflow-x: hidden; }
+    blockquote, .callout { border-$accentSide: 4pt solid $navy; $marginSide: 0; padding: 8pt 12pt; color: #1e293b; background: #eef4fb; border-radius: 6pt; margin-top: 10pt; margin-bottom: 10pt; page-break-inside: avoid; }
+    .callout-title { display: block; font-weight: 700; color: $navy; letter-spacing: 0.4pt; text-transform: uppercase; font-size: 9pt; margin-bottom: 4pt; }
+    .callout-theorem { background: #eef2ff; border-$accentSide-color: $navy; }
+    .callout-hypothesis { background: #ecfdf5; border-$accentSide-color: #047857; }
+    .callout-definition { background: #fefce8; border-$accentSide-color: #a16207; }
+    a { color: #1d4ed8; text-decoration: none; border-bottom: 0.5pt dotted #93c5fd; word-break: break-all; }
+    .ref-url { word-break: break-all; overflow-wrap: anywhere; unicode-bidi: plaintext; }
+    .math, .math-callout, .frac, .katex { font-family: 'NotoSansMath', 'Noto Sans Math', 'KaTeX_Main', 'DejaVu Sans', serif; }
+    .katex-display { margin: 10pt 0; page-break-inside: avoid; }
+    ol.toc li { margin-bottom: 7pt; font-size: 11pt; }
+    ol.toc li.appendix { list-style: none; color: #1e40af; }
+    ol.toc li.unnumbered { list-style: none; }
+    h2.appendix-heading { border-$accentSide-style: dashed; background: #f8fafc; }
+    .toc-block { margin-top: 16pt; padding: 12pt 14pt; background: #f8fafc; border: 0.6pt solid #dbeafe; border-radius: 10pt; page-break-inside: auto; }
+    .toc-block h1 { page-break-after: avoid; font-size: 15pt; }
+    li { margin-bottom: 3.5pt; }
+    sub, sup { font-size: 70%; line-height: 0; }
+    .frac { display: inline-flex; flex-direction: column; vertical-align: middle; text-align: center; margin: 0 2px; }
+    .frac .num { border-bottom: 1pt solid $navy; padding: 0 3px; line-height: 1.1; }
+    .frac .den { padding: 0 3px; line-height: 1.1; }
+    .math-callout { border: 0.8pt solid #c7d2fe; border-$accentSide: 4pt solid $navy; background: #eef2ff; border-radius: 8pt; padding: 10pt 14pt; margin: 12pt 0; page-break-inside: avoid; }
+    .math-callout p { margin: 0; }
+    .chart-figure { margin: 14pt 0; text-align: center; page-break-inside: avoid; padding: 8pt; border: 0.6pt solid #dbeafe; border-radius: 8pt; background: #f8fafc; }
+    .chart-figure img { max-width: 100%; height: auto; }
+    .chart-figure figcaption { margin-top: 7pt; font-size: 9pt; color: $navy; font-style: italic; letter-spacing: 0.2pt; }
+    svg.chart { display: inline-block; max-width: 100%; height: auto; }
+    hr { border: 0; border-top: 0.8pt solid #dbeafe; margin: 16pt 0; }
+''';
+  }
+
+  /// Head additions of the luxury document: KaTeX stylesheet, its auto-render
+  /// script and the `renderMathInElement` bootstrap. Everything degrades to the
+  /// CSS math fallback when the CDN is unreachable.
+  static String luxuryHeadAssets() => '''
+  <link rel="stylesheet" href="$katexBaseUrl/katex.min.css">
+  <script defer src="$katexBaseUrl/katex.min.js"></script>
+  <script defer src="$katexBaseUrl/contrib/auto-render.min.js"></script>''';
+
+  /// Rendered at the end of `<body>`: renders `\(…\)`, `\[…\]` and `$$…$$`
+  /// with KaTeX once the library is available.
+  static String luxuryMathBootstrap() => r"""
+<script>
+(function () {
+  function renderMath() {
+    if (typeof renderMathInElement !== 'function') return;
+    try {
+      renderMathInElement(document.body, {
+        delimiters: [
+          {left: '$$', right: '$$', display: true},
+          {left: '\\[', right: '\\]', display: true},
+          {left: '\\(', right: '\\)', display: false}
+        ],
+        throwOnError: false,
+        ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code']
+      });
+    } catch (error) {
+      /* the CSS math fallback keeps every formula legible */
+    }
+  }
+  if (document.readyState === 'complete') {
+    renderMath();
+  } else {
+    window.addEventListener('load', renderMath);
+  }
+})();
+</script>""";
+}

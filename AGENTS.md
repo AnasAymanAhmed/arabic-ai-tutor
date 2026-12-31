@@ -7,7 +7,7 @@ Repository memory for `arabic-ai-tutor` (Flutter Android app, Redmi Note 13
 
 ```bash
 flutter pub get
-flutter analyze          # keep at the 28 pre-existing deprecation infos
+flutter analyze          # keep at the 27 pre-existing deprecation infos
 flutter test             # all tests must stay green
 flutter build apk --release --target-platform android-arm64
 ```
@@ -203,4 +203,64 @@ carries them into the workspace as `[UserDoc-N, Page X]` chunks.
   `ResearchPipelineStageBar` strip was deleted, so never re-add a second engine
   strip above the tracker.
 - The research composer hint is `اكتب موضوع البحث أو أرفق مراجعك...` with a start
-  (right) inset so the RTL glyphs are not clipped at 300 dp.
+  (right) inset (`EdgeInsetsDirectional.only(start: 16, end: 12)`) so the RTL
+  glyphs are not clipped at 300 dp.
+
+## Detached background research (foreground service + wake lock)
+
+- `ResearchBackgroundService` (`lib/services/research_background_service.dart`)
+  is the app-level owner of the single active run. `ChatController` starts it in
+  `sendMessage`, `executeResearchPlan` and `resumeMissingChapters` and always
+  ends it in a `finally`; `_setResearchStage` pushes every stage into the
+  persistent notification. `cancelResearch` / `stopResearch` end it immediately.
+- `ChatController` is created once in `_ArabicTutorAppState` (`main.dart`) and
+  passed to `ChatScreen(controller: …)`; the screen only disposes a controller it
+  created itself (`_ownsController`), so leaving the chat or backgrounding the
+  app never cancels a run.
+- Android side: `ResearchForegroundService.kt` (partial `WakeLock`, low-importance
+  channel `zakerly_research_progress`, notification id 4210, released in
+  `onDestroy`) driven through the `zakerly/research_foreground` MethodChannel in
+  `MainActivity` (`startResearchForeground`, `updateResearchForeground`,
+  `stopResearchForeground`). Manifest needs `FOREGROUND_SERVICE`,
+  `FOREGROUND_SERVICE_DATA_SYNC`, `WAKE_LOCK`, `POST_NOTIFICATIONS` and
+  `android:foregroundServiceType="dataSync"`.
+
+## Provider pool additions (SambaNova, Mistral)
+
+- `ResearchProvider` now has five members. The original 19-key pool
+  (`researchGoogleKeys` / `researchGroqKeys` / `researchOpenRouterKeys`) keeps its
+  contents, order and rotation; the new pools are separate settings fields
+  (`researchSambaNovaKeys`, `researchMistralKeys`) capped at
+  `AppStorage.maxResearchKeysPerProvider = 5` by
+  `AppStorage.normalizeResearchKeys`.
+- Endpoints/models/labels live in `ResearchTaskRouter`:
+  `https://api.sambanova.ai/v1/chat/completions` (`DeepSeek-R1`,
+  `Meta-Llama-3.3-70B-Instruct`) and
+  `https://api.mistral.ai/v1/chat/completions` (`mistral-large-latest`,
+  `codestral-latest`). SambaNova never receives `response_format`.
+- `ResearchKeys.keysFor()` is the single key lookup; `providerForKey()` also
+  recognises UUID-shaped (SambaNova) and 32-char alphanumeric (Mistral) keys.
+
+## PDF templates, Section 12 and execution tags
+
+- `ResearchPdfStyle` (`lib/models/research_pdf_style.dart`) selects the export
+  template; `ResearchPdfTemplate` holds both stylesheets. `standard` keeps the
+  classic monochrome sheet, `luxury` adds the navy `#1E3A8A` institutional sheet,
+  shaded theorem/hypothesis callouts (`_luxuryCallouts`), zebra tables and KaTeX
+  (`luxuryHeadAssets` + `luxuryMathBootstrap`). Both wrap identical body markup,
+  so Engine 4 figures and references are identical in both PDFs.
+- Section 12 (`Research Integrity & Verification Summary`) is a run diagnostic:
+  `ResearchService` no longer appends `audit.summaryMarkdown`, and
+  `VerificationEditorService.stripVerificationSummary()` removes any copy that
+  reaches `sanitizeForPublication()`. The paper ends at Section 11, then
+  Appendices A/B, then References.
+- `VerificationEditorService.selfReferencePhrases` also drops execution-status
+  tags: `(Theoretical Protocol — Not Executed)`, `no executed outcomes are
+  reported`, `all numeric values are tagged [Synthetic]`, `[Synthetic]`.
+
+## HyperOS renderer
+
+- `AndroidManifest.xml` sets
+  `io.flutter.embedding.android.EnableImpeller=false`: Impeller/Vulkan blanks the
+  surface in HyperOS floating windows, so Skia keeps the `RenderMode.texture`
+  path working. `hardwareAccelerated` and `resizeableActivity` stay `true`.

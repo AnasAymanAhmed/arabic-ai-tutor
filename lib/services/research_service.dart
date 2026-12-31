@@ -52,12 +52,16 @@ class ResearchKeys {
   final List<String> google;
   final List<String> groq;
   final List<String> openRouter;
+  final List<String> sambaNova;
+  final List<String> mistral;
   final List<String> tavily;
 
   const ResearchKeys({
     this.google = const [],
     this.groq = const [],
     this.openRouter = const [],
+    this.sambaNova = const [],
+    this.mistral = const [],
     this.tavily = const [],
   });
 
@@ -94,11 +98,24 @@ class ResearchKeys {
       openRouter: configuredKeys
           .where((key) => providerForKey(key) == ResearchProvider.openRouter)
           .toList(growable: false),
+      // The two additive providers keep their own multi-key pools (up to
+      // [AppStorage.maxResearchKeysPerProvider] keys each) so the original
+      // 19-key pool keeps its exact contents and order.
+      sambaNova: AppStorage.normalizeResearchKeys(
+        settings['researchSambaNovaKeys'],
+      ),
+      mistral: AppStorage.normalizeResearchKeys(settings['researchMistralKeys']),
       tavily: split(settings['researchTavilyKeys'])
           .where((key) => key.startsWith('tvly-'))
           .toList(growable: false),
     );
   }
+
+  static final RegExp _sambaNovaKeyShape = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
+
+  static final RegExp _mistralKeyShape = RegExp(r'^[A-Za-z0-9]{32}$');
 
   static ResearchProvider? providerForKey(String key) {
     if (key.startsWith('AQ.') || key.startsWith('AIza')) {
@@ -112,12 +129,17 @@ class ResearchKeys {
     if (key.startsWith('sk-or-') || key.startsWith('sk-or.')) {
       return ResearchProvider.openRouter;
     }
+    // SambaNova issues UUID-shaped keys and Mistral issues 32-character
+    // alphanumeric keys; both are recognised only when the well-known prefixes
+    // above did not match.
+    if (_sambaNovaKeyShape.hasMatch(key)) return ResearchProvider.sambaNova;
+    if (_mistralKeyShape.hasMatch(key)) return ResearchProvider.mistral;
     return null;
   }
 
-  List<String> get textProviderKeys => [...groq, ...openRouter];
+  List<String> get textProviderKeys => [...groq, ...openRouter, ...sambaNova, ...mistral];
 
-  List<String> get all => [...google, ...groq, ...openRouter];
+  List<String> get all => [...google, ...groq, ...openRouter, ...sambaNova, ...mistral];
 
   bool get isEmpty => all.isEmpty;
 
@@ -125,7 +147,17 @@ class ResearchKeys {
     if (google.isNotEmpty) ResearchProvider.google,
     if (groq.isNotEmpty) ResearchProvider.groq,
     if (openRouter.isNotEmpty) ResearchProvider.openRouter,
+    if (sambaNova.isNotEmpty) ResearchProvider.sambaNova,
+    if (mistral.isNotEmpty) ResearchProvider.mistral,
   ];
+
+  List<String> keysFor(ResearchProvider provider) => switch (provider) {
+    ResearchProvider.google => google,
+    ResearchProvider.groq => groq,
+    ResearchProvider.openRouter => openRouter,
+    ResearchProvider.sambaNova => sambaNova,
+    ResearchProvider.mistral => mistral,
+  };
 }
 
 class ResearchSource {
@@ -963,7 +995,7 @@ class ResearchService {
     if (keys.isEmpty) {
       throw StateError(
         'لا توجد مفاتيح صالحة لوضع البحوث. أضف مفاتيح Google أو Groq أو '
-        'OpenRouter في الإعدادات.',
+        'OpenRouter أو SambaNova أو Mistral في الإعدادات.',
       );
     }
   }
@@ -3322,7 +3354,9 @@ class ResearchService {
         pyodideExecuted: engineFourExecuted,
       );
       audit.notes.forEach(progress);
-      text = '${audit.text.trimRight()}\n\n---\n\n${audit.summaryMarkdown}';
+      // Section 12 is a run diagnostic, not part of the paper: the institutional
+      // report ends at Section 11 and the audit table stays in the metadata.
+      text = audit.text.trimRight();
       integrity = {
         'researchIntegrityPassed': audit.passed,
         'researchIntegrityFailures': audit.failures,
@@ -4243,6 +4277,8 @@ class ResearchService {
       google: rotate(keys.google),
       groq: rotate(keys.groq),
       openRouter: rotate(keys.openRouter),
+      sambaNova: rotate(keys.sambaNova),
+      mistral: rotate(keys.mistral),
       tavily: keys.tavily,
     );
   }
@@ -4292,17 +4328,12 @@ class ResearchService {
     return preferred;
   }
 
-  static String _providerLabel(ResearchProvider provider) => switch (provider) {
-    ResearchProvider.google => 'google',
-    ResearchProvider.groq => 'groq',
-    ResearchProvider.openRouter => 'openrouter',
-  };
+  static String _providerLabel(ResearchProvider provider) =>
+      ResearchTaskRouter.label(provider);
 
   static String _providerName(String? key) =>
       switch (key == null ? null : ResearchKeys.providerForKey(key)) {
-        ResearchProvider.google => 'google',
-        ResearchProvider.groq => 'groq',
-        ResearchProvider.openRouter => 'openrouter',
+        final ResearchProvider provider => ResearchTaskRouter.label(provider),
         _ => 'research',
       };
 
@@ -4583,11 +4614,7 @@ class ResearchService {
     for (var pIndex = 0; pIndex < order.length; pIndex++) {
       final provider = order[pIndex];
       if (trackHealth && _health.isProviderUnhealthy(provider)) continue;
-      final providerKeys = switch (provider) {
-        ResearchProvider.google => keys.google,
-        ResearchProvider.groq => keys.groq,
-        ResearchProvider.openRouter => keys.openRouter,
-      };
+      final providerKeys = keys.keysFor(provider);
       final keysToTry = trackHealth
           ? _health.healthyKeys(providerKeys)
           : providerKeys;
@@ -4633,15 +4660,16 @@ class ResearchService {
       // Task-complexity routing: heavy formal-math and simulation work gets
       // the higher-capacity reasoning models first, light work gets the fast
       // ones. The key rotation itself is untouched.
-      final models = provider == ResearchProvider.groq
-          ? ResearchTaskRouter.groqModels(taskClass)
-          : ResearchTaskRouter.openRouterModels(
+      final models = provider == ResearchProvider.openRouter
+          ? ResearchTaskRouter.openRouterModels(
               taskClass,
               pinned: preferredOpenRouterModel,
-            );
-      final endpoint = provider == ResearchProvider.groq
-          ? 'https://api.groq.com/openai/v1/chat/completions'
-          : 'https://openrouter.ai/api/v1/chat/completions';
+            )
+          : ResearchTaskRouter.modelsFor(provider, taskClass);
+      final endpoint = ResearchTaskRouter.chatCompletionEndpoints[provider];
+      if (endpoint == null) continue;
+      final providerAcceptsJson =
+          ResearchTaskRouter.supportsJsonResponse(provider);
       var providerExhausted = keysToTry.isNotEmpty;
       for (final key in keysToTry) {
         Object? keyError;
@@ -4657,7 +4685,7 @@ class ResearchService {
                 model: model,
                 system: system,
                 user: user,
-                jsonResponse: jsonResponse,
+                jsonResponse: jsonResponse && providerAcceptsJson,
                 temperature: temperature,
                 maxTokens: omitMaxTokens ? 0 : maxOutputTokens,
                 requestTimeout: stallTimeout ?? generationTimeout,
@@ -4714,7 +4742,7 @@ class ResearchService {
     }
     throw StateError(
       'لا توجد مفاتيح صالحة لوضع البحوث. أضف مفاتيح Google أو Groq أو '
-      'OpenRouter في الإعدادات.',
+      'OpenRouter أو SambaNova أو Mistral في الإعدادات.',
     );
   }
 
