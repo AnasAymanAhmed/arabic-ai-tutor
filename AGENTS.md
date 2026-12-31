@@ -45,6 +45,35 @@ flutter build apk --release --target-platform android-arm64
    (`maxOutputTokens`) and OpenAI-compatible (`max_tokens`) call; a provider that
    rejects the ceiling is retried without the field (`_rejectsMaxTokens`).
 
+## Engine 2 → Engine 3 contract (`ResearchIR`)
+
+`ResearchIrCompiler` (`lib/services/research_ir_compiler.dart`) runs after the
+episodic lessons and the knowledge graph, before any section is written:
+
+- Pass 2A (`temperature 0.10`, `max_tokens 8192`) compiles `ResearchIR.json`:
+  typed `symbols` (math type + explicit shape + unit/domain), `hypotheses`
+  (`H0` + 2–3 quantitative `H1…`), `concept_dag` (topologically sorted) and
+  3–4 locked `baselines` (the Engine 4 comparison list). The Dart validator is
+  the source of truth: collisions are repaired, shapes are defaulted, DAG cycles
+  are broken deterministically, and one repair retry is issued
+  (`maxRepairAttempts`). An offline/garbled answer falls back to
+  `ResearchIrCompiler.deterministic()`.
+- Pass 2B (`temperature 0.30`) writes Sections 1–2 through
+  `splitPassSuffix()`; the canonical notation table is rendered once in
+  Section 1 (`stripDuplicateNotationTables` removes later copies).
+- `ResearchIr.toPromptBlock()` (compact, `< 700` words) is injected into every
+  academic-high chapter prompt; the full JSON is checkpointed under
+  `AcademicEngine.foundations` (`contract['researchIr']`).
+
+`MathFormalismValidator` (`lib/services/math_formalism_validator.dart`) governs
+Sections 3–6 (`temperature 0.10`, `timeout 180s`) and audits them with
+`TensorDimensionalityChecker`, `UnitHomogeneityGuard`, `LatexCanonicalizer`
+(longest-command-first glyph normalisation) and `HypothesisTraceability`
+(`[Supports H1]`). `MathToCodeSpec`/`MathToCodeSpecValidator` check the Pass 3C
+artefact (log-posterior, `O(·)` ledger, log-sum-exp, Cholesky, gradient clipping,
+`SEED = 42`). `acceptsCriticRevision()` stops a garbled Critic–Actor reply from
+overwriting a valid proof.
+
 PDF handling never truncates: `PdfAttachmentService.extractPages()` returns every
 page (text or a rendered PNG for scanned pages) and `ChatAttachment.pageTexts`
 carries them into the workspace as `[UserDoc-N, Page X]` chunks.
