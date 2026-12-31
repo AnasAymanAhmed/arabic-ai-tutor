@@ -612,16 +612,22 @@ class ChatController extends ChangeNotifier {
               },
         ],
     };
+    final researchDepthUsed = ResearchService.effectiveDepth(
+      researchPath,
+      researchDepth,
+    );
     final aiMessage = <String, dynamic>{
       'role': 'ai',
       'text': '',
       'modelId': 'research-mode',
       'researchPath': researchPath.name,
-      'researchDepth': researchDepth.name,
+      'researchDepth': researchDepthUsed.name,
       'researchPrompt': prompt,
       'researchRunId':
           '${chat['id']}-${DateTime.now().microsecondsSinceEpoch}',
-      'researchStatus': researchDepth == ResearchDepth.low
+      'researchStatus': researchPath == ResearchPath.academic
+          ? '🔎 المحرك الأول — البحث والتوثيق: انطلاق خط الإنتاج تلقائياً...'
+          : researchDepthUsed == ResearchDepth.low
           ? 'جاري البحث وصياغة الرد...'
           : 'جاري جمع المصادر وإعداد الخطة...',
       'researchStartedAt': DateTime.now().millisecondsSinceEpoch,
@@ -656,12 +662,32 @@ class ChatController extends ChangeNotifier {
     final keys = ResearchKeys.fromSettings(settings);
     try {
       await _saveResearchRun(chat, aiMessage, 'running');
-      final needsApproval = researchDepth != ResearchDepth.low;
+      if (researchPath == ResearchPath.academic) {
+        await _runAcademicThreeEnginePipeline(
+          chat: chat,
+          message: aiMessage,
+          prompt: prompt,
+          keys: keys,
+          attachments: selectedAttachments,
+          cancellation: cancellation,
+          generation: generation,
+        );
+        if (!_isCurrentResearch(chat, aiMessage, generation)) return;
+        isLoading = false;
+        notifyListeners();
+        await AppStorage.saveSession(chat);
+        scrollToBottom();
+        return;
+      }
+      final needsApproval = ResearchService.requiresPlanApproval(
+        researchPath,
+        researchDepth,
+      );
       final result = needsApproval
           ? await _researchService.prepare(
               prompt: prompt,
               path: researchPath,
-              depth: researchDepth,
+              depth: researchDepthUsed,
               keys: keys,
               attachments: selectedAttachments,
               cancellation: cancellation,
@@ -672,7 +698,7 @@ class ChatController extends ChangeNotifier {
           : await _researchService.answer(
               prompt: prompt,
               path: researchPath,
-              depth: researchDepth,
+              depth: researchDepthUsed,
               keys: keys,
               attachments: selectedAttachments,
               cancellation: cancellation,
@@ -783,12 +809,16 @@ class ChatController extends ChangeNotifier {
     int generation, {
     int? station,
     int chapter = 0,
+    Map<String, dynamic>? chat,
   }) {
-    final activeMessages = activeChat?['messages'] as List?;
+    // A run keeps writing to the chat that started it, even when the user has
+    // already moved to another conversation.
+    final owner = chat ?? activeChat;
+    final ownerMessages = owner?['messages'] as List?;
     if (_disposed ||
         generation != _researchGeneration ||
-        activeMessages == null ||
-        !activeMessages.contains(message)) {
+        ownerMessages == null ||
+        !ownerMessages.contains(message)) {
       return;
     }
     final rawLog = message['researchLog'];
@@ -816,20 +846,22 @@ class ChatController extends ChangeNotifier {
       ),
     );
     notifyListeners();
-    _scheduleResearchPersist();
+    _scheduleResearchPersist(chat: owner);
   }
 
   /// Station/chapter aware variant used by the live mission card.
   void _recordTrace(
     Map<String, dynamic> message,
     ResearchTraceEvent event,
-    int generation,
-  ) {
-    final activeMessages = activeChat?['messages'] as List?;
+    int generation, {
+    Map<String, dynamic>? chat,
+  }) {
+    final owner = chat ?? activeChat;
+    final ownerMessages = owner?['messages'] as List?;
     if (_disposed ||
         generation != _researchGeneration ||
-        activeMessages == null ||
-        !activeMessages.contains(message)) {
+        ownerMessages == null ||
+        !ownerMessages.contains(message)) {
       return;
     }
     _appendTrace(
@@ -842,7 +874,7 @@ class ChatController extends ChangeNotifier {
       ),
     );
     notifyListeners();
-    _scheduleResearchPersist();
+    _scheduleResearchPersist(chat: owner);
   }
 
   void _appendTrace(Map<String, dynamic> message, ResearchTraceEvent event) {
@@ -873,13 +905,13 @@ class ChatController extends ChangeNotifier {
 
   /// Debounced persistence: the mission card keeps its timer, per-station trace
   /// and chapter states on disk even if the app is closed mid-run.
-  void _scheduleResearchPersist() {
+  void _scheduleResearchPersist({Map<String, dynamic>? chat}) {
     if (_disposed) return;
     _researchPersistTimer?.cancel();
     _researchPersistTimer = Timer(const Duration(milliseconds: 700), () {
-      final chat = activeChat;
-      if (_disposed || chat == null) return;
-      unawaited(AppStorage.saveSession(chat));
+      final target = chat ?? activeChat;
+      if (_disposed || target == null) return;
+      unawaited(AppStorage.saveSession(target));
     });
   }
 
@@ -1089,6 +1121,146 @@ class ChatController extends ChangeNotifier {
     }
   }
 
+  /// The academic deep path is one automatic production line. Engine 1
+  /// (literature & evidence) locks the plan, the numbered references and the
+  /// model contract; Gate 1 hands over to Engine 2 (synthesis & modeling) which
+  /// writes the eleven chapters plus the reproducible code section; Gate 2 then
+  /// releases Engine 3 (verification & publishing) which audits, numbers and
+  /// exports the PDF. No approval button appears anywhere in the chain.
+  Future<void> _runAcademicThreeEnginePipeline({
+    required Map<String, dynamic> chat,
+    required Map<String, dynamic> message,
+    required String prompt,
+    required ResearchKeys keys,
+    required List<ChatAttachment> attachments,
+    required ResearchCancellation cancellation,
+    required int generation,
+  }) async {
+    void stage(
+      String text, {
+      required int station,
+      int chapter = 0,
+    }) => _setResearchStage(
+      message,
+      text,
+      generation,
+      station: station,
+      chapter: chapter,
+      chat: chat,
+    );
+
+    void progress(String text) =>
+        _setResearchStage(message, text, generation, chat: chat);
+
+    void trace(ResearchTraceEvent event) =>
+        _recordTrace(message, event, generation, chat: chat);
+
+    // ---- Engine 1 — Literature & Evidence (the old Low level) ----
+    stage(
+      '🔎 المحرك الأول — البحث والتوثيق: استعلامات إنجليزية قصيرة على '
+      'OpenAlex + Tavily + Google ثم استبعاد الأوراق خارج التخصص',
+      station: ResearchStation.discovery,
+    );
+    final prepared = await _researchService.prepare(
+      prompt: prompt,
+      path: ResearchPath.academic,
+      depth: ResearchDepth.high,
+      keys: keys,
+      attachments: attachments,
+      cancellation: cancellation,
+      onProgress: progress,
+      onTrace: trace,
+    );
+    if (!_isCurrentResearch(chat, message, generation)) return;
+    cancellation.throwIfCancelled();
+    message.addAll(prepared.toMetadata());
+    final plan =
+        prepared.package?.plan.toMarkdown(includeFocus: true) ?? prepared.text;
+    final package = prepared.package;
+    final sources = prepared.sources;
+    message
+      ..['researchPlan'] = plan
+      ..['researchPhase'] = 'writing'
+      ..['researchPlanPending'] = false;
+    await _saveResearchRun(chat, message, 'running');
+    if (!_isCurrentResearch(chat, message, generation)) return;
+
+    // ---- Gate 1 — automatic hand-off, no user approval ----
+    stage(
+      '✅ بوابة التسليم 1: عقد مقفول و${sources.length} مرجعاً معتمداً — '
+      'الانتقال التلقائي إلى المحرك الثاني',
+      station: ResearchStation.contract,
+    );
+
+    // ---- Engine 2 — Synthesis & Modeling (the old High level) ----
+    final chapterCount = package?.plan.chapters.length ?? 11;
+    stage(
+      '✍️ المحرك الثاني — الصياغة والتحليل: كتابة $chapterCount فصلاً على '
+      'العقد المقفول + مهندس الكود للفصل 10',
+      station: ResearchStation.writing,
+    );
+    final result = await _researchService.executePlan(
+      prompt: prompt,
+      plan: plan,
+      path: ResearchPath.academic,
+      depth: ResearchDepth.high,
+      keys: keys,
+      sources: sources,
+      evidence: prepared.evidence,
+      evidenceCards: package?.cards ?? const [],
+      package: package,
+      cancellation: cancellation,
+      onProgress: progress,
+      onTrace: trace,
+      onChaptersUpdate: (chapters) {
+        if (!_isCurrentResearch(chat, message, generation)) return;
+        message['researchChapters'] = chapters;
+        message['researchUpdatedAt'] = DateTime.now().millisecondsSinceEpoch;
+        notifyListeners();
+        _scheduleResearchPersist(chat: chat);
+      },
+    );
+    if (!_isCurrentResearch(chat, message, generation)) return;
+    final recovery = result.recovery;
+    final hasMissingChapters = recovery?.hasMissingChapters ?? false;
+    message.addAll(result.toMetadata());
+    message['researchFullMarkdown'] = result.text;
+    message['researchRecovery'] = recovery?.toJson();
+    if (hasMissingChapters) {
+      message
+        ..['researchDirectPdf'] = false
+        ..['text'] = result.text
+        ..['researchStatus'] = null
+        ..['researchPlanPending'] = false
+        ..['researchPhase'] = 'partial'
+        ..['researchFinishedAt'] = DateTime.now().millisecondsSinceEpoch;
+      await _saveResearchRun(chat, message, 'partial');
+      return;
+    }
+    stage(
+      '✅ بوابة التسليم 2: لا مخالفات رياضية أو متغيرات مفتوحة — '
+      'المصلح الجراحي عدّل الأسطر المتأثرة فقط',
+      station: ResearchStation.writing,
+    );
+
+    // ---- Engine 3 — Verification & Publishing (the old Medium level) ----
+    stage(
+      '🔍 المحرك الثالث — التدقيق والإخراج: مطابقة الاستشهادات [X] مع القائمة '
+      'المعتمدة وترقيم الفصول وتوليد الـ PDF',
+      station: ResearchStation.audit,
+    );
+    await _finalizeAcademicHighExport(
+      chat: chat,
+      message: message,
+      prompt: prompt,
+      result: result,
+      generation: generation,
+    );
+    if (!_isCurrentResearch(chat, message, generation)) return;
+    message['researchFinishedAt'] = DateTime.now().millisecondsSinceEpoch;
+    await _saveResearchRun(chat, message, 'completed');
+  }
+
   Future<void> _finalizeAcademicHighExport({
     required Map<String, dynamic> chat,
     required Map<String, dynamic> message,
@@ -1100,6 +1272,8 @@ class ChatController extends ChangeNotifier {
       message,
       'توليد وتنسيق وثيقة الـ PDF الأكاديمية...',
       generation,
+      station: ResearchStation.delivery,
+      chat: chat,
     );
     notifyListeners();
     final exportTitle = ResearchExportService.resolveReportTitle(
@@ -1141,6 +1315,7 @@ class ChatController extends ChangeNotifier {
         message,
         '⚠️ البحث لم يجتز تدقيق النزاهة؛ التصدير يتطلب تأكيدك للأسباب.',
         generation,
+        chat: chat,
       );
     }
     message

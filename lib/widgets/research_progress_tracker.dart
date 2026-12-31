@@ -55,10 +55,12 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
   late final AnimationController _spinController;
   late final AnimationController _entranceController;
   final Set<int> _expandedStations = {};
+  final Set<int> _expandedEngines = {};
   final Set<int> _expandedChapters = {};
   final Set<int> _autoOpenedChapters = {};
   Timer? _elapsedTimer;
   int _lastActiveStation = -1;
+  int _lastActiveEngine = -1;
   int _lastActiveChapter = -1;
 
   @override
@@ -137,6 +139,10 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
     return researchStationForStatus(widget.status);
   }
 
+  /// The engine of the three-engine academic pipeline that owns the station
+  /// running right now.
+  int get _activeEngine => ResearchEngine.forStation(_activeStation);
+
   int get _activeChapter {
     for (var index = widget.chapters.length - 1; index >= 0; index--) {
       if (widget.chapters[index]['status'] == 'writing') return index + 1;
@@ -151,7 +157,16 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
     final station = _activeStation;
     if (station != _lastActiveStation) {
       _lastActiveStation = station;
-      _expandedStations.add(station);
+      if (widget.isAcademicHigh) {
+        _expandedEngines.add(ResearchEngine.forStation(station));
+      } else {
+        _expandedStations.add(station);
+      }
+    }
+    final engine = ResearchEngine.forStation(station);
+    if (widget.isAcademicHigh && engine != _lastActiveEngine) {
+      _lastActiveEngine = engine;
+      _expandedEngines.add(engine);
     }
     final chapter = _activeChapter;
     if (chapter != _lastActiveChapter) {
@@ -333,7 +348,7 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
                           : stoppedOnly
                           ? 'تم إيقاف البحث بأمان — تم الاحتفاظ بالمكتمل'
                           : widget.isAcademicHigh
-                          ? 'اكتملت محطات البحث الخمس وتوليد وثيقة الـ PDF'
+                          ? 'اكتملت المحركات الثلاثة وتوليد وثيقة الـ PDF'
                           : _total > 0
                           ? 'تمت كتابة $_total فصول بنجاح'
                           : 'تمت كتابة $_doneCount فصول بنجاح',
@@ -393,10 +408,15 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
 
   Widget _buildMissionCard(ColorScheme cs) {
     final station = _activeStation;
-    final stages = <String>[
-      for (var index = 0; index < ResearchStation.count; index++)
-        ResearchStation.label(index, isAcademicHigh: widget.isAcademicHigh),
-    ];
+    final stages = widget.isAcademicHigh
+        ? [
+            for (var engine = 0; engine < ResearchEngine.count; engine++)
+              ResearchEngine.label(engine),
+          ]
+        : <String>[
+            for (var index = 0; index < ResearchStation.count; index++)
+              ResearchStation.label(index, isAcademicHigh: false),
+          ];
     return AnimatedContainer(
       key: const ValueKey('mission-expanded'),
       duration: const Duration(milliseconds: 280),
@@ -448,13 +468,21 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
             ),
           ),
           const SizedBox(height: 12),
-          for (var index = 0; index < ResearchStation.count; index++)
-            _buildStationBlock(
-              cs,
-              index: index,
-              station: station,
-              isLast: index == ResearchStation.count - 1,
-            ),
+          if (widget.isAcademicHigh)
+            for (var engine = 0; engine < ResearchEngine.count; engine++)
+              _buildEngineBlock(
+                cs,
+                engine: engine,
+                isLast: engine == ResearchEngine.count - 1,
+              )
+          else
+            for (var index = 0; index < ResearchStation.count; index++)
+              _buildStationBlock(
+                cs,
+                index: index,
+                station: station,
+                isLast: index == ResearchStation.count - 1,
+              ),
           if (widget.missingChapters.isNotEmpty &&
               widget.onRetryRemaining != null)
             Padding(
@@ -507,7 +535,9 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
                 child: Text(
                   widget.status.isNotEmpty
                       ? widget.status
-                      : stages[station.clamp(0, stages.length - 1)],
+                      : stages[widget.isAcademicHigh
+                            ? _activeEngine.clamp(0, stages.length - 1)
+                            : station.clamp(0, stages.length - 1)],
                   key: ValueKey(widget.status),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -569,6 +599,183 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
   // ---------------------------------------------------------------------------
   // Station + chapter accordions
   // ---------------------------------------------------------------------------
+
+  /// Trace lines of one engine, merged from the stations it owns.
+  List<Map<String, dynamic>> _engineTrace(int engine) {
+    final grouped = _stationTrace;
+    final events = <Map<String, dynamic>>[];
+    for (final station in ResearchEngine.stationsOf(engine)) {
+      events.addAll(grouped[station] ?? const <Map<String, dynamic>>[]);
+    }
+    return events;
+  }
+
+  /// One collapsible block per engine of the automatic academic pipeline:
+  /// `البحث والتوثيق`, `الصياغة والتحليل` (which carries the eleven chapters)
+  /// and `التدقيق والإخراج`.
+  Widget _buildEngineBlock(
+    ColorScheme cs, {
+    required int engine,
+    required bool isLast,
+  }) {
+    final isActive = widget.isRunning && engine == _activeEngine;
+    final isDone = !widget.isRunning || engine < _activeEngine;
+    final isOpen = _expandedEngines.contains(engine);
+    final events = _engineTrace(engine);
+    final chapters = ResearchEngine.ownsChapters(engine)
+        ? widget.chapters
+        : const <Map>[];
+    final lastStamp = events.isEmpty
+        ? ''
+        : _stamp(
+            events.lastWhere(
+              (event) => _stamp(event).isNotEmpty,
+              orElse: () => const <String, dynamic>{},
+            ),
+          );
+    return Padding(
+      padding: EdgeInsets.only(bottom: isLast ? 0 : 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 260),
+            decoration: BoxDecoration(
+              color: isActive
+                  ? cs.primary.withValues(alpha: 0.09)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(10),
+              border: isActive
+                  ? Border.all(color: cs.primary.withValues(alpha: 0.35))
+                  : null,
+            ),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(10),
+              onTap: () => setState(() {
+                if (!_expandedEngines.remove(engine)) {
+                  _expandedEngines.add(engine);
+                }
+              }),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 6,
+                ),
+                child: Row(
+                  children: [
+                    _buildStatusDot(cs, isDone: isDone, isActive: isActive),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'المحرك ${_engineOrdinal(engine)} — '
+                            '${ResearchEngine.label(engine)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontFamily: 'Cairo',
+                              fontSize: 11.5,
+                              fontWeight: isActive
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              color: isActive ? cs.primary : cs.onSurface,
+                            ),
+                          ),
+                          if (isActive)
+                            Text(
+                              ResearchEngine.description(engine),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontFamily: 'Cairo',
+                                fontSize: 10,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    if (lastStamp.isNotEmpty)
+                      Text(
+                        lastStamp,
+                        style: TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 9.5,
+                          color: cs.primary.withValues(alpha: 0.75),
+                        ),
+                      ),
+                    const SizedBox(width: 6),
+                    Text(
+                      '${events.length}',
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 10,
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                    Icon(
+                      isOpen
+                          ? Icons.keyboard_arrow_up_rounded
+                          : Icons.keyboard_arrow_down_rounded,
+                      size: 17,
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (isOpen)
+            Padding(
+              padding: const EdgeInsetsDirectional.only(start: 26, top: 2),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (events.isEmpty)
+                    _traceLine(
+                      cs,
+                      stamp: '',
+                      text: isDone
+                          ? 'اكتمل هذا المحرك.'
+                          : 'بانتظار بدء هذا المحرك...',
+                    ),
+                  for (final event in events)
+                    _traceLine(
+                      cs,
+                      stamp: _stamp(event),
+                      text: event['x']?.toString() ?? '',
+                    ),
+                  if (chapters.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    for (var chapterIndex = 0;
+                        chapterIndex < chapters.length;
+                        chapterIndex++)
+                      _buildChapterRow(
+                        chapters[chapterIndex],
+                        cs,
+                        chapterIndex + 1,
+                      ),
+                  ],
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  static String _engineOrdinal(int engine) {
+    switch (engine) {
+      case ResearchEngine.literature:
+        return 'الأول';
+      case ResearchEngine.synthesis:
+        return 'الثاني';
+      default:
+        return 'الثالث';
+    }
+  }
 
   Widget _buildStationBlock(
     ColorScheme cs, {

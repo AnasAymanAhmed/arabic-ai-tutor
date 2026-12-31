@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'models/chat_attachment.dart';
 import 'models/curriculum_subject.dart';
+import 'models/research_mission.dart';
 import 'models/skill.dart';
 import 'controllers/chat_controller.dart';
 import 'services/research_service.dart';
@@ -13,6 +14,7 @@ import 'storage/app_storage.dart';
 import 'screens/settings_page.dart';
 import 'widgets/message_bubble.dart';
 import 'widgets/chat_drawer.dart';
+import 'widgets/research_pipeline_stage_bar.dart';
 import 'widgets/welcome_view.dart';
 import 'widgets/chat_input.dart';
 import 'widgets/integrity_warning_dialog.dart';
@@ -1001,39 +1003,77 @@ class _ChatScreenState extends State<ChatScreen> {
                 chip(
                   label: '🏛️ أكاديمي ومعمّق',
                   selected: _researchPath == ResearchPath.academic,
-                  onSelected: () => setState(
-                    () => _researchPath = ResearchPath.academic,
-                  ),
+                  onSelected: () => setState(() {
+                    _researchPath = ResearchPath.academic;
+                    // The deep academic path is one automatic three-engine
+                    // pipeline, so there is no manual level to pick anymore.
+                    _researchDepth = ResearchDepth.high;
+                  }),
                 ),
               ],
             ),
           ),
-          const Text(
-            'مستوى التفكير',
-            style: TextStyle(fontFamily: 'Cairo', fontSize: 11),
-          ),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                for (final depth in ResearchDepth.values)
-                  if (_researchPath == ResearchPath.academic ||
-                      depth != ResearchDepth.high)
-                  chip(
-                    label: switch (depth) {
-                      ResearchDepth.low => 'Low',
-                      ResearchDepth.medium => 'Medium',
-                      ResearchDepth.high => 'High',
-                    },
-                    selected: _researchDepth == depth,
-                    onSelected: () => setState(() => _researchDepth = depth),
-                  ),
-              ],
+          if (_researchPath == ResearchPath.academic) ...[
+            const Text(
+              'خط الإنتاج الأوتوماتيكي — 3 محركات متسلسلة',
+              style: TextStyle(fontFamily: 'Cairo', fontSize: 11),
             ),
-          ),
+            ResearchPipelineStageBar(
+              activeEngine: _liveResearchStage.engine,
+              isRunning: _liveResearchStage.running,
+              colorScheme: colorScheme,
+            ),
+          ] else ...[
+            const Text(
+              'مستوى التفكير',
+              style: TextStyle(fontFamily: 'Cairo', fontSize: 11),
+            ),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final depth in ResearchDepth.values)
+                    if (depth != ResearchDepth.high)
+                      chip(
+                        label: switch (depth) {
+                          ResearchDepth.low => 'Low',
+                          ResearchDepth.medium => 'Medium',
+                          ResearchDepth.high => 'High',
+                        },
+                        selected: _researchDepth == depth,
+                        onSelected: () => setState(() => _researchDepth = depth),
+                      ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );
+  }
+
+  /// The engine the running academic deep run has reached, so the stage bar can
+  /// light it up without a single tap from the user.
+  ({int engine, bool running}) get _liveResearchStage {
+    final messages = _activeChat?['messages'];
+    if (messages is! List) return (engine: -1, running: false);
+    for (final raw in messages.reversed) {
+      if (raw is! Map) continue;
+      if (raw['modelId'] != 'research-mode') continue;
+      if (raw['researchPath'] != ResearchPath.academic.name) continue;
+      final status = raw['researchStatus'];
+      if (status is! String) continue;
+      var station = researchStationForStatus(status);
+      final trace = raw['researchTrace'];
+      if (trace is List && trace.isNotEmpty && trace.last is Map) {
+        final last = (trace.last as Map)['s'];
+        if (last is num) {
+          station = last.toInt().clamp(0, ResearchStation.count - 1);
+        }
+      }
+      return (engine: ResearchEngine.forStation(station), running: true);
+    }
+    return (engine: -1, running: false);
   }
 
   @override
