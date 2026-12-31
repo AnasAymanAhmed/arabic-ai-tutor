@@ -9,6 +9,7 @@ import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../models/chat_attachment.dart';
+import '../utils/responsive_layout.dart';
 import '../models/curriculum.dart';
 import '../models/skill.dart';
 import '../services/pdf_attachment_service.dart';
@@ -452,9 +453,17 @@ class ChatInputState extends State<ChatInput> {
 
     return SafeArea(
       top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
-        child: Column(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = ResponsiveLayout.isCompact(constraints.maxWidth);
+          return Padding(
+            padding: EdgeInsets.fromLTRB(
+              ResponsiveLayout.composerPadding(constraints.maxWidth),
+              compact ? 4 : 6,
+              ResponsiveLayout.composerPadding(constraints.maxWidth),
+              compact ? 6 : 10,
+            ),
+            child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             if (isPreparing)
@@ -737,7 +746,9 @@ class ChatInputState extends State<ChatInput> {
               ),
             ),
           ],
-        ),
+            ),
+          );
+        },
       ),
     );
   }

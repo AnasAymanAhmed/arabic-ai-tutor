@@ -285,8 +285,20 @@ Prose only, no code block at all.
     );
     expect(outcome.passed, isFalse);
     expect(outcome.failures.join(' '), contains('Equation'));
-    expect(outcome.summaryMarkdown, contains('OVERALL VERDICT'));
-    expect(outcome.summaryMarkdown, contains('FAIL'));
+    // Section 12 keeps the granular detail inside the status row: it reports
+    // the dimension that is still under review instead of shouting FAIL.
+    expect(outcome.summaryMarkdown, contains('Research Integrity'));
+    expect(outcome.summaryMarkdown, contains('Verification status'));
+    expect(
+      outcome.summaryMarkdown,
+      contains('2 core dimension(s) still need author review'),
+    );
+    expect(
+      outcome.summaryMarkdown,
+      contains('Dimensions under review: Equation ↔ code; '
+          'Mathematical proof rigor'),
+    );
+    expect(outcome.summaryMarkdown, isNot(contains('OVERALL VERDICT')));
   });
 
   test('chapter gate failures are merged into the overall verdict', () {
@@ -309,11 +321,11 @@ A real claim is supported [Verified] [1].
     expect(outcome.passed, isFalse);
     expect(outcome.failures.first, contains('Section 2'));
     expect(outcome.failures.join(' '), contains('minimum is 857'));
-    // The summary lists blocking dimensions once instead of repeating the
-    // full defect list three times.
+    // The summary lists the dimension under review once instead of repeating
+    // the full defect list three times.
     expect(
       outcome.summaryMarkdown,
-      contains('Blocking dimensions: Section 2'),
+      contains('Dimensions under review: Section 2'),
     );
   });
 }

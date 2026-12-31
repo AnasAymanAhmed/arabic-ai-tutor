@@ -15,6 +15,10 @@ import 'academic_high_pipeline.dart';
 import 'curriculum_context_service.dart';
 import 'academic_high_appendix.dart';
 import 'engines/engine_checkpoint.dart';
+import 'engines/critic_actor.dart';
+import 'engines/knowledge_graph.dart';
+import 'research_lessons.dart';
+import 'research_task_router.dart';
 import 'engines/experiments_engine.dart';
 import 'engines/foundations_engine.dart';
 import 'engines/literature_engine.dart';
@@ -28,7 +32,7 @@ import 'research_integrity_validator.dart';
 import 'research_quality_gates.dart';
 import 'research_search_providers.dart';
 
-enum ResearchProvider { google, groq, openRouter }
+export 'research_search_providers.dart' show ResearchProvider;
 
 enum ResearchPath { school, academic }
 
@@ -499,10 +503,6 @@ class ResearchService {
   }
 
   static const _googleModel = 'gemini-3.5-flash-lite';
-  static const _groqModels = [
-    'llama-3.3-70b-versatile',
-    'llama-3.1-8b-instant',
-  ];
   static const _openRouterModels = [
     'openrouter/free',
     'google/gemma-3-27b-it:free',
@@ -516,6 +516,9 @@ class ResearchService {
   final PythonRunnerService _pythonRunner;
   final EngineCheckpointStore _checkpoints;
   final LiteratureEngine _literature = const LiteratureEngine();
+  final CriticActorDebate _debate = const CriticActorDebate();
+  final KnowledgeGraphSynthesizer _knowledgeGraph =
+      const KnowledgeGraphSynthesizer();
   final FoundationsEngine _foundations = const FoundationsEngine();
   final MathematicsEngine _mathematics = const MathematicsEngine();
   final ExperimentsEngine _experiments = const ExperimentsEngine();
@@ -986,6 +989,7 @@ class ResearchService {
           : '🔎 جمع الأدلة: Tavily advanced + OpenAlex + Google Grounding'
                 '${attachments.any((item) => item.isPdfText) ? ' + ملفات PDF' : ''}',
     );
+    var discardedSources = 0;
     var collection = await _collector.collect(
       topic: subject,
       questions: questions,
@@ -1035,6 +1039,7 @@ class ResearchService {
         topicProfile: profile,
         limit: targetCards,
       );
+      discardedSources += scored.discarded;
       collection = EvidenceCollection(
         cards: scored.cards,
         errors: [...collection.errors, ...indexErrors],
@@ -1046,6 +1051,12 @@ class ResearchService {
         'من OpenAlex وCrossRef وSemantic Scholar وarXiv؛ أُبقي '
         '${scored.cards.length} مرجعًا مطابقًا للنطاق.',
       );
+      if (scored.negativeFiltered > 0) {
+        progress(
+          '🚫 مرشح النطاق السلبي: رُفض ${scored.negativeFiltered} مصدرًا '
+          '(طبي/سالمون/كويكبات...) لأنه خارج مجال البحث المطلوب.',
+        );
+      }
       if (runId != null && runId.trim().isNotEmpty) {
         await const EngineCheckpointStore().save(
           EngineCheckpoint.start(runId: runId, prompt: prompt, plan: '')
@@ -1063,6 +1074,7 @@ class ResearchService {
     if (isAcademicHigh && collection.cards.isNotEmpty) {
       final filtered = filterAcademicHighCards(collection.cards);
       final removed = collection.cards.length - filtered.length;
+      discardedSources += removed;
       if (removed > 0) {
         progress(
           '🧹 تنقية أكاديمية صارمة: استُبعدت $removed صفحة ويب عامة '
@@ -1097,6 +1109,7 @@ class ResearchService {
       queries: collection.queries,
       errors: collection.errors,
       protocolStats: collection.stats,
+      discardedSources: discardedSources,
     );
     var assessment = _evaluator.assess(
       cards: collection.cards,
@@ -1183,6 +1196,7 @@ class ResearchService {
           maxAttempts: 1,
         ),
       );
+      if (gatekeeper.applied) discardedSources += gatekeeper.removed;
       if (gatekeeper.applied && gatekeeper.removed > 0) {
         progress(
           reportIsEnglish
@@ -1598,6 +1612,8 @@ class ResearchService {
     );
 
     final drafts = List<String?>.filled(chapterCount, null);
+    final criticObjections = <String>[];
+    var latexIssueCount = 0;
     for (final entry in draftSeed.entries) {
       if (entry.key >= 0 && entry.key < chapterCount) {
         drafts[entry.key] = entry.value;
@@ -1644,7 +1660,44 @@ class ResearchService {
       return allowed;
     }
 
-    Future<void> runChapter(int index, {bool recovery = false}) async {
+    // Engine 5's episodic memory: the recurring audit lessons of previous runs
+    // are replayed into the Engine 2 / Engine 3 prompts.
+    var lessons = isAcademicHigh
+        ? await ResearchLessons.load()
+        : const ResearchLessons();
+    if (lessons.lessons.isNotEmpty) {
+      progress(
+        isEnglishReport
+            ? '🧠 Episodic audit memory: replaying ${lessons.lessons.length} lesson(s) from previous runs.'
+            : '🧠 ذاكرة التدقيق العرضية: إعادة حقن ${lessons.lessons.length} درسًا من جولات سابقة.',
+        stationIndex: ResearchStation.contract,
+      );
+    }
+    // Engine 2's knowledge graph: the literature synthesis is organised around
+    // support/challenge edges instead of paper-by-paper summaries.
+    final knowledgeGraph = isAcademicHigh
+        ? _knowledgeGraph.synthesize(
+            cards: cards,
+            topic: prompt,
+            isEnglish: isEnglishReport,
+          )
+        : KnowledgeGraph.empty;
+    if (isAcademicHigh && knowledgeGraph.edges.isNotEmpty) {
+      progress(
+        isEnglishReport
+            ? '🕸️ Knowledge graph: ${knowledgeGraph.edges.length} relationship edge(s), '
+                  '${knowledgeGraph.challenges.length} challenge edge(s) + a synthesized gap.'
+            : '🕸️ خريطة المعرفة: ${knowledgeGraph.edges.length} حافة علاقة، '
+                  '${knowledgeGraph.challenges.length} حافة معارضة + فجوة مُركّبة.',
+        stationIndex: ResearchStation.discovery,
+      );
+    }
+
+    Future<void> runChapter(
+      int index, {
+      bool recovery = false,
+      String? revisionFeedback,
+    }) async {
       if (onlyChapterIndices != null && !onlyChapterIndices.contains(index)) {
         return;
       }
@@ -1745,7 +1798,11 @@ class ResearchService {
                   title: chapter.title,
                 )
               : null,
-          revisionFeedback: feedback,
+          revisionFeedback: feedback ?? revisionFeedback,
+          episodicLessons: lessons.promptBlock(isEnglish: isEnglishReport),
+          knowledgeGraphBlock: knowledgeGraph.toPromptBlock(
+            isEnglish: isEnglishReport,
+          ),
           preferredProviderOverride: recovery ? preferred : provider,
           timeout: recovery ? _recoveryChapterTimeout : timeout,
           onStage: (stage) => progress(
@@ -1977,6 +2034,7 @@ class ResearchService {
           isEnglish: isEnglishReport,
         );
         if (!validation.passed) {
+          latexIssueCount += validation.issues.length;
           progress(
             isEnglishReport
                 ? '⚠️ LaTeX guard, Section ${index + 1}: ${validation.issues.join('; ')}'
@@ -1986,6 +2044,124 @@ class ResearchService {
           );
         }
       }
+      // Guarantee the relationship structure of Section 2: when the writer
+      // fell back to paper-by-paper summaries, the deterministic edge list is
+      // appended so the synthesis is always graph-shaped.
+      if (knowledgeGraph.edges.isNotEmpty &&
+          chapterCount > 1 &&
+          (drafts[1] ?? '').trim().isNotEmpty &&
+          !RegExp(
+            r'Synthesized Gap|الفجوة المُركّبة',
+          ).hasMatch(drafts[1]!)) {
+        drafts[1] = [
+          drafts[1]!.trimRight(),
+          knowledgeGraph.toMarkdown(isEnglish: isEnglishReport),
+        ].join('\n\n');
+      }
+
+      // Critic–Actor internal debate (Engines 2 & 3): a Skeptical Reviewer
+      // attacks the locked notation/identifiability proof (Section 2) and the
+      // main theorem (Section 3) before the formalism is finalised.
+      for (final index in const [1, 2]) {
+        if (index >= chapterCount) break;
+        if (cancellation?.isCancelled == true) break;
+        final draft = drafts[index];
+        if (draft == null || draft.trim().isEmpty) continue;
+        final probes = _debate.staticProbes(
+          draft,
+          isEnglish: isEnglishReport,
+        );
+        final request = _debate.reviewRequest(
+          sectionText: draft,
+          sectionNumber: index + 1,
+          isEnglish: isEnglishReport,
+          contract: modelContract,
+          notationContract: notationContract,
+          probes: probes,
+        );
+        progress(
+          isEnglishReport
+              ? '🧠 Engine 3 — Skeptical Reviewer pass on Section ${index + 1} (regularity, collinearity, boundary conditions)...'
+              : '🧠 المحرك الثالث — مراجعة نقدية للقسم ${index + 1} (الانتظام، الانحلال الخطي، الشروط الحدية)...',
+          stationIndex: ResearchStation.writing,
+          chapter: index + 1,
+        );
+        SkepticalReview review;
+        try {
+          final raw = await _completeWithFallback(
+            _chapterKeys(keys, index + 2 * chapterCount),
+            system: request.system,
+            user: request.user,
+            jsonResponse: true,
+            maxAttempts: 1,
+            trackHealth: false,
+            taskClass: ResearchTaskClass.heavy,
+            preferredProvider: _preferredForTask(
+              keys,
+              index,
+              ResearchTaskClass.heavy,
+            ),
+            temperature: 0.1,
+          );
+          review = _debate.parseReview(raw, isEnglish: isEnglishReport);
+        } on Object {
+          review = const SkepticalReview.unavailable();
+        }
+        if (!review.needsRevision) {
+          progress(
+            isEnglishReport
+                ? '✅ Skeptical Reviewer: Section ${index + 1} holds; formalism locked.'
+                : '✅ المراجع المتشكك: القسم ${index + 1} سليم؛ تم قفل الصياغة.',
+            stationIndex: ResearchStation.writing,
+            chapter: index + 1,
+          );
+          continue;
+        }
+        criticObjections.addAll(review.issues);
+        progress(
+          isEnglishReport
+              ? '✍️ Skeptical Reviewer found ${review.issues.length} objection(s); the Actor rewrites Section ${index + 1} once:\n${review.feedback}'
+              : '✍️ وجد المراجع المتشكك ${review.issues.length} اعتراضًا؛ يعيد الفاعل كتابة القسم ${index + 1} مرة واحدة:\n${review.feedback}',
+          stationIndex: ResearchStation.writing,
+          chapter: index + 1,
+        );
+        drafts[index] = null;
+        await runChapter(
+          index,
+          revisionFeedback: _debate.revisionInstruction(
+            review,
+            isEnglish: isEnglishReport,
+          ),
+        );
+        final revised = drafts[index];
+        if (revised == null || revised.trim().isEmpty) {
+          progress(
+            isEnglishReport
+                ? '⚠️ The revision of Section ${index + 1} did not complete; the previous draft is kept.'
+                : '⚠️ لم تكتمل مراجعة القسم ${index + 1}؛ تُحتفظ المسودة السابقة.',
+            stationIndex: ResearchStation.writing,
+            chapter: index + 1,
+          );
+          drafts[index] = draft;
+        } else {
+          final revalidation = _mathematics.validate(
+            revised,
+            contract: modelContract,
+            isEnglish: isEnglishReport,
+          );
+          if (!revalidation.passed) {
+            latexIssueCount += revalidation.issues.length;
+            progress(
+              isEnglishReport
+                  ? '⚠️ Revised Section ${index + 1} still has LaTeX issues: ${revalidation.issues.join('; ')}'
+                  : '⚠️ ما زالت في القسم ${index + 1} المعدّل مشكلات LaTeX: ${revalidation.issues.join('؛ ')}',
+              stationIndex: ResearchStation.writing,
+              chapter: index + 1,
+            );
+          }
+        }
+      }
+
       await saveEngine(
         AcademicEngine.mathematics,
         sections: {
@@ -2065,6 +2241,80 @@ class ResearchService {
           contract: modelContract,
           isEnglish: isEnglishReport,
           runner: _pythonRunner,
+          sectionNumber: experimentIndex + 1,
+          onProgress: (message) => progress(
+            message,
+            stationIndex: ResearchStation.writing,
+            chapter: experimentIndex + 1,
+          ),
+          repair:
+              ({
+                required String code,
+                required String error,
+                required int attempt,
+                required int sectionNumber,
+              }) async {
+                try {
+                  final patched = await _completeWithFallback(
+                    _chapterKeys(
+                      keys,
+                      sectionNumber + chapterCount * (attempt + 3),
+                    ),
+                    system: isEnglishReport
+                        ? 'You are a senior Python debugging engineer. Fix the '
+                              'script so it runs headlessly on Pyodide '
+                              '(numpy, scipy, matplotlib Agg, no file I/O, no '
+                              'network, no input()). Keep SEED = 42 and keep '
+                              'every printed metric. Return ONLY the full '
+                              'corrected script inside one ```python fenced '
+                              'block, with no prose.'
+                        : 'أنت مهندس تصحيح أخطاء Python خبير. أصلح السكربت ليعمل '
+                              'تنفيذًا آليًا على Pyodide (numpy وscipy و'
+                              'matplotlib Agg، بلا إدخال/إخراج ملفات ولا شبكة '
+                              'ولا input()). حافظ على SEED = 42 وعلى كل مقياس '
+                              'مطبوع. أعد السكربت المصحح كاملًا داخل كتلة واحدة '
+                              'مسوّرة بـ python فقط، بلا أي شرح.',
+                    user: [
+                      isEnglishReport
+                          ? 'The script failed in the interpreter with this '
+                                'exact error:'
+                          : 'فشل السكربت داخل المفسّر بهذا الخطأ الحرفي:',
+                      '```text\n${error.length > 2000 ? error.substring(0, 2000) : error}\n```',
+                      isEnglishReport ? 'Failing script:' : 'السكربت الفاشل:',
+                      '```python\n${code.length > 12000 ? code.substring(0, 12000) : code}\n```',
+                      isEnglishReport
+                          ? 'Return the corrected script only.'
+                          : 'أعد السكربت المصحح فقط.',
+                    ].join('\n\n'),
+                    maxAttempts: 1,
+                    trackHealth: false,
+                    taskClass: ResearchTaskClass.heavy,
+                    preferredProvider: _preferredForTask(
+                      keys,
+                      experimentIndex,
+                      ResearchTaskClass.heavy,
+                    ),
+                    temperature: 0.05,
+                  );
+                  final fenced = _experiments.extractPython(patched);
+                  if (fenced != null) return fenced;
+                  final trimmed = patched.trim();
+                  final looksLikeCode =
+                      trimmed.contains('import ') ||
+                      trimmed.contains('def ') ||
+                      trimmed.contains('print(');
+                  return looksLikeCode ? trimmed : null;
+                } on Object catch (error) {
+                  progress(
+                    isEnglishReport
+                        ? 'Engine 4 self-healing request failed: $error'
+                        : 'فشل طلب الإصلاح الذاتي للمحرك الرابع: $error',
+                    stationIndex: ResearchStation.writing,
+                    chapter: experimentIndex + 1,
+                  );
+                  return null;
+                }
+              },
         );
         if (run.sectionText != experimentDraft) {
           drafts[experimentIndex] = run.sectionText;
@@ -2448,6 +2698,35 @@ class ResearchService {
           isEnglish: isEnglishReport,
         );
       }
+      // Episodic lessons memory: Engine 5 distils this run's audit into compact
+      // lessons that the next run replays into Engines 2 and 3.
+      final codeSectionIndex = chapterCount >= 11 ? 9 : 5;
+      final codeText =
+          (codeSectionIndex < chapterCount ? drafts[codeSectionIndex] : null) ??
+          '';
+      final derivedLessons = ResearchLessons.derive(
+        isEnglish: isEnglishReport,
+        undefinedSymbols:
+            qualityGates?.notation.undefinedSymbols ?? const <String>[],
+        unsupportedCitations: qualityGates?.attribution.weak ?? 0,
+        offDomainDiscarded: package?.discardedSources ?? 0,
+        missingObserved:
+            codeText.trim().isNotEmpty && !codeText.contains('observed='),
+        missingSeed: codeText.trim().isNotEmpty && !codeText.contains('SEED'),
+        latexIssues: latexIssueCount,
+        criticObjections: criticObjections,
+      );
+      if (derivedLessons.isNotEmpty) {
+        lessons = await lessons.remember(derivedLessons);
+        progress(
+          isEnglishReport
+              ? '🧠 Episodic memory updated: ${derivedLessons.length} new lesson(s); ${lessons.lessons.length} kept for the next run.'
+              : '🧠 حُدّثت الذاكرة العرضية: ${derivedLessons.length} درسًا جديدًا؛ '
+                    '${lessons.lessons.length} محفوظًا للجولة القادمة.',
+          stationIndex: ResearchStation.audit,
+        );
+      }
+
       await saveEngine(
         AcademicEngine.verification,
         sections: {
@@ -2491,6 +2770,7 @@ class ResearchService {
     final drawer = ResearchEvidenceDrawer(cards);
     var text = outcome.text;
     Map<String, dynamic>? integrity;
+    var auditWarnings = const <String>[];
     if (isAcademicHigh && evidenceMatrix != null) {
       progress(
         isEnglishReport
@@ -2513,6 +2793,7 @@ class ResearchService {
         chapterFailures: chapterFailures,
       );
       audit.notes.forEach(progress);
+      auditWarnings = audit.warnings;
       text = '${audit.text.trimRight()}\n\n---\n\n${audit.summaryMarkdown}';
       integrity = {
         'researchIntegrityPassed': audit.passed,
@@ -2528,7 +2809,7 @@ class ResearchService {
     if (isAcademicHigh) {
       text =
           '${text.trimRight()}\n\n---\n\n'
-          '${const AcademicHighAppendix().build(topic: prompt, cards: cards, queries: working.queries, isEnglish: isEnglishReport, sectionSix: drafts.length > 9 ? (drafts[9] ?? '') : (drafts.length > 5 ? (drafts[5] ?? '') : (drafts.isEmpty ? '' : (drafts.last ?? ''))), protocolStats: working.protocolStats, sourceQuality: const SourceQualityAudit().audit(cards), qualityGates: qualityGates)}';
+          '${const AcademicHighAppendix().build(topic: prompt, cards: cards, queries: working.queries, isEnglish: isEnglishReport, sectionSix: drafts.length > 9 ? (drafts[9] ?? '') : (drafts.length > 5 ? (drafts[5] ?? '') : (drafts.isEmpty ? '' : (drafts.last ?? ''))), protocolStats: working.protocolStats, sourceQuality: const SourceQualityAudit().audit(cards), qualityGates: qualityGates, auditWarnings: auditWarnings)}';
     }
     // Pinned bibliography: always the very last section, after Appendix C.
     text = drawer.appendReferences(text, stripExisting: false);
@@ -2922,6 +3203,8 @@ class ResearchService {
     List<int> allowedCitations = const [],
     String? pythonSkeleton,
     String? revisionFeedback,
+    String episodicLessons = '',
+    String knowledgeGraphBlock = '',
     ResearchProvider? preferredProviderOverride,
     Duration? timeout,
     int maxProviderAttempts = 3,
@@ -3036,6 +3319,12 @@ class ResearchService {
         isEnglish
             ? 'OUTPUT FORMAT (MANDATORY): put the ENTIRE Python/PyMC script in ONE fenced code block. It must open with ```python on its own line and close with ``` on its own line. Never emit raw `#` comment lines outside the fence and never split the script across several fences.'
             : 'صيغة الإخراج (إلزامية): ضع سكربت Python/PyMC بالكامل داخل كتلة شيفرة واحدة، تُفتح بـ ```python في سطر مستقل وتُغلق بـ ``` في سطر مستقل. يُمنع إخراج أسطر تعليق `#` خارج السور، ويُمنع تقسيم السكربت على عدة كتل.',
+      if (episodicLessons.trim().isNotEmpty &&
+          index >= 1 &&
+          index <= (total >= 11 ? 9 : 5))
+        episodicLessons,
+      if (knowledgeGraphBlock.trim().isNotEmpty && index == 1)
+        knowledgeGraphBlock,
       if (roleMandate.isNotEmpty) roleMandate,
       if (isAcademicHigh) _enginePromptSuffix(index, total, isEnglish),
       'الموضوع العام للبحث: $topic',
@@ -3059,6 +3348,10 @@ class ResearchService {
         'لا تكتب قائمة مصادر أو مراجع في نهاية الفصل؛ ستُضاف تلقائيًا من درج الأدلة.',
       'لا تكتب أسئلة مناقشة ولا تحذيرات وهمية ولا عبارات مثل [بدون مؤلف].',
     ].join('\n\n');
+    final taskClass = ResearchTaskRouter.classForChapter(
+      index,
+      chapterCount: total,
+    );
     final generation = _completeWithFallback(
       keys,
       system: _writerSystem(path, depth),
@@ -3066,10 +3359,16 @@ class ResearchService {
       onStage: onStage,
       onProviderUsed: onProviderUsed,
       maxAttempts: maxProviderAttempts,
+      taskClass: taskClass,
       preferredProvider:
-          preferredProviderOverride ?? _preferredFor(keys, index),
+          preferredProviderOverride ?? _preferredForTask(keys, index, taskClass),
       preferredOpenRouterModel: depth == ResearchDepth.high
-          ? _openRouterModels[index % _openRouterModels.length]
+          ? (taskClass == ResearchTaskClass.heavy
+                ? ResearchTaskRouter
+                      .openRouterHeavyModels[
+                      index % ResearchTaskRouter.openRouterHeavyModels.length
+                    ]
+                : _openRouterModels[index % _openRouterModels.length])
           : null,
       temperature: isAcademicHigh && index >= 2 && index <= 9 ? 0.15 : 0.35,
     );
@@ -3388,6 +3687,23 @@ class ResearchService {
     );
   }
 
+  /// Heavy tasks prefer a high-capacity reasoning provider; light tasks keep
+  /// the rotating preference so load stays spread across the pool.
+  static ResearchProvider? _preferredForTask(
+    ResearchKeys keys,
+    int index,
+    ResearchTaskClass taskClass,
+  ) {
+    if (taskClass == ResearchTaskClass.heavy &&
+        ResearchTaskRouter.isHighCapacityAvailable(keys.availableProviders)) {
+      return ResearchTaskRouter.providerFor(
+        keys.availableProviders,
+        taskClass,
+      );
+    }
+    return _preferredFor(keys, index);
+  }
+
   static ResearchProvider? _preferredFor(ResearchKeys keys, int index) {
     final available = keys.availableProviders;
     if (available.isEmpty) return null;
@@ -3685,6 +4001,7 @@ class ResearchService {
     bool trackHealth = true,
     int maxAttempts = 3,
     double temperature = 0.35,
+    ResearchTaskClass taskClass = ResearchTaskClass.light,
   }) async {
     Object? lastError;
     var attempted = false;
@@ -3738,14 +4055,15 @@ class ResearchService {
         }
         continue;
       }
+      // Task-complexity routing: heavy formal-math and simulation work gets
+      // the higher-capacity reasoning models first, light work gets the fast
+      // ones. The key rotation itself is untouched.
       final models = provider == ResearchProvider.groq
-          ? _groqModels
-          : <String>[
-              if (preferredOpenRouterModel != null) preferredOpenRouterModel,
-              ..._openRouterModels.where(
-                (model) => model != preferredOpenRouterModel,
-              ),
-            ];
+          ? ResearchTaskRouter.groqModels(taskClass)
+          : ResearchTaskRouter.openRouterModels(
+              taskClass,
+              pinned: preferredOpenRouterModel,
+            );
       final endpoint = provider == ResearchProvider.groq
           ? 'https://api.groq.com/openai/v1/chat/completions'
           : 'https://openrouter.ai/api/v1/chat/completions';

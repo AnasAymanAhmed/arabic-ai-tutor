@@ -163,10 +163,18 @@ class ResearchExportService {
   }
 
   static String _stripLeadingSectionNumber(String title) {
-    final match = _leadingSectionNumber.firstMatch(title);
-    if (match == null) return title.trim();
-    final rest = title.substring(match.end).trim();
-    return rest.isEmpty ? title.trim() : rest;
+    // A writer that already numbered inside its own title ("1. 1. Problem
+    // Formulation") must never produce "1. 1. ..." in the Table of Contents,
+    // so every leading number is stripped, not just the first one.
+    var result = title.trim();
+    for (var pass = 0; pass < 3; pass++) {
+      final match = _leadingSectionNumber.firstMatch(result);
+      if (match == null) break;
+      final rest = result.substring(match.end).trim();
+      if (rest.isEmpty) break;
+      result = rest;
+    }
+    return result;
   }
 
   /// Rewrites stale subsection prefixes (`8.1`) and `Section 8` references to
@@ -621,6 +629,8 @@ class ResearchExportService {
     // Normalize recurring Arabic typographic confusions that break the
     // Bayesian terminology (e.g. «ببيس» instead of «بايز»).
     out = out.replaceAll('ببيس', 'بايز').replaceAll('باييس', 'بايز');
+    // Leaked prompt notes never reach the PDF/Word export.
+    out = ResearchText.stripLeakedPromptNotes(out);
     return _sanitizeMathSymbols(out);
   }
 
@@ -829,7 +839,11 @@ class ResearchExportService {
       (r'\ell', 'ℓ'),
       (r'\hbar', 'ℏ'),
     ];
-    for (final (latex, unicode) in latexReplacements) {
+    // Longest pattern first: `\subseteq` must never be swallowed by
+    // `\subset`, and `\leq` must never become `<eq`.
+    final ordered = latexReplacements.toList()
+      ..sort((a, b) => b.$1.length.compareTo(a.$1.length));
+    for (final (latex, unicode) in ordered) {
       out = out.replaceAll(latex, unicode);
     }
     // Final safety net: any remaining raw LaTeX command outside code blocks is

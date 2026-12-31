@@ -1193,15 +1193,15 @@ class ChatController extends ChangeNotifier {
     // ---- Gate 1 — automatic hand-off, no user approval ----
     stage(
       '✅ بوابة التسليم 1: عقد مقفول و${sources.length} مرجعاً معتمداً — '
-      'الانتقال التلقائي إلى المحرك الثاني',
+      'الانتقال التلقائي إلى المحرك الثاني: التأسيس وعقد الرموز',
       station: ResearchStation.contract,
     );
 
-    // ---- Engine 2 — Synthesis & Modeling (the old High level) ----
+    // ---- Engine 2 — Foundations & Notation (contract + Sections 1–2) ----
     final chapterCount = package?.plan.chapters.length ?? 11;
     stage(
-      '✍️ المحرك الثاني — الصياغة والتحليل: كتابة $chapterCount فصلاً على '
-      'العقد المقفول + مهندس الكود للفصل 10',
+      '📐 المحرك الثاني — التأسيس وعقد الرموز: كتابة $chapterCount فصلاً على '
+      'العقد المقفول، ثم مراجعة نقدية لبرهان قابلية التحديد في القسم 2',
       station: ResearchStation.writing,
     );
     final result = await _researchService.executePlan(
@@ -1248,9 +1248,9 @@ class ChatController extends ChangeNotifier {
       station: ResearchStation.writing,
     );
 
-    // ---- Engine 3 — Verification & Publishing (the old Medium level) ----
+    // ---- Engine 5 — Verification & Publishing ----
     stage(
-      '🔍 المحرك الثالث — التدقيق والإخراج: مطابقة الاستشهادات [X] مع القائمة '
+      '🔍 المحرك الخامس — التدقيق والإخراج: مطابقة الاستشهادات [X] مع القائمة '
       'المعتمدة وترقيم الفصول وتوليد الـ PDF',
       station: ResearchStation.audit,
     );

@@ -52,68 +52,101 @@ class ResearchStation {
   }
 }
 
-/// The three specialised engines of the academic deep path. They run back to
-/// back — Literature & Evidence (the old Low level), Synthesis & Modeling (the
-/// old High level) and Verification & Publishing (the old Medium level) — with
-/// no user decision between them.
-class ResearchEngine {
-  ResearchEngine._();
+/// The five specialised engines of the automatic academic pipeline. They run
+/// back to back — Literature & Evidence, Foundations & Notation, Mathematics &
+/// Algorithms, Experiments & Execution, and Verification & Publication — with
+/// no user decision between them. This is the single source of truth for the
+/// five-engine tracker and the always-on stage bar.
+class ResearchEngineStage {
+  final String label;
+  final String description;
 
-  static const int literature = 0;
-  static const int synthesis = 1;
-  static const int verification = 2;
+  /// Regex source used to attribute a live trace line to this engine.
+  final String keywords;
 
-  static const int count = 3;
+  const ResearchEngineStage({
+    required this.label,
+    required this.description,
+    required this.keywords,
+  });
+
+  static const int count = 5;
 
   static const String arrow = '➔';
 
-  static String label(int engine) {
-    switch (engine) {
-      case literature:
-        return 'البحث والتوثيق';
-      case synthesis:
-        return 'الصياغة والتحليل';
-      default:
-        return 'التدقيق والإخراج';
-    }
-  }
+  static const List<ResearchEngineStage> stages = [
+    ResearchEngineStage(
+      label: 'البحث والتوثيق',
+      description: 'OpenAlex + CrossRef + Semantic Scholar + arXiv',
+      keywords:
+          r'المحرك الأول|البحث والتوثيق|OpenAlex|CrossRef|Semantic Scholar|arXiv',
+    ),
+    ResearchEngineStage(
+      label: 'التأسيس وعقد الرموز',
+      description: 'PRISMA 2020 + ModelContract + القسمان 1–2',
+      keywords:
+          r'المحرك الثاني|التأسيس|عقد النموذج|Contract|Notation|PRISMA|المحطة 2',
+    ),
+    ResearchEngineStage(
+      label: 'الرياضيات والخوارزميات',
+      description: 'LaTeX validator + البراهين والخوارزميات',
+      keywords:
+          r'المحرك الثالث|الرياضيات|LaTeX|المعادلات|الخوارزميات|Skeptical|Critic',
+    ),
+    ResearchEngineStage(
+      label: 'التجارب والتنفيذ',
+      description: 'Pyodide headless + Matplotlib + stdout',
+      keywords: r'المحرك الرابع|التجارب|Pyodide|Python|Matplotlib|stdout',
+    ),
+    ResearchEngineStage(
+      label: 'التدقيق والإخراج',
+      description: 'Citation / Symbol / Semantic guards + PDF',
+      keywords:
+          r'المحرك الخامس|التدقيق|الإخراج|PDF|quality gates|الملخص التنفيذي',
+    ),
+  ];
 
-  static String description(int engine) {
-    switch (engine) {
-      case literature:
-        return 'OpenAlex + Tavily + Google ثم تثبيت المراجع والعقد المقفول';
-      case synthesis:
-        return 'كتابة الفصول الـ 11 + مهندس الكود (الفصل 10) على العقد المقفول';
-      default:
-        return 'مطابقة الاستشهادات + الترقيم والفهارس + توليد الـ PDF';
-    }
-  }
+  static ResearchEngineStage at(int index) =>
+      stages[index.clamp(0, count - 1)];
 
-  /// The engine that owns a given [ResearchStation].
-  static int forStation(int station) {
-    if (station >= ResearchStation.audit) return verification;
-    if (station == ResearchStation.writing) return synthesis;
-    return literature;
-  }
+  static RegExp pattern(int index) =>
+      RegExp(at(index).keywords, caseSensitive: false);
 
-  static List<int> stationsOf(int engine) {
-    switch (engine) {
-      case literature:
-        return const [ResearchStation.discovery, ResearchStation.contract];
-      case synthesis:
-        return const [ResearchStation.writing];
-      default:
-        return const [ResearchStation.audit, ResearchStation.delivery];
-    }
-  }
+  static String labelOf(int index) => at(index).label;
 
-  /// Chapters are written — and repaired — by the synthesis engine alone.
-  static bool ownsChapters(int engine) => engine == synthesis;
+  static String descriptionOf(int index) => at(index).description;
 
-  /// `البحث والتوثيق ➔ الصياغة والتحليل ➔ التدقيق والإخراج`
+  /// `البحث والتوثيق ➔ التأسيس وعقد الرموز ➔ الرياضيات والخوارزميات ➔ التجارب
+  /// والتنفيذ ➔ التدقيق والإخراج`
   static String get flowLabel =>
-      [for (var engine = 0; engine < count; engine++) label(engine)]
+      [for (var index = 0; index < count; index++) labelOf(index)]
           .join(' $arrow ');
+
+  /// The engine that owns a pipeline station, used only when no live trace line
+  /// names an engine yet.
+  static int forStation(int station) {
+    switch (station) {
+      case ResearchStation.discovery:
+        return 0;
+      case ResearchStation.contract:
+        return 1;
+      case ResearchStation.writing:
+        return 2;
+      default:
+        return 4;
+    }
+  }
+
+  /// Last trace line that names an engine wins; otherwise [fallback].
+  static int forTrace(Iterable<String> lines, {int fallback = 0}) {
+    final snapshot = lines.toList(growable: false);
+    for (var line = snapshot.length - 1; line >= 0; line--) {
+      for (var index = 0; index < count; index++) {
+        if (pattern(index).hasMatch(snapshot[line])) return index;
+      }
+    }
+    return fallback;
+  }
 }
 
 /// One timestamped behind-the-scenes line of the live mission card.

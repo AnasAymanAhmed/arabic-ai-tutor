@@ -284,7 +284,7 @@ void main() {
     expect(result.provider, 'google');
   });
 
-  test('tries Groq models before falling back to the next provider', () async {
+  test('routes a light task to the fast Groq model before heavier ones', () async {
     final requests = <String>[];
     final client = MockClient((request) async {
       if (isNormalizerRequest(request)) return normalizerHttpResponse(request);
@@ -319,9 +319,10 @@ void main() {
       ),
     );
 
+    // `answer` is a light task: the fast Groq model leads, so the heavier
+    // 70B model is never touched once the fast one answers.
     expect(requests, [
       'generativelanguage.googleapis.com:google',
-      'api.groq.com:llama-3.3-70b-versatile',
       'api.groq.com:llama-3.1-8b-instant',
     ]);
   });

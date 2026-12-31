@@ -16,6 +16,7 @@ class AppStorage {
   );
   static const String _curriculumCacheKey = 'curriculum_json';
   static const String _curriculumUpdatedKey = 'curriculum_updated_at';
+  static const String _researchLessonsKey = 'research_episodic_lessons';
   static const String _curriculumAutoSyncAttemptKey =
       'curriculum_auto_sync_attempt_at';
   static const String _curriculumFilesKey = 'curriculum_synced_files';
@@ -859,6 +860,35 @@ class AppStorage {
       });
     }
     if (entries.isNotEmpty) await batch.commit(noResult: true);
+  }
+
+  /// The recurring audit lessons Engine 5 learned on previous runs.
+  static Future<List<String>> loadResearchEpisodicLessons() async {
+    await _ensureLegacyMigration();
+    final raw = await _getMetadata(await _database, _researchLessonsKey);
+    if (raw == null || raw.trim().isEmpty) return const <String>[];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const <String>[];
+      return [
+        for (final entry in decoded)
+          if (entry is String && entry.trim().isNotEmpty) entry.trim(),
+      ];
+    } on FormatException {
+      return const <String>[];
+    }
+  }
+
+  static Future<void> saveResearchEpisodicLessons(List<String> lessons) async {
+    await _ensureLegacyMigration();
+    await _setMetadata(
+      await _database,
+      _researchLessonsKey,
+      jsonEncode([
+        for (final lesson in lessons)
+          if (lesson.trim().isNotEmpty) lesson.trim(),
+      ]),
+    );
   }
 
   static Future<void> _setMetadata(

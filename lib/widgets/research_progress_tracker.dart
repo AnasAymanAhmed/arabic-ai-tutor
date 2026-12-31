@@ -55,13 +55,13 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
   late final AnimationController _spinController;
   late final AnimationController _entranceController;
   final Set<int> _expandedStations = {};
-  final Set<int> _expandedEngines = {};
   final Set<int> _expandedFiveEngines = {};
+  bool _chaptersOpen = false;
   final Set<int> _expandedChapters = {};
   final Set<int> _autoOpenedChapters = {};
   Timer? _elapsedTimer;
   int _lastActiveStation = -1;
-  int _lastActiveEngine = -1;
+  int _lastActiveFiveEngine = -1;
   int _lastActiveChapter = -1;
 
   @override
@@ -80,6 +80,7 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
       vsync: this,
       duration: const Duration(milliseconds: 380),
     )..forward();
+    _chaptersOpen = widget.isRunning;
     _syncAutoExpansion();
     if (widget.isRunning) _startLiveAnimations();
   }
@@ -109,6 +110,7 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
           widget.phase == 'partial' && widget.missingChapters.isNotEmpty;
     } else if (!oldWidget.isRunning && widget.isRunning) {
       _expanded = true;
+      _chaptersOpen = true;
       _startLiveAnimations();
     }
     _syncAutoExpansion();
@@ -141,10 +143,6 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
     return researchStationForStatus(widget.status);
   }
 
-  /// The engine of the three-engine academic pipeline that owns the station
-  /// running right now.
-  int get _activeEngine => ResearchEngine.forStation(_activeStation);
-
   int get _activeChapter {
     for (var index = widget.chapters.length - 1; index >= 0; index--) {
       if (widget.chapters[index]['status'] == 'writing') return index + 1;
@@ -159,16 +157,14 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
     final station = _activeStation;
     if (station != _lastActiveStation) {
       _lastActiveStation = station;
-      if (widget.isAcademicHigh) {
-        _expandedEngines.add(ResearchEngine.forStation(station));
-      } else {
-        _expandedStations.add(station);
-      }
+      if (!widget.isAcademicHigh) _expandedStations.add(station);
     }
-    final engine = ResearchEngine.forStation(station);
-    if (widget.isAcademicHigh && engine != _lastActiveEngine) {
-      _lastActiveEngine = engine;
-      _expandedEngines.add(engine);
+    if (widget.isAcademicHigh) {
+      final engine = _activeFiveEngine;
+      if (engine != _lastActiveFiveEngine) {
+        _lastActiveFiveEngine = engine;
+        _expandedFiveEngines.add(engine);
+      }
     }
     final chapter = _activeChapter;
     if (chapter != _lastActiveChapter) {
@@ -354,7 +350,7 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
                           : stoppedOnly
                           ? 'تم إيقاف البحث بأمان — تم الاحتفاظ بالمكتمل'
                           : widget.isAcademicHigh
-                          ? 'اكتملت المحركات الثلاثة وتوليد وثيقة الـ PDF'
+                          ? 'اكتملت المحركات الخمسة وتوليد وثيقة الـ PDF'
                           : _total > 0
                           ? 'تمت كتابة $_total فصول بنجاح'
                           : 'تمت كتابة $_doneCount فصول بنجاح',
@@ -412,49 +408,8 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
     );
   }
 
-  static final List<({String label, String description, RegExp match})>
-  _fiveEngines = [
-    (
-      label: 'البحث والتوثيق',
-      description: 'OpenAlex + CrossRef + Semantic Scholar + arXiv',
-      match: RegExp(
-        r'المحرك الأول|البحث والتوثيق|OpenAlex|CrossRef|Semantic Scholar|arXiv',
-        caseSensitive: false,
-      ),
-    ),
-    (
-      label: 'التأسيس وعقد الرموز',
-      description: 'PRISMA 2020 + ModelContract + القسمان 1–2',
-      match: RegExp(
-        r'المحرك الثاني|التأسيس|عقد النموذج|Contract|Notation|PRISMA',
-        caseSensitive: false,
-      ),
-    ),
-    (
-      label: 'الرياضيات والخوارزميات',
-      description: 'LaTeX validator + البراهين والخوارزميات',
-      match: RegExp(
-        r'المحرك الثالث|الرياضيات|LaTeX|المعادلات|الخوارزميات',
-        caseSensitive: false,
-      ),
-    ),
-    (
-      label: 'التجارب والتنفيذ',
-      description: 'Pyodide headless + Matplotlib + stdout',
-      match: RegExp(
-        r'المحرك الرابع|التجارب|Pyodide|Python|Matplotlib|stdout',
-        caseSensitive: false,
-      ),
-    ),
-    (
-      label: 'التدقيق والإخراج',
-      description: 'Citation / Symbol / Semantic guards + PDF',
-      match: RegExp(
-        r'المحرك الخامس|التدقيق|الإخراج|PDF|quality gates|الملخص التنفيذي',
-        caseSensitive: false,
-      ),
-    ),
-  ];
+  static const List<ResearchEngineStage> _fiveEngines =
+      ResearchEngineStage.stages;
 
   List<String> get _traceLines => [
     for (final entry in widget.trace)
@@ -462,17 +417,11 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
   ];
 
   int get _activeFiveEngine {
-    if (!widget.isRunning) return _fiveEngines.length - 1;
-    for (final line in _traceLines.reversed) {
-      for (var index = 0; index < _fiveEngines.length; index++) {
-        if (_fiveEngines[index].match.hasMatch(line)) return index;
-      }
-    }
-    return _activeStation <= 1
-        ? 0
-        : _activeStation == ResearchStation.writing
-        ? 1
-        : _fiveEngines.length - 1;
+    if (!widget.isRunning) return ResearchEngineStage.count - 1;
+    return ResearchEngineStage.forTrace(
+      _traceLines,
+      fallback: ResearchEngineStage.forStation(_activeStation),
+    );
   }
 
   String? get _activeProviderBadge {
@@ -497,7 +446,7 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
         ? const <String>[]
         : [
             for (final line in _traceLines)
-              if (_fiveEngines[selected].match.hasMatch(line)) line,
+              if (ResearchEngineStage.pattern(selected).hasMatch(line)) line,
           ];
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
@@ -698,15 +647,10 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
             ),
           ),
           const SizedBox(height: 12),
-          if (widget.isAcademicHigh) _buildFiveEngineStrip(cs),
-          if (widget.isAcademicHigh)
-            for (var engine = 0; engine < ResearchEngine.count; engine++)
-              _buildEngineBlock(
-                cs,
-                engine: engine,
-                isLast: engine == ResearchEngine.count - 1,
-              )
-          else
+          if (widget.isAcademicHigh) ...[
+            _buildFiveEngineStrip(cs),
+            _buildChapterProgress(cs),
+          ] else
             for (var index = 0; index < ResearchStation.count; index++)
               _buildStationBlock(
                 cs,
@@ -831,180 +775,72 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
   // Station + chapter accordions
   // ---------------------------------------------------------------------------
 
-  /// Trace lines of one engine, merged from the stations it owns.
-  List<Map<String, dynamic>> _engineTrace(int engine) {
-    final grouped = _stationTrace;
-    final events = <Map<String, dynamic>>[];
-    for (final station in ResearchEngine.stationsOf(engine)) {
-      events.addAll(grouped[station] ?? const <Map<String, dynamic>>[]);
-    }
-    return events;
-  }
-
-  /// One collapsible block per engine of the automatic academic pipeline:
-  /// `البحث والتوثيق`, `الصياغة والتحليل` (which carries the eleven chapters)
-  /// and `التدقيق والإخراج`.
-  Widget _buildEngineBlock(
-    ColorScheme cs, {
-    required int engine,
-    required bool isLast,
-  }) {
-    final isActive = widget.isRunning && engine == _activeEngine;
-    final isDone = !widget.isRunning || engine < _activeEngine;
-    final isOpen = _expandedEngines.contains(engine);
-    final events = _engineTrace(engine);
-    final chapters = ResearchEngine.ownsChapters(engine)
-        ? widget.chapters
-        : const <Map>[];
-    final lastStamp = events.isEmpty
-        ? ''
-        : _stamp(
-            events.lastWhere(
-              (event) => _stamp(event).isNotEmpty,
-              orElse: () => const <String, dynamic>{},
-            ),
-          );
-    return Padding(
-      padding: EdgeInsets.only(bottom: isLast ? 0 : 6),
+  /// The eleven written sections, kept directly under the five-engine strip so
+  /// no legacy engine block is needed to reach them.
+  Widget _buildChapterProgress(ColorScheme cs) {
+    if (widget.chapters.isEmpty) return const SizedBox.shrink();
+    final open = _chaptersOpen;
+    final done = _doneCount;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerHighest.withValues(alpha: 0.32),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: cs.outlineVariant.withValues(alpha: 0.45),
+        ),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 260),
-            decoration: BoxDecoration(
-              color: isActive
-                  ? cs.primary.withValues(alpha: 0.09)
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(10),
-              border: isActive
-                  ? Border.all(color: cs.primary.withValues(alpha: 0.35))
-                  : null,
-            ),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(10),
-              onTap: () => setState(() {
-                if (!_expandedEngines.remove(engine)) {
-                  _expandedEngines.add(engine);
-                }
-              }),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                child: Row(
-                  children: [
-                    _buildStatusDot(cs, isDone: isDone, isActive: isActive),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'المحرك ${_engineOrdinal(engine)} — '
-                            '${ResearchEngine.label(engine)}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontFamily: 'Cairo',
-                              fontSize: 11.5,
-                              fontWeight: isActive
-                                  ? FontWeight.w700
-                                  : FontWeight.w500,
-                              color: isActive ? cs.primary : cs.onSurface,
-                            ),
-                          ),
-                          if (isActive)
-                            Text(
-                              ResearchEngine.description(engine),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontFamily: 'Cairo',
-                                fontSize: 10,
-                                color: cs.onSurfaceVariant,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    if (lastStamp.isNotEmpty)
-                      Text(
-                        lastStamp,
-                        style: TextStyle(
-                          fontFamily: 'monospace',
-                          fontSize: 9.5,
-                          color: cs.primary.withValues(alpha: 0.75),
-                        ),
-                      ),
-                    const SizedBox(width: 6),
-                    Text(
-                      '${events.length}',
-                      style: TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 10,
-                        color: cs.onSurfaceVariant,
-                      ),
-                    ),
-                    Icon(
-                      isOpen
-                          ? Icons.keyboard_arrow_up_rounded
-                          : Icons.keyboard_arrow_down_rounded,
-                      size: 17,
-                      color: cs.onSurfaceVariant,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          if (isOpen)
-            Padding(
-              padding: const EdgeInsetsDirectional.only(start: 26, top: 2),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+          InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: () => setState(() => _chaptersOpen = !_chaptersOpen),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 3),
+              child: Row(
                 children: [
-                  if (events.isEmpty)
-                    _traceLine(
-                      cs,
-                      stamp: '',
-                      text: isDone
-                          ? 'اكتمل هذا المحرك.'
-                          : 'بانتظار بدء هذا المحرك...',
-                    ),
-                  for (final event in events)
-                    _traceLine(
-                      cs,
-                      stamp: _stamp(event),
-                      text: event['x']?.toString() ?? '',
-                    ),
-                  if (chapters.isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    for (
-                      var chapterIndex = 0;
-                      chapterIndex < chapters.length;
-                      chapterIndex++
-                    )
-                      _buildChapterRow(
-                        chapters[chapterIndex],
-                        cs,
-                        chapterIndex + 1,
+                  Icon(
+                    done == widget.chapters.length
+                        ? Icons.check_circle_rounded
+                        : Icons.menu_book_rounded,
+                    size: 14,
+                    color: done == widget.chapters.length
+                        ? Colors.green
+                        : cs.primary,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '$done من ${widget.chapters.length} فصلًا مكتوبًا',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: 'Cairo',
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: cs.onSurface,
                       ),
-                  ],
+                    ),
+                  ),
+                  Icon(
+                    open
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    size: 16,
+                    color: cs.onSurfaceVariant,
+                  ),
                 ],
               ),
             ),
+          ),
+          if (open)
+            for (var index = 0; index < widget.chapters.length; index++)
+              _buildChapterRow(widget.chapters[index], cs, index + 1),
         ],
       ),
     );
-  }
-
-  static String _engineOrdinal(int engine) {
-    switch (engine) {
-      case ResearchEngine.literature:
-        return 'الأول';
-      case ResearchEngine.synthesis:
-        return 'الثاني';
-      default:
-        return 'الثالث';
-    }
   }
 
   Widget _buildStationBlock(

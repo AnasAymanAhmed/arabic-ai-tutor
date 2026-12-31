@@ -21,6 +21,7 @@ class AcademicHighAppendix {
     SearchProtocolStats? protocolStats,
     SourceQualityResult? sourceQuality,
     ResearchQualityGateReport? qualityGates,
+    List<String> auditWarnings = const [],
   }) {
     final stats = _SourceStats.from(cards);
     return [
@@ -39,6 +40,7 @@ class AcademicHighAppendix {
         sectionSix: sectionSix,
         sourceQuality: sourceQuality,
         qualityGates: qualityGates,
+        auditWarnings: auditWarnings,
         isEnglish: isEnglish,
       ),
     ].join('\n\n---\n\n');
@@ -256,6 +258,7 @@ class AcademicHighAppendix {
     required bool isEnglish,
     SourceQualityResult? sourceQuality,
     ResearchQualityGateReport? qualityGates,
+    List<String> auditWarnings = const [],
   }) {
     final code = sectionSix;
     final hasCode = RegExp(r'```').hasMatch(code);
@@ -428,6 +431,19 @@ class AcademicHighAppendix {
     if (details.isNotEmpty) {
       buffer.writeln();
       buffer.writeln(details);
+    }
+    // Granular audit warnings live here, not as a FAIL banner in Section 12.
+    if (auditWarnings.isNotEmpty) {
+      buffer.writeln();
+      buffer.writeln(
+        isEnglish
+            ? '### Granular audit warnings'
+            : '### تحذيرات التدقيق التفصيلية',
+      );
+      buffer.writeln();
+      for (final warning in auditWarnings) {
+        buffer.writeln('- ${_cell(warning, 320)}');
+      }
     }
     return buffer.toString().trimRight();
   }

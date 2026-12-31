@@ -7,6 +7,10 @@ import '../models/research_evidence_drawer.dart';
 import '../models/research_topic_profile.dart';
 import '../utils/research_text.dart';
 
+/// The three LLM provider pools a research run can draw from. Declared here so
+/// the router and the key store share one definition.
+enum ResearchProvider { google, groq, openRouter }
+
 class SearchQueryStat {
   final String query;
   final String channel;

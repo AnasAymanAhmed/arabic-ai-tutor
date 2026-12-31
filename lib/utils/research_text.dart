@@ -20,12 +20,45 @@ class ResearchText {
     caseSensitive: false,
   );
 
+  /// Parenthetical notes the writer model sometimes echoes back from its own
+  /// prompt (`(Note: this bracketed conflict marker is retained verbatim…)`).
+  static final RegExp _leakedNote = RegExp(
+    r'\(\s*(?:note|notes|nb|ملاحظة|تنبيه|ملحوظة)\s*:[^()]{4,600}\)',
+    caseSensitive: false,
+  );
+
+  static final RegExp _leakedBracket = RegExp(
+    r'[\(\[]\s*[^()\[\]]{0,600}?'
+    r'(?:retained\s+verbatim|keep\s+this\s+verbatim|verbatim'
+    r'|system\s+prompt|system\s+instruction|prompt\s+instruction'
+    r'|internal\s+instruction|as\s+an\s+ai\s+language\s+model'
+    r'|bracketed\s+conflict\s+marker|placeholder\s+marker'
+    r'|يُحتفظ\s+به\s+حرفيًا|تعليمة\s+النظام|موجّه\s+النظام|علامة\s+تعارض)'
+    r'[^()\[\]]{0,600}?[\)\]]',
+    caseSensitive: false,
+  );
+
+  /// Removes leaked prompt instructions from generated prose. Provided text is
+  /// returned untouched when no leak marker is present.
+  static String stripLeakedPromptNotes(String text) {
+    if (!text.contains('(') && !text.contains('[')) return text;
+    var out = text
+        .replaceAll(_leakedBracket, ' ')
+        .replaceAll(_leakedNote, ' ');
+    out = out
+        .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
+        .replaceAll(RegExp(r' +([.,;:،؛])'), r'$1')
+        .replaceAll(RegExp(r'\n{3,}'), '\n\n');
+    return out;
+  }
+
   /// Removes scraping artifacts and collapses redundant whitespace/newlines.
   static String sanitize(String text) {
     if (text.trim().isEmpty) return '';
     var clean = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
     clean = clean.replaceAll(RegExp(r'<[^>]+>'), ' ');
     clean = clean.replaceAll(_scrapeArtifacts, ' ');
+    clean = stripLeakedPromptNotes(clean);
     clean = clean
         .replaceAll(RegExp(r'\(\s*\)'), ' ')
         .replaceAll(RegExp(r'\[\s*\]'), ' ')
@@ -167,6 +200,55 @@ class ResearchText {
     r'\omega': 'ω',
     r'\Omega': 'Ω',
     r'\Delta': 'Δ',
+    r'\Gamma': 'Γ',
+    r'\Pi': 'Π',
+    r'\Psi': 'Ψ',
+    r'\Xi': 'Ξ',
+    r'\Upsilon': 'Υ',
+    r'\vartheta': 'θ',
+    r'\varphi': 'φ',
+    r'\upsilon': 'υ',
+    r'\iota': 'ι',
+    r'\varrho': 'ρ',
+    r'\varsigma': 'σ',
+    r'\ell': 'ℓ',
+    // Relations that must never be dropped from an equation.
+    r'\propto': '∝',
+    r'\mid': '∣',
+    r'\subset': '⊂',
+    r'\subseteq': '⊆',
+    r'\supset': '⊃',
+    r'\supseteq': '⊇',
+    r'\notin': '∉',
+    r'\cup': '∪',
+    r'\cap': '∩',
+    r'\emptyset': '∅',
+    r'\varnothing': '∅',
+    r'\otimes': '⊗',
+    r'\oplus': '⊕',
+    r'\equiv': '≡',
+    r'\ll': '≪',
+    r'\gg': '≫',
+    r'\perp': '⊥',
+    r'\vdash': '⊢',
+    r'\models': '⊨',
+    r'\lfloor': '⌊',
+    r'\rfloor': '⌋',
+    r'\lceil': '⌈',
+    r'\rceil': '⌉',
+    r'\langle': '⟨',
+    r'\rangle': '⟩',
+    r'\ldots': '…',
+    r'\cdots': '⋯',
+    r'\vdots': '⋮',
+    r'\ddots': '⋱',
+    r'\blacksquare': '■',
+    r'\square': '□',
+    r'\dagger': '†',
+    r'\ast': '∗',
+    r'\star': '⋆',
+    r'\circ': '∘',
+    r'\prime': '′',
   };
 
   /// Converts a LaTeX fragment into readable Unicode (`R^{T×p}` → `ℝᵀˣᵖ`).
@@ -202,7 +284,10 @@ class ResearchText {
     out = out
         .replaceAll(RegExp(r'R\s*\^\s*\{?\s*T\s*[×x]\s*p\s*\}?'), 'ℝᵀˣᵖ')
         .replaceAll(RegExp(r'R\s*\^\s*\{?\s*p\s*\}?'), 'ℝᵖ');
-    _latexUnicode.forEach((from, to) => out = out.replaceAll(from, to));
+    // Longest command first: `\subseteq` must never be eaten by `\subset`.
+    for (final command in _sortedCommands()) {
+      out = out.replaceAll(command, _latexUnicode[command]!);
+    }
     out = out
         .replaceAll(r'\begin{bmatrix}', '[')
         .replaceAll(r'\end{bmatrix}', ']')
@@ -223,6 +308,17 @@ class ResearchText {
         .replaceAll('{', '')
         .replaceAll('}', '');
     return out.replaceAll(RegExp(r'[ \t]{2,}'), ' ').trimRight();
+  }
+
+  static List<String>? _commandOrder;
+
+  /// Command keys ordered longest-first so prefix collisions resolve safely.
+  static List<String> _sortedCommands() {
+    final cached = _commandOrder;
+    if (cached != null) return cached;
+    final keys = _latexUnicode.keys.toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
+    return _commandOrder = keys;
   }
 
   /// Percent-encoded URLs (especially Arabic ones) are unreadable in the UI.
