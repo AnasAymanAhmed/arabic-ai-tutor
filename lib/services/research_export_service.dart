@@ -592,11 +592,13 @@ class ResearchExportService {
         .replaceAll(r'\operatorname{Cov}', 'Cov');
 
     // Mathematical alphabets that have direct Unicode code points. These are
-    // handled before the generic macro unwrapping so `\mathcal{N}` does not
-    // collapse to a plain ASCII `N`.
+    // handled before the generic macro unwrapping and stay inside the Basic
+    // Multilingual Plane: the PDF font stack has no glyph for the
+    // supplementary-plane script letters, so they rendered as blank boxes and
+    // took the `N` of a `~ N(0, Q)` law with them.
     out = out
-        .replaceAll(r'\mathcal{N}', '𝒩')
-        .replaceAll(r'\mathcal{O}', '𝒪')
+        .replaceAll(r'\mathcal{N}', 'N')
+        .replaceAll(r'\mathcal{O}', 'O')
         .replaceAll(r'\mathbb{R}', 'ℝ')
         .replaceAll(r'\mathbb{E}', '𝔼')
         .replaceAll(r'\mathbb{P}', 'ℙ')
@@ -1178,7 +1180,7 @@ class ResearchExportService {
   <title>${_escapeHtml(title)}</title>
   <style>
     @page { size: $pageSize; margin: 18mm 16mm; mso-page-orientation: ${pageSize.contains('landscape') ? 'landscape' : 'portrait'}; }
-    body { direction: $dir; text-align: $align; font-family: Cairo, 'Segoe UI', 'Noto Sans', 'DejaVu Sans', 'Arial Unicode MS', Arial, sans-serif; line-height: 1.75; font-size: 10.5pt; color: #1e293b; }
+    body { direction: $dir; text-align: $align; font-family: Cairo, 'Noto Sans', 'Noto Sans Math', 'Noto Sans Symbols 2', 'Segoe UI', 'Segoe UI Symbol', 'DejaVu Sans', 'Arial Unicode MS', Arial, sans-serif; line-height: 1.75; font-size: 10.5pt; color: #1e293b; }
     .cover { text-align: center; padding-top: 2.4cm; page-break-after: auto; }
     .cover-card { border: 1.5pt solid #1e3a5f; border-radius: 10pt; padding: 28pt 24pt; margin: 0 auto; max-width: 85%; background: #f8fafc; }
     .cover h1 { font-size: 24pt; color: #143252; margin: 0 0 14pt 0; line-height: 1.35; }
@@ -1226,13 +1228,30 @@ $bodyContent
 </body>
 </html>''';
 
+  /// Placeholders for the math tokens that must reach the PDF unchanged.
+  /// `∝` and the `N` of a `~ N(0, Q)` law are masked before parsing and
+  /// restored after the post-process, so no cleaning pass can drop them.
+  static const String _proportionalGuard = '\uE010PROP\uE011';
+  static const String _normalLawGuard = '\uE010NORM\uE011';
+  static final RegExp _normalLawPattern = RegExp(r'([~∼≈]\s*)N(?=\s*\()');
+
+  static String _maskMathTokens(String markdown) => markdown
+      .replaceAll('∝', _proportionalGuard)
+      .replaceAllMapped(
+        _normalLawPattern,
+        (match) => '${match.group(1)!}$_normalLawGuard',
+      );
+
+  static String _unmaskMathTokens(String html) => html
+      .replaceAll(_proportionalGuard, '∝')
+      .replaceAll(_normalLawGuard, 'N');
+
   static String _markdownToHtml(String markdown) {
     // Preserve literal <br> / <br/> tags inside Markdown table cells before
     // the markdown parser escapes them.
     const brToken = 'ZAKERLY_BR_TOKEN';
-    final preprocessed = markdown.replaceAll(
-      RegExp(r'<br\s*/?>', caseSensitive: false),
-      brToken,
+    final preprocessed = _maskMathTokens(
+      markdown.replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), brToken),
     );
     final rawHtml = md.markdownToHtml(
       preprocessed,
@@ -1269,7 +1288,7 @@ $bodyContent
     out = _wrapMathStatements(out);
     out = _markShortTables(out);
     out = _markCodeBlocks(out);
-    return out;
+    return _unmaskMathTokens(out);
   }
 
   /// Keeps ASCII diagrams and short code blocks intact on a single PDF page.

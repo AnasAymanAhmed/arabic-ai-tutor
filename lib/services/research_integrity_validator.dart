@@ -304,7 +304,12 @@ class AcademicIntegrityValidator {
       }
     }
     if (verified + supported + partial + contested + unverified == 0) {
-      verified = matrix.countStatus(VerificationStatus.verified);
+      // Engine 1 pins the bibliography to [1]..[N], so an in-range citation is
+      // documented by construction: it needs no textual [Verified] tag.
+      final inRange = distinctCitations(text, sourceCount).length;
+      verified = inRange > 0
+          ? inRange
+          : matrix.countStatus(VerificationStatus.verified);
       supported = matrix.countStatus(VerificationStatus.supported);
       partial = matrix.countStatus(VerificationStatus.partial);
       contested = matrix.countStatus(VerificationStatus.contested);

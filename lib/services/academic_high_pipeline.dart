@@ -649,9 +649,15 @@ class PythonSkeletonBuilder {
     final stateLine = form == 'multiplicative'
         ? 'θ_t = F_mat × θ_{t-1} with innovation η_t carried by Q_cov'
         : 'θ_t = F_mat * θ_{t-1} + η_t';
+    // The header is a Python comment block: LaTeX the model left in the
+    // contract is rewritten to Unicode instead of reaching the reader verbatim.
     final symbolNotes = contract.symbols.entries
         .take(10)
-        .map((entry) => '#   ${entry.key} → ${entry.value}')
+        .map(
+          (entry) =>
+              '#   ${ResearchText.toUnicodeMath(entry.key)} → '
+              '${ResearchText.toUnicodeMath(entry.value)}',
+        )
         .join('\n');
     final heading = chapterNumber > 0
         ? '## $chapterNumber. ${title.trim().isEmpty ? 'Reproducible Implementation Pipeline' : title.trim()}\n\n'
@@ -663,8 +669,8 @@ class PythonSkeletonBuilder {
 # Requirements: pymc>=5.10, pytensor>=2.18, numpy>=1.26, arviz>=0.17
 """Reproducible multi-seasonal state-space pipeline (fixed SEED = 42).
 
-Observation equation: $observation
-State equation: $stateLine
+Observation equation: ${ResearchText.toUnicodeMath(observation)}
+State equation: ${ResearchText.toUnicodeMath(stateLine)}
 
 Notation↔code map kept 1:1 with the locked Symbol Dictionary:
 #   theta  (θ) latent state vector, epsilon (ε) observation noise,
@@ -731,7 +737,10 @@ def build_model(y):
         def step(y_t, state_prev, F_mat, Q_cov, R_mat, sigma_e):
             # θ_t = F_mat · θ_{t-1}, plus the innovation variance from Q_cov.
             state_next = pt.dot(F_mat, state_prev)
-            mu_t = state_next[0]
+            # The predictive mean is a scalar: level (index 0) plus the two
+            # seasonal harmonics (indices 2 and 4), so mu stays (N_OBS,) and
+            # matches `observed=y` instead of broadcasting a latent state.
+            mu_t = state_next[0] + state_next[2] + state_next[4]
             innovation = pt.sum(pt.dot(R_mat, R_mat.T) * Q_cov)
             scale_t = pt.sqrt(sigma_e ** 2 + innovation)
             return state_next, mu_t, scale_t

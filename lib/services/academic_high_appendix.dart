@@ -1,5 +1,6 @@
 import '../models/research_evidence_drawer.dart';
 import 'research_audit.dart';
+import 'research_quality_gates.dart';
 import 'research_search_providers.dart';
 
 /// Deterministic, code-generated appendices for Academic HIGH reports.
@@ -19,6 +20,7 @@ class AcademicHighAppendix {
     required String sectionSix,
     SearchProtocolStats? protocolStats,
     SourceQualityResult? sourceQuality,
+    ResearchQualityGateReport? qualityGates,
   }) {
     final stats = _SourceStats.from(cards);
     return [
@@ -36,6 +38,7 @@ class AcademicHighAppendix {
         stats: stats,
         sectionSix: sectionSix,
         sourceQuality: sourceQuality,
+        qualityGates: qualityGates,
         isEnglish: isEnglish,
       ),
     ].join('\n\n---\n\n');
@@ -252,6 +255,7 @@ class AcademicHighAppendix {
     required String sectionSix,
     required bool isEnglish,
     SourceQualityResult? sourceQuality,
+    ResearchQualityGateReport? qualityGates,
   }) {
     final code = sectionSix;
     final hasCode = RegExp(r'```').hasMatch(code);
@@ -371,6 +375,27 @@ class AcademicHighAppendix {
             : sourceQuality.reasonsAr.join(' '),
       ));
     }
+    if (qualityGates != null) {
+      rows.add((
+        isEnglish
+            ? 'Semantic attribution (zero-LLM)'
+            : 'الإسناد الدلالي (بلا نموذج)',
+        qualityGates.attribution.status,
+        qualityGates.attribution.summary(isEnglish: isEnglish),
+      ));
+      rows.add((
+        isEnglish ? 'Notation contract (zero-LLM)' : 'عقد الرموز (بلا نموذج)',
+        qualityGates.notation.status,
+        qualityGates.notation.summary(isEnglish: isEnglish),
+      ));
+      rows.add((
+        isEnglish
+            ? 'Cross-chapter redundancy (zero-LLM)'
+            : 'التكرار بين الفصول (بلا نموذج)',
+        qualityGates.redundancy.status,
+        qualityGates.redundancy.summary(isEnglish: isEnglish),
+      ));
+    }
 
     final buffer = StringBuffer();
     buffer.writeln(
@@ -384,8 +409,10 @@ class AcademicHighAppendix {
           ? 'Deterministic checks computed from Section 10 and the evidence '
                 'drawer. `WARN` means the report is usable but the item needs '
                 'author attention before submission.'
-          : 'فحوص حتمية محسوبة من القسم 10 ودرج الأدلة. تعني `WARN` أن التقرير '
-                'قابل للاستخدام لكن البند يحتاج مراجعة المؤلف قبل الإرسال.',
+          : 'فحوص حتمية محسوبة من القسم 10 ودرج الأدلة، وبوابات الإسناد '
+                'والرموز والتكرار تعمل بكود محلي دون أي طلب نموذج. تعني `WARN` '
+                'أن التقرير قابل للاستخدام لكن البند يحتاج مراجعة المؤلف قبل '
+                'الإرسال.',
     );
     buffer.writeln();
     buffer.writeln(
@@ -396,6 +423,11 @@ class AcademicHighAppendix {
     buffer.writeln('| --- | --- | --- |');
     for (final row in rows) {
       buffer.writeln('| ${row.$1} | ${row.$2} | ${_cell(row.$3, 140)} |');
+    }
+    final details = qualityGates?.detailsMarkdown(isEnglish: isEnglish) ?? '';
+    if (details.isNotEmpty) {
+      buffer.writeln();
+      buffer.writeln(details);
     }
     return buffer.toString().trimRight();
   }
