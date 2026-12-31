@@ -1,0 +1,148 @@
+/// The five stations of the Academic HIGH pipeline, surfaced verbatim in the
+/// unified live mission card.
+class ResearchStation {
+  ResearchStation._();
+
+  static const int discovery = 0;
+  static const int contract = 1;
+  static const int writing = 2;
+  static const int audit = 3;
+  static const int delivery = 4;
+
+  static const int count = 5;
+
+  static String label(int station, {required bool isAcademicHigh}) {
+    switch (station) {
+      case discovery:
+        return isAcademicHigh
+            ? 'تنقية وتصنيف المصادر'
+            : 'جمع المصادر وتفكيك السؤال';
+      case contract:
+        return isAcademicHigh ? 'بناء العقد المنظم والخطة' : 'بناء الخطة البحثية';
+      case writing:
+        return 'كتابة الفصول';
+      case audit:
+        return isAcademicHigh ? 'الحارس الحتمي والتحكيم' : 'تنسيق المراجع';
+      default:
+        return 'توليد وتنسيق وثيقة الـ PDF';
+    }
+  }
+
+  static String description(int station, {required bool isAcademicHigh}) {
+    switch (station) {
+      case discovery:
+        return isAcademicHigh
+            ? 'OpenAlex + Tavily + Google ثم استبعاد الأوراق خارج التخصص'
+            : 'Tavily + OpenAlex + Google Grounding';
+      case contract:
+        return isAcademicHigh
+            ? 'قاموس الرموز + الصيغة الرياضية + النطاق الحصري لكل فصل'
+            : 'الأسئلة البحثية والمحاور';
+      case writing:
+        return isAcademicHigh
+            ? 'كتّاب متخصصون + مهندس الكود المستقل (الفصل 10)'
+            : 'كتابة المحاور على المزوّدين المتاحين';
+      case audit:
+        return isAcademicHigh
+            ? 'تصحيح الاستشهادات + ترقيم الفصول + تدقيق النزاهة'
+            : 'توليد قائمة المصادر';
+      default:
+        return 'تنسيق Markdown ثم PDF جاهز للتحميل';
+    }
+  }
+}
+
+/// One timestamped behind-the-scenes line of the live mission card.
+class ResearchTraceEvent {
+  /// Milliseconds since the run started.
+  final int atMs;
+  final int station;
+
+  /// 1-based chapter number, or 0 when the line is not chapter-specific.
+  final int chapter;
+  final String text;
+
+  const ResearchTraceEvent({
+    this.atMs = 0,
+    this.station = ResearchStation.discovery,
+    this.chapter = 0,
+    required this.text,
+  });
+
+  Map<String, dynamic> toJson() => {
+    't': atMs,
+    's': station,
+    'c': chapter,
+    'x': text,
+  };
+
+  static ResearchTraceEvent? tryParse(Object? raw) {
+    if (raw is! Map) return null;
+    final text = raw['x']?.toString() ?? '';
+    if (text.trim().isEmpty) return null;
+    final at = raw['t'];
+    final station = raw['s'];
+    final chapter = raw['c'];
+    return ResearchTraceEvent(
+      atMs: at is num ? at.toInt() : 0,
+      station: station is num ? station.toInt().clamp(0, ResearchStation.count - 1) : 0,
+      chapter: chapter is num ? chapter.toInt() : 0,
+      text: text,
+    );
+  }
+
+  static List<ResearchTraceEvent> parseList(Object? raw) {
+    if (raw is! List) return const [];
+    final events = <ResearchTraceEvent>[];
+    for (final entry in raw) {
+      final event = tryParse(entry);
+      if (event != null) events.add(event);
+    }
+    return events;
+  }
+
+  /// `[00:14]` — the elapsed stamp printed next to every trace line.
+  static String formatStamp(int atMs) {
+    final total = (atMs ~/ 1000).clamp(0, 35999);
+    final minutes = (total ~/ 60).toString().padLeft(2, '0');
+    final seconds = (total % 60).toString().padLeft(2, '0');
+    return '[$minutes:$seconds]';
+  }
+}
+
+/// Deterministic mapping from a persisted progress message to the station that
+/// produced it. Used for runs stored before structured trace events existed.
+int researchStationForStatus(String status) {
+  final text = status.toLowerCase();
+  if (text.contains('pdf') ||
+      text.contains('وثيقة') ||
+      text.contains('تنسيق') ||
+      text.contains('تصدير')) {
+    return ResearchStation.delivery;
+  }
+  if (text.contains('التحكيم') ||
+      text.contains('تدقيق') ||
+      text.contains('الحارس') ||
+      text.contains('المراجع') ||
+      text.contains('integrity') ||
+      text.contains('audit') ||
+      text.contains('peer-review')) {
+    return ResearchStation.audit;
+  }
+  if (text.contains('صياغة') ||
+      text.contains('كتابة') ||
+      text.contains('محور') ||
+      text.contains('فصل') ||
+      text.contains('drafting') ||
+      text.contains('section')) {
+    return ResearchStation.writing;
+  }
+  if (text.contains('خطة') ||
+      text.contains('عقد') ||
+      text.contains('فجوات') ||
+      text.contains('plan') ||
+      text.contains('contract')) {
+    return ResearchStation.contract;
+  }
+  return ResearchStation.discovery;
+}

@@ -7,12 +7,15 @@ import 'package:http/http.dart' as http;
 
 import '../models/chat_attachment.dart';
 import '../models/research_evidence_drawer.dart';
+import '../models/research_mission.dart';
 import '../models/research_topic_profile.dart';
 import '../storage/app_storage.dart';
 import '../utils/research_text.dart';
+import 'academic_high_pipeline.dart';
 import 'curriculum_context_service.dart';
 import 'academic_high_appendix.dart';
 import 'research_audit.dart';
+import 'research_cancellation.dart';
 import 'research_evidence_engine.dart';
 import 'research_integrity_validator.dart';
 import 'research_search_providers.dart';
@@ -519,6 +522,8 @@ class ResearchService {
     required ResearchKeys keys,
     List<ChatAttachment> attachments = const [],
     void Function(String stage)? onProgress,
+    void Function(ResearchTraceEvent event)? onTrace,
+    ResearchCancellation? cancellation,
   }) async {
     _ensureKeys(keys);
     _beginRun();
@@ -537,6 +542,8 @@ class ResearchService {
         keys: keys,
         attachments: attachments,
         onProgress: onProgress,
+        onTrace: onTrace,
+        cancellation: cancellation,
       );
     }
     if (depth == ResearchDepth.low) {
@@ -554,6 +561,8 @@ class ResearchService {
       keys: keys,
       attachments: attachments,
       onProgress: onProgress,
+      onTrace: onTrace,
+      cancellation: cancellation,
     );
   }
 
@@ -859,13 +868,22 @@ class ResearchService {
     required ResearchKeys keys,
     List<ChatAttachment> attachments = const [],
     void Function(String stage)? onProgress,
+    void Function(ResearchTraceEvent event)? onTrace,
+    ResearchCancellation? cancellation,
   }) async {
     _ensureKeys(keys);
     _beginRun();
     final log = <String>[];
-    void progress(String stage) {
+    void progress(String stage, {int? stationIndex, int chapter = 0}) {
       log.add(stage);
       onProgress?.call(stage);
+      onTrace?.call(
+        ResearchTraceEvent(
+          station: stationIndex ?? ResearchStation.discovery,
+          chapter: chapter,
+          text: stage,
+        ),
+      );
     }
 
     progress('🧭 تحليل الموضوع وتفكيك الأسئلة البحثية...');
@@ -1048,7 +1066,59 @@ class ResearchService {
         protocolStats: collection.stats,
       );
     }
-    progress('🕳️ فحص الفجوات والتعارضات: ${assessment.gaps.length} فجوة');
+    // Station 1 — Domain Gatekeeper Agent. Retrieved abstracts are screened
+    // against the actual research field so out-of-domain papers (clinical or
+    // medical records inside a mathematics/engineering topic) are dropped
+    // before a single section is written.
+    if (isAcademicHigh && collection.cards.length >= 3) {
+      progress(
+        reportIsEnglish
+            ? '🛡️ Station 1 — Domain Gatekeeper: screening ${collection.cards.length} sources against the research field...'
+            : '🛡️ المحطة 1 — وكيل تنقية وتصنيف المصادر: فحص ${collection.cards.length} مصدرًا مقابل مجال البحث...',
+        stationIndex: ResearchStation.discovery,
+      );
+      final gatekeeper = await const DomainGatekeeperAgent().screen(
+        topic: subject,
+        cards: collection.cards,
+        isEnglish: reportIsEnglish,
+        complete: (system, user) => _completeWithFallback(
+          keys,
+          system: system,
+          user: user,
+          preferredProvider: keys.google.isNotEmpty
+              ? ResearchProvider.google
+              : _preferredFor(keys, 0),
+          jsonResponse: true,
+          trackHealth: false,
+          maxAttempts: 1,
+        ),
+      );
+      if (gatekeeper.applied && gatekeeper.removed > 0) {
+        progress(
+          reportIsEnglish
+              ? '🧹 Domain Gatekeeper removed ${gatekeeper.removed} out-of-domain source(s); ${gatekeeper.cards.length} remain.'
+              : '🧹 استبعد وكيل التخصص ${gatekeeper.removed} مصدرًا خارج مجال البحث؛ المتبقي ${gatekeeper.cards.length}.',
+          stationIndex: ResearchStation.discovery,
+        );
+        collection = EvidenceCollection(
+          cards: gatekeeper.cards,
+          errors: collection.errors,
+          queries: collection.queries,
+          stats: collection.stats,
+        );
+        assessment = _evaluator.assess(
+          cards: collection.cards,
+          questions: questions,
+          targetCards: targetCards,
+          academic: path == ResearchPath.academic,
+        );
+      }
+    }
+    cancellation?.throwIfCancelled();
+    progress(
+      '🕳️ فحص الفجوات والتعارضات: ${assessment.gaps.length} فجوة',
+      stationIndex: ResearchStation.contract,
+    );
     final plan = await _planner.build(
       topic: subject,
       pathName: path.name,
@@ -1133,6 +1203,8 @@ class ResearchService {
     bool allowRecoveryPass = true,
     void Function(String stage)? onProgress,
     void Function(List<Map<String, dynamic>> chapters)? onChaptersUpdate,
+    void Function(ResearchTraceEvent event)? onTrace,
+    ResearchCancellation? cancellation,
   }) async {
     _ensureKeys(keys);
     _beginRun();
@@ -1144,9 +1216,16 @@ class ResearchService {
       );
     }
     final log = <String>[];
-    void progress(String stage) {
+    void progress(String stage, {int? stationIndex, int chapter = 0}) {
       log.add(stage);
       onProgress?.call(stage);
+      onTrace?.call(
+        ResearchTraceEvent(
+          station: stationIndex ?? ResearchStation.writing,
+          chapter: chapter,
+          text: stage,
+        ),
+      );
     }
 
     final strictAcademicReferences =
@@ -1259,6 +1338,55 @@ class ResearchService {
     final isAcademicHigh =
         path == ResearchPath.academic && depth == ResearchDepth.high;
     final isEnglishReport = detectReportLanguage(prompt) == 'en';
+    // Station 2 — Contract Architect Agent. One structured contract (symbol
+    // dictionary, approved mathematical form, exclusive per-section scope and
+    // citation allow-list) is locked BEFORE any section is written, so the
+    // parallel writers can never duplicate a derivation or drift apart.
+    var modelContract = ModelContract.empty;
+    if (isAcademicHigh) {
+      progress(
+        isEnglishReport
+            ? '📜 Station 2 — Contract Architect: locking symbols, form and exclusive section scopes...'
+            : '📜 المحطة 2 — مهندس البنية والعقد: تثبيت قاموس الرموز والصيغة الرياضية والنطاق الحصري لكل فصل...',
+        stationIndex: ResearchStation.contract,
+      );
+      modelContract = await const ContractArchitectAgent().build(
+        topic: prompt,
+        chapters: working.plan.chapters,
+        cards: cards,
+        isEnglish: isEnglishReport,
+        complete: (system, user) => _completeWithFallback(
+          keys,
+          system: system,
+          user: user,
+          preferredProvider: _preferredFor(keys, 0),
+          jsonResponse: true,
+          trackHealth: false,
+          maxAttempts: 1,
+        ),
+      );
+      progress(
+        isEnglishReport
+            ? '🔒 Model contract locked: form=${modelContract.modelForm}, '
+                  '${modelContract.symbols.length} symbols, '
+                  '${modelContract.scopes.length} exclusive section scopes'
+                  '${modelContract.generatedByModel ? '' : ' (deterministic fallback)'}.'
+            : '🔒 قُفل عقد النموذج: الصيغة ${modelContract.modelForm}، '
+                  '${modelContract.symbols.length} رمزًا، '
+                  '${modelContract.scopes.length} نطاقًا حصريًا للفصول'
+                  '${modelContract.generatedByModel ? '' : ' (نسخة حتمية احتياطية)'}.',
+        stationIndex: ResearchStation.contract,
+      );
+      for (final scope in modelContract.scopes.take(chapterCount)) {
+        progress(
+          isEnglishReport
+              ? '• Section ${scope.chapter} scope: ${scope.scope.replaceAll('\n', ' / ')} — citations ${scope.citations.map((id) => '[$id]').join(', ')}'
+              : '• نطاق الفصل ${scope.chapter}: ${scope.scope.replaceAll('\n', ' / ')} — المراجع المسموحة ${scope.citations.map((id) => '[$id]').join('، ')}',
+          stationIndex: ResearchStation.contract,
+          chapter: scope.chapter,
+        );
+      }
+    }
     final evidenceMatrix = isAcademicHigh
         ? const EvidenceMatrixBuilder().build(
             plan: working.plan,
@@ -1350,6 +1478,28 @@ class ResearchService {
       return math.max(2, math.min(perChapter, 6));
     }
 
+    final approvedCitationNumbers = [
+      for (final card in cards) card.number,
+    ];
+
+    /// Citation allow-list of one section, taken from the locked contract and
+    /// widened only when it cannot satisfy the minimum citation density.
+    List<int> allowedCitationsFor(int index) {
+      final required = minCitationsFor(index);
+      final scope = modelContract.scopeFor(index + 1);
+      var allowed = scope?.citations ?? const <int>[];
+      if (allowed.isEmpty) allowed = approvedCitationNumbers;
+      if (allowed.length < required) {
+        final merged = <int>{...allowed};
+        for (final number in approvedCitationNumbers) {
+          if (merged.length >= required) break;
+          merged.add(number);
+        }
+        allowed = merged.toList(growable: false)..sort();
+      }
+      return allowed;
+    }
+
     Future<void> runChapter(int index, {bool recovery = false}) async {
       if (onlyChapterIndices != null && !onlyChapterIndices.contains(index)) {
         return;
@@ -1358,6 +1508,12 @@ class ResearchService {
         drafts[index] = existingDrafts[index];
         return;
       }
+      if (cancellation?.isCancelled == true) {
+        chapterStates[index]['status'] = 'queued';
+        emitChapters();
+        return;
+      }
+      final codeIndex = chapterCount >= 11 ? 9 : 5;
       final chapter = working.plan.chapters[index];
       final previousProvider =
           chapterStates[index]['provider'] as String? ?? '';
@@ -1380,7 +1536,7 @@ class ResearchService {
       );
       try {
         final structuralEquation =
-            isAcademicHigh && index == (chapterCount >= 11 ? 9 : 5)
+            isAcademicHigh && index == codeIndex
             ? (canonicalContract.isComplete
                   ? [
                       canonicalContract.observationEquation,
@@ -1392,7 +1548,27 @@ class ResearchService {
                       isEnglish: isEnglishReport,
                     ))
             : '';
-        var text = await _writeChapter(
+        // A stop request must release a stalled provider immediately instead of
+        // waiting for the per-chapter timeout.
+        Future<String> guarded(Future<String> future) {
+          final token = cancellation;
+          if (token == null) return future;
+          if (token.isCancelled) {
+            return Future<String>.error(const ResearchCancelledException());
+          }
+          return Future.any<String>([
+            future,
+            token.whenCancelled.then<String>(
+              (_) => throw const ResearchCancelledException(),
+            ),
+          ]);
+        }
+
+        Future<String> writeSection({
+          String? feedback,
+          Duration? timeout,
+          ResearchProvider? provider,
+        }) => _writeChapter(
           topic: prompt,
           chapter: chapter,
           cards: working.cardsFor(chapter),
@@ -1416,15 +1592,53 @@ class ResearchService {
           minCitations: minCitationsFor(index),
           canonicalContract: canonicalContract,
           structuralEquation: structuralEquation,
-          preferredProviderOverride: recovery ? preferred : null,
-          timeout: recovery ? _recoveryChapterTimeout : null,
-          onStage: progress,
+          modelContract: modelContract,
+          allowedCitations: allowedCitationsFor(index),
+          pythonSkeleton: isAcademicHigh && index == codeIndex
+              ? const PythonSkeletonBuilder().skeleton(
+                  contract: modelContract,
+                  isEnglish: isEnglishReport,
+                  chapterNumber: index + 1,
+                  title: chapter.title,
+                )
+              : null,
+          revisionFeedback: feedback,
+          preferredProviderOverride: recovery ? preferred : provider,
+          timeout: recovery ? _recoveryChapterTimeout : timeout,
+          onStage: (stage) =>
+              progress(stage, chapter: index + 1, stationIndex: ResearchStation.writing),
           onProviderUsed: (key) {
             chapterStates[index]['provider'] = _providerName(key);
             emitChapters();
           },
         );
-        if (isAcademicHigh && index == (chapterCount >= 11 ? 9 : 5)) {
+        var text = await guarded(writeSection());
+        // Station 3 — the independent code engineer only fills the Python
+        // skeleton; a non-compliant answer is replaced by the guaranteed
+        // skeleton so the PyMC data-flow gate passes on the first attempt.
+        if (isAcademicHigh && index == codeIndex) {
+          final compliant = const PythonSkeletonBuilder().ensureCompliant(
+            chapterText: text,
+            contract: modelContract,
+            sectionTwo: drafts[1] ?? '',
+            sectionThree: drafts[2] ?? '',
+            isEnglish: isEnglishReport,
+            allowedCitations: allowedCitationsFor(index),
+            chapterNumber: index + 1,
+            title: chapter.title,
+          );
+          if (compliant != text) {
+            progress(
+              isEnglishReport
+                  ? '🧱 Section 10 code normalised onto the locked PyMC skeleton '
+                        '(scan + F_mat + Q_cov + R_mat + sigma_e).'
+                  : '🧱 ثُبّت كود الفصل 10 على الهيكل العظمي المعتمد '
+                        '(scan + F_mat + Q_cov + R_mat + sigma_e).',
+              stationIndex: ResearchStation.writing,
+              chapter: index + 1,
+            );
+          }
+          text = compliant;
           final equationAudit = const AcademicIntegrityValidator()
               .auditEquationCode(
                 sectionTwo: drafts[1] ?? '',
@@ -1436,40 +1650,12 @@ class ResearchService {
               isEnglishReport
                   ? 'Section 10 failed the deterministic equation↔code audit — regenerating once with the error feedback...'
                   : 'فشل القسم العاشر في تدقيق المعادلات↔الشفرة — إعادة التوليد مرة واحدة مع تمرير الخطأ...',
+              stationIndex: ResearchStation.writing,
+              chapter: index + 1,
             );
             healedChapters.add(index);
-            text = await _writeChapter(
-              topic: prompt,
-              chapter: chapter,
-              cards: working.cardsFor(chapter),
-              keys: chapterKeys,
-              index: index,
-              total: chapterCount,
-              path: path,
-              depth: depth,
-              match: working.curriculum,
-              minWords: minWordsForChapter(
-                chapterIndex: index,
-                chapterCount: chapterCount,
-                perChapterMin: perChapterMin,
-              ),
-              maxWords: perChapterMax,
-              planTitles: working.plan.chapters
-                  .map((c) => c.title)
-                  .toList(growable: false),
-              notationContract: notationContract,
-              evidenceMatrix: evidenceMatrixBlock,
-              minCitations: minCitationsFor(index),
-              canonicalContract: canonicalContract,
-              structuralEquation: structuralEquation,
-              revisionFeedback: equationAudit.issues.join('; '),
-              preferredProviderOverride: recovery ? preferred : null,
-              timeout: recovery ? _recoveryChapterTimeout : null,
-              onStage: progress,
-              onProviderUsed: (key) {
-                chapterStates[index]['provider'] = _providerName(key);
-                emitChapters();
-              },
+            text = await guarded(
+              writeSection(feedback: equationAudit.issues.join('; ')),
             );
             final recheck = const AcademicIntegrityValidator()
                 .auditEquationCode(
@@ -1482,8 +1668,26 @@ class ResearchService {
                 isEnglishReport
                     ? 'Equation↔code audit still failing: ${recheck.issues.join('; ')}'
                     : 'لا يزال تدقيق المعادلات↔الشفرة فاشلًا: ${recheck.issues.join('؛ ')}',
+                stationIndex: ResearchStation.writing,
+                chapter: index + 1,
               );
             }
+          }
+        }
+        // Station 4 — zero-LLM deterministic compile of this section.
+        if (isAcademicHigh) {
+          final compiled = const DeterministicResearchCompiler().compileChapter(
+            chapterText: text,
+            allowedCitations: approvedCitationNumbers,
+            isEnglish: isEnglishReport,
+          );
+          text = compiled.text;
+          for (final repair in compiled.repairs) {
+            progress(
+              repair,
+              stationIndex: ResearchStation.audit,
+              chapter: index + 1,
+            );
           }
         }
         drafts[index] = text;
@@ -1501,6 +1705,19 @@ class ResearchService {
           isEnglishReport
               ? 'Completed Section ${index + 1}: ${chapter.title} ($words words)'
               : 'اكتمل المحور ${index + 1}: ${chapter.title} ($words كلمة)',
+          stationIndex: ResearchStation.writing,
+          chapter: index + 1,
+        );
+      } on ResearchCancelledException {
+        chapterStates[index]['status'] = 'queued';
+        chapterStates[index].remove('error');
+        emitChapters();
+        progress(
+          isEnglishReport
+              ? 'Section ${index + 1} released by the stop request.'
+              : 'أُفرج عن المحور ${index + 1} بسبب إيقاف البحث.',
+          stationIndex: ResearchStation.writing,
+          chapter: index + 1,
         );
       } on Object catch (error) {
         lastChapterError = error;
@@ -1509,6 +1726,8 @@ class ResearchService {
         emitChapters();
         progress(
           'تعذر إكمال المحور ${index + 1} (${chapter.title}) — سيتم الحفاظ على الفصول المكتملة.',
+          stationIndex: ResearchStation.writing,
+          chapter: index + 1,
         );
       }
     }
@@ -1541,6 +1760,22 @@ class ResearchService {
           drafts[1] ?? '',
           isEnglish: isEnglishReport,
         );
+        // The contract form must match the equation Section 2 actually locked,
+        // otherwise the Section 10 skeleton would declare a different
+        // structure and fail the deterministic equation↔code audit.
+        final detectedForm = AcademicIntegrityValidator.detectModelStructure(
+          drafts[1] ?? '',
+        );
+        if (detectedForm != 'unknown' &&
+            detectedForm != modelContract.modelForm) {
+          modelContract = modelContract.copyWith(modelForm: detectedForm);
+          progress(
+            isEnglishReport
+                ? '🔗 Model contract form aligned with Section 2 ($detectedForm).'
+                : '🔗 وُوفّقت صيغة عقد النموذج مع القسم الثاني ($detectedForm).',
+            stationIndex: ResearchStation.contract,
+          );
+        }
         if (canonicalContract.isComplete) {
           progress(
             isEnglishReport
@@ -1556,6 +1791,7 @@ class ResearchService {
       // Phase 2: write remaining chapters (Sections 3–11) in parallel batches of up to 3.
       const batchSize = 3;
       for (var start = 2; start < chapterCount; start += batchSize) {
+        if (cancellation?.isCancelled == true) break;
         final end = (start + batchSize).clamp(0, chapterCount);
         final batchIndices = [for (var i = start; i < end; i++) i];
         final rangeLabel = batchIndices.length == 1
@@ -1581,8 +1817,17 @@ class ResearchService {
         if (drafts[i] == null || drafts[i]!.trim().isEmpty) i,
     ];
 
+    final stopped = cancellation?.isCancelled == true;
+    if (stopped) {
+      progress(
+        isEnglishReport
+            ? '⏹️ Research stopped on request — keeping every completed section.'
+            : '⏹️ أُوقف البحث بطلب منك — يجري الاحتفاظ بكل فصل مكتمل.',
+        stationIndex: ResearchStation.writing,
+      );
+    }
     var missing = missingChapterIndexes();
-    if (isAcademicHigh && allowRecoveryPass && missing.isNotEmpty) {
+    if (isAcademicHigh && allowRecoveryPass && missing.isNotEmpty && !stopped) {
       progress(
         isEnglishReport
             ? 'Auto-recovery pass: retrying ${missing.length} unfinished section(s) on a different provider...'
@@ -1696,7 +1941,68 @@ class ResearchService {
                     '${defects.join('; ')}'
               : '🩹 إصلاح ذاتي قبل التصدير للقسم ${index + 1}: '
                     '${defects.join('؛ ')}',
+          stationIndex: ResearchStation.audit,
+          chapter: index + 1,
         );
+        // Station 5 — Micro-Patcher: repair only the affected lines of the
+        // defective section in one short cycle instead of regenerating it.
+        try {
+          final patched = await const MicroPatcher().patch(
+            chapterText: draft,
+            defects: defects,
+            isEnglish: isEnglishReport,
+            complete: (system, user) => _completeWithFallback(
+              _chapterKeys(keys, index + chapterCount),
+              system: system,
+              user: user,
+              preferredProvider: _recoveryProviderFor(
+                keys,
+                index,
+                failedProvider: chapterStates[index]['provider'] as String? ?? '',
+              ),
+              maxAttempts: 1,
+              trackHealth: false,
+            ),
+          );
+          if (patched != null) {
+            var candidate = patched;
+            if (index == (chapterCount >= 11 ? 9 : 5)) {
+              candidate = const PythonSkeletonBuilder().ensureCompliant(
+                chapterText: candidate,
+                contract: modelContract,
+                sectionTwo: drafts[1] ?? '',
+                sectionThree: drafts[2] ?? '',
+                isEnglish: isEnglishReport,
+                allowedCitations: allowedCitationsFor(index),
+              );
+            }
+            if (scanChapter(index, candidate).isEmpty) {
+              healedChapters.add(index);
+              drafts[index] = candidate;
+              chapterStates[index]['words'] = candidate
+                  .trim()
+                  .split(RegExp(r'\s+'))
+                  .where((w) => w.isNotEmpty)
+                  .length;
+              chapterStates[index]['preview'] = _extractChapterPreview(candidate);
+              chapterStates[index]['status'] = 'done';
+              chapterStates[index].remove('defects');
+              emitChapters();
+              progress(
+                isEnglishReport
+                    ? '🩹 Micro-Patcher repaired Section ${index + 1} locally '
+                          '(affected lines only).'
+                    : '🩹 أصلح المُصلح الجراحي القسم ${index + 1} موضعيًا '
+                          '(الأسطر المتأثرة فقط).',
+                stationIndex: ResearchStation.audit,
+                chapter: index + 1,
+              );
+              continue;
+            }
+          }
+        } on Object {
+          // Fall through to the single full regeneration below.
+        }
         final structuralEquation = index == (chapterCount >= 11 ? 9 : 5)
             ? (canonicalContract.isComplete
                   ? [
@@ -1744,15 +2050,33 @@ class ResearchService {
             },
           );
           healedChapters.add(index);
-          if (healed.trim().isNotEmpty) {
-            drafts[index] = healed;
-            chapterStates[index]['words'] = healed
+          var healedText = healed;
+          if (index == (chapterCount >= 11 ? 9 : 5)) {
+            healedText = const PythonSkeletonBuilder().ensureCompliant(
+              chapterText: healedText,
+              contract: modelContract,
+              sectionTwo: drafts[1] ?? '',
+              sectionThree: drafts[2] ?? '',
+              isEnglish: isEnglishReport,
+              allowedCitations: allowedCitationsFor(index),
+            );
+          }
+          if (isAcademicHigh) {
+            healedText = const DeterministicResearchCompiler().compileChapter(
+              chapterText: healedText,
+              allowedCitations: approvedCitationNumbers,
+              isEnglish: isEnglishReport,
+            ).text;
+          }
+          if (healedText.trim().isNotEmpty) {
+            drafts[index] = healedText;
+            chapterStates[index]['words'] = healedText
                 .trim()
                 .split(RegExp(r'\s+'))
                 .where((w) => w.isNotEmpty)
                 .length;
-            chapterStates[index]['preview'] = _extractChapterPreview(healed);
-            final residual = scanChapter(index, healed);
+            chapterStates[index]['preview'] = _extractChapterPreview(healedText);
+            final residual = scanChapter(index, healedText);
             if (residual.isNotEmpty) {
               unresolvedChapterDefects[index] = residual;
               chapterStates[index]['defects'] = residual;
@@ -1799,15 +2123,23 @@ class ResearchService {
       );
     }
 
-    progress('🧐 المراجعة العلمية وربط الفصول وحذف التكرار...');
+    progress(
+      '🧐 المراجعة العلمية وربط الفصول وحذف التكرار...',
+      stationIndex: ResearchStation.audit,
+    );
     final outcome = _reviewer.assemble(
       topic: prompt,
       plan: working.plan,
       drafts: completedDrafts,
       cards: cards,
     );
-    outcome.notes.forEach(progress);
-    progress('📚 توليد قائمة المصادر والمراجع الموثقة برمجيًا...');
+    for (final note in outcome.notes) {
+      progress(note, stationIndex: ResearchStation.audit);
+    }
+    progress(
+      '📚 توليد قائمة المصادر والمراجع الموثقة برمجيًا...',
+      stationIndex: ResearchStation.audit,
+    );
     final resolvedSources = _sourcesFromCards(cards);
     final drawer = ResearchEvidenceDrawer(cards);
     var text = outcome.text;
@@ -1817,6 +2149,7 @@ class ResearchService {
         isEnglishReport
             ? 'Peer-Review & Integrity Audit (math, methods, code, citations)...'
             : '🔬 التحكيم العلمي وتدقيق النزاهة والمراجع...',
+        stationIndex: ResearchStation.audit,
       );
       final chapterFailures = [
         for (final entry in unresolvedChapterDefects.entries)
@@ -1852,6 +2185,29 @@ class ResearchService {
     }
     // Pinned bibliography: always the very last section, after Appendix C.
     text = drawer.appendReferences(text, stripExisting: false);
+    // Station 4 — the zero-LLM deterministic compiler runs last, after writing
+    // and right before export: it repairs citation markers, unifies the section
+    // numbering/TOC/appendix labels and cleans any LaTeX residue.
+    if (isAcademicHigh) {
+      final compiled = const DeterministicResearchCompiler().compileDocument(
+        document: text,
+        chapterCount: chapterCount,
+        isEnglish: isEnglishReport,
+        allowedCitations: approvedCitationNumbers,
+      );
+      text = compiled.text;
+      for (final repair in compiled.repairs) {
+        progress(repair, stationIndex: ResearchStation.audit);
+      }
+      progress(
+        isEnglishReport
+            ? '🧽 Station 4 — deterministic compiler finished '
+                  '(${compiled.repairs.length} repair group(s)).'
+            : '🧽 المحطة 4 — الحارس الحتمي أنهى التصحيح '
+                  '(${compiled.repairs.length} مجموعة إصلاح).',
+        stationIndex: ResearchStation.audit,
+      );
+    }
     final recovery = missing.isEmpty
         ? null
         : ResearchRecoveryState(
@@ -1902,6 +2258,8 @@ class ResearchService {
     ResearchPackage? package,
     void Function(String stage)? onProgress,
     void Function(List<Map<String, dynamic>> chapters)? onChaptersUpdate,
+    void Function(ResearchTraceEvent event)? onTrace,
+    ResearchCancellation? cancellation,
   }) async {
     final missing = <int>{
       for (final chapter in missingChapters)
@@ -1929,6 +2287,8 @@ class ResearchService {
       onlyChapterIndices: missing,
       onProgress: onProgress,
       onChaptersUpdate: onChaptersUpdate,
+      onTrace: onTrace,
+      cancellation: cancellation,
     );
   }
 
@@ -2174,6 +2534,9 @@ class ResearchService {
     CanonicalEquationContract canonicalContract =
         CanonicalEquationContract.empty,
     String structuralEquation = '',
+    ModelContract modelContract = ModelContract.empty,
+    List<int> allowedCitations = const [],
+    String? pythonSkeleton,
     String? revisionFeedback,
     ResearchProvider? preferredProviderOverride,
     Duration? timeout,
@@ -2221,6 +2584,16 @@ class ResearchService {
         isEnglish
             ? 'UNIFIED NOTATION & TERMINOLOGY CONTRACT (MUST FOLLOW EXACTLY):\n$notationContract'
             : 'ميثاق الرموز والمصطلحات الموحّد (التزم به حرفيًا في كامل الفصل):\n$notationContract',
+      if (isAcademicHigh && modelContract.isUsable)
+        modelContract.toPromptBlock(chapter: index + 1, isEnglish: isEnglish),
+      if (isAcademicHigh &&
+          allowedCitations.isNotEmpty &&
+          !modelContract.isUsable)
+        isEnglish
+            ? 'ALLOWED CITATION IDS FOR THIS SECTION ONLY: '
+                  '${allowedCitations.map((id) => '[$id]').join(', ')}'
+            : 'أرقام المراجع المسموحة لهذا الفصل فقط: '
+                  '${allowedCitations.map((id) => '[$id]').join('، ')}',
       if (isAcademicHigh && evidenceMatrix.trim().isNotEmpty)
         isEnglish
             ? 'EVIDENCE & VERIFICATION MATRIX (map claims to these exact [k] only):\n$evidenceMatrix'
@@ -2255,6 +2628,20 @@ class ResearchService {
         _antiFabricationProtocol(isEnglish),
       if (isAcademicHigh && index == codeIndex)
         _equationCodeLock(structuralEquation, isEnglish),
+      if (isAcademicHigh && index == codeIndex && pythonSkeleton != null)
+        isEnglish
+            ? 'PRE-BUILT PYTHON SKELETON — COMPLETE IT, DO NOT RESTRUCTURE IT:\n'
+                  'Start the section with this fenced block and keep every '
+                  'declared name (SEED = 42, F_mat, Q_cov, R_mat, sigma_e, '
+                  'step, and pytensor.scan called inside pm.Model()). Fill in '
+                  'only the model mathematics that the contract requires.\n\n'
+                  '$pythonSkeleton'
+            : 'هيكل Python جاهز — أكمله ولا تُعد هيكلته:\n'
+                  'ابدأ الفصل بهذه الكتلة المسوّرة مع الحفاظ على كل اسم معرّف '
+                  '(SEED = 42 و F_mat و Q_cov و R_mat و sigma_e و step '
+                  'و pytensor.scan المستدعاة داخل pm.Model()). املأ فقط منطق '
+                  'النموذج الرياضي المطلوب في العقد.\n\n'
+                  '$pythonSkeleton',
       if (isAcademicHigh &&
           revisionFeedback != null &&
           revisionFeedback.trim().isNotEmpty)

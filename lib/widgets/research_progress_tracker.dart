@@ -3,17 +3,27 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-/// Upgraded Google Deep Research-style live progress tracker used across ALL
-/// research modes (`School` + `Academic LOW/MID/HIGH`).
+import '../models/research_mission.dart';
+
+/// The single unified live mission card for every research mode
+/// (`School` + `Academic LOW/MID/HIGH`).
+///
+/// Everything the run produces — the five pipeline stations, the eleven
+/// sections, the timestamped behind-the-scenes trace and the stop control —
+/// lives inside this one card. There is no separate live-log box below it.
 class ResearchProgressTracker extends StatefulWidget {
   final bool isRunning;
   final String status;
   final List<String> log;
   final List<Map> chapters;
   final int? startedAtMs;
+  final int? finishedAtMs;
   final ColorScheme colorScheme;
   final bool isAcademicHigh;
+  final String phase;
+  final List<Map<String, dynamic>> trace;
   final VoidCallback? onRetryRemaining;
+  final VoidCallback? onStop;
   final List<int> missingChapters;
 
   const ResearchProgressTracker({
@@ -24,8 +34,12 @@ class ResearchProgressTracker extends StatefulWidget {
     required this.chapters,
     required this.startedAtMs,
     required this.colorScheme,
+    this.finishedAtMs,
     this.isAcademicHigh = false,
+    this.phase = '',
+    this.trace = const [],
     this.onRetryRemaining,
+    this.onStop,
     this.missingChapters = const [],
   });
 
@@ -40,7 +54,12 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
   late final AnimationController _pulseController;
   late final AnimationController _spinController;
   late final AnimationController _entranceController;
+  final Set<int> _expandedStations = {};
+  final Set<int> _expandedChapters = {};
+  final Set<int> _autoOpenedChapters = {};
   Timer? _elapsedTimer;
+  int _lastActiveStation = -1;
+  int _lastActiveChapter = -1;
 
   @override
   void initState() {
@@ -58,10 +77,8 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
       vsync: this,
       duration: const Duration(milliseconds: 380),
     )..forward();
-
-    if (widget.isRunning) {
-      _startLiveAnimations();
-    }
+    _syncAutoExpansion();
+    if (widget.isRunning) _startLiveAnimations();
   }
 
   void _startLiveAnimations() {
@@ -85,11 +102,12 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.isRunning && !widget.isRunning) {
       _stopLiveAnimations();
-      _expanded = false;
+      _expanded = widget.phase == 'partial' && widget.missingChapters.isNotEmpty;
     } else if (!oldWidget.isRunning && widget.isRunning) {
       _expanded = true;
       _startLiveAnimations();
     }
+    _syncAutoExpansion();
   }
 
   @override
@@ -101,88 +119,149 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
     super.dispose();
   }
 
+  // ---------------------------------------------------------------------------
+  // Derived state
+  // ---------------------------------------------------------------------------
+
+  int get _activeStation {
+    if (!widget.isRunning) return ResearchStation.delivery;
+    if (widget.trace.isNotEmpty) {
+      final last = widget.trace.last['s'];
+      return last is num
+          ? last.toInt().clamp(0, ResearchStation.count - 1)
+          : researchStationForStatus(widget.status);
+    }
+    if (widget.chapters.any((chapter) => chapter['status'] == 'writing')) {
+      return ResearchStation.writing;
+    }
+    return researchStationForStatus(widget.status);
+  }
+
+  int get _activeChapter {
+    for (var index = widget.chapters.length - 1; index >= 0; index--) {
+      if (widget.chapters[index]['status'] == 'writing') return index + 1;
+    }
+    return -1;
+  }
+
+  /// Opens the station/chapter that is running right now without ever closing a
+  /// list the user opened by hand.
+  void _syncAutoExpansion() {
+    if (!widget.isRunning) return;
+    final station = _activeStation;
+    if (station != _lastActiveStation) {
+      _lastActiveStation = station;
+      _expandedStations.add(station);
+    }
+    final chapter = _activeChapter;
+    if (chapter != _lastActiveChapter) {
+      _lastActiveChapter = chapter;
+      if (chapter > 0 && _autoOpenedChapters.add(chapter)) {
+        _expandedChapters.add(chapter);
+      }
+    }
+  }
+
   String _formatElapsed() {
     final start = widget.startedAtMs;
-    if (start == null) return '00:00';
-    final elapsed = DateTime.now().difference(
-      DateTime.fromMillisecondsSinceEpoch(start),
-    );
-    final totalSecs = elapsed.inSeconds.clamp(0, 35999);
-    final mins = (totalSecs ~/ 60).toString().padLeft(2, '0');
-    final secs = (totalSecs % 60).toString().padLeft(2, '0');
-    return '$mins:$secs';
+    if (start == null) return '';
+    final stop = widget.finishedAtMs;
+    final end = widget.isRunning
+        ? DateTime.now().millisecondsSinceEpoch
+        : (stop ?? DateTime.now().millisecondsSinceEpoch);
+    final seconds = ((end - start) ~/ 1000).clamp(0, 35999);
+    final mins = (seconds ~/ 60).toString().padLeft(2, '0');
+    return '$mins:${(seconds % 60).toString().padLeft(2, '0')}';
   }
 
-  int _activeStageIndex() {
-    if (!widget.isRunning) return 4;
-    final s = widget.status.toLowerCase();
-    if (s.contains('pdf') ||
-        s.contains('وثيقة') ||
-        s.contains('تنسيق') ||
-        s.contains('توليد وتنسيق')) {
-      return 4;
-    }
-    if (s.contains('التحكيم') ||
-        s.contains('تدقيق النزاهة') ||
-        s.contains('المصادر والمراجع') ||
-        s.contains('peer-review') ||
-        s.contains('integrity audit') ||
-        s.contains('audit')) {
-      return 3;
-    }
-    if (widget.chapters.isNotEmpty ||
-        s.contains('صياغة المحور') ||
-        s.contains('كتابة') ||
-        s.contains('ميثاق الرموز') ||
-        s.contains('مصفوفة الأدلة') ||
-        s.contains('evidence & verification matrix')) {
-      return 2;
-    }
-    if (s.contains('خطة') || s.contains('فجوات') || s.contains('plan')) {
-      return 1;
-    }
-    return 0;
+  int get _total {
+    if (widget.chapters.isNotEmpty) return widget.chapters.length;
+    if (widget.missingChapters.isEmpty) return 0;
+    return widget.missingChapters.reduce(math.max);
   }
 
-  double _computeProgressValue(int activeStage, int doneCount, int total) {
-    if (!widget.isRunning) return 1.0;
-    return switch (activeStage) {
-      0 => 0.12,
-      1 => 0.26,
-      2 => total > 0 ? 0.32 + (doneCount / total) * 0.48 : 0.55,
-      3 => 0.90,
-      4 => 0.96,
-      _ => 1.0,
+  int get _doneCount => widget.chapters
+      .where(
+        (chapter) =>
+            chapter['status'] == 'done' || chapter['status'] == 'review',
+      )
+      .length;
+
+  int get _failedCount => widget.chapters
+      .where((chapter) => chapter['status'] == 'failed')
+      .length;
+
+  int get _unresolvedCount {
+    final total = _total;
+    if (total == 0) return _failedCount;
+    final missing = math.max(_failedCount, widget.missingChapters.length);
+    return math.max(missing, total - _doneCount);
+  }
+
+  double get _progressValue {
+    if (!widget.isRunning) {
+      if (widget.phase == 'completed' ||
+          (_total > 0 && _unresolvedCount == 0)) {
+        return 1.0;
+      }
+      if (_total == 0) {
+        return widget.phase == 'stopped' || widget.phase == 'failed' ? 0.0 : 0.99;
+      }
+      return (_doneCount / _total).clamp(0.0, 1.0);
+    }
+    final total = _total;
+    return switch (_activeStation) {
+      ResearchStation.discovery => 0.12,
+      ResearchStation.contract => 0.26,
+      ResearchStation.writing =>
+        total > 0 ? 0.32 + (_doneCount / total) * 0.48 : 0.55,
+      ResearchStation.audit => 0.90,
+      _ => 0.97,
     };
   }
+
+  int get _percent => (_progressValue * 100).round().clamp(0, 100);
+
+  /// Station grouped trace lines. Runs persisted before structured trace events
+  /// existed fall back to the legacy progress log.
+  Map<int, List<Map<String, dynamic>>> get _stationTrace {
+    final grouped = <int, List<Map<String, dynamic>>>{};
+    if (widget.trace.isNotEmpty) {
+      for (final event in widget.trace) {
+        if (event['c'] is num && (event['c'] as num).toInt() > 0) continue;
+        final raw = event['s'];
+        final station = raw is num
+            ? raw.toInt().clamp(0, ResearchStation.count - 1)
+            : researchStationForStatus(event['x']?.toString() ?? '');
+        grouped.putIfAbsent(station, () => []).add(event);
+      }
+      return grouped;
+    }
+    for (final entry in widget.log) {
+      final station = researchStationForStatus(entry);
+      grouped
+          .putIfAbsent(station, () => [])
+          .add({'t': 0, 's': station, 'c': 0, 'x': entry});
+    }
+    return grouped;
+  }
+
+  List<Map<String, dynamic>> _chapterTrace(int chapter) {
+    if (widget.trace.isEmpty) return const [];
+    return [
+      for (final event in widget.trace)
+        if (event['c'] is num && (event['c'] as num).toInt() == chapter) event,
+    ];
+  }
+
+  // ---------------------------------------------------------------------------
+  // Build
+  // ---------------------------------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
     final cs = widget.colorScheme;
-    // `review` chapters were written but still fail an integrity gate, so they
-    // count as written while keeping their warning icon.
-    final doneCount = widget.chapters
-        .where((c) => c['status'] == 'done' || c['status'] == 'review')
-        .length;
-    final failedInStates = widget.chapters
-        .where((c) => c['status'] == 'failed')
-        .length;
-    final total = widget.chapters.isNotEmpty
-        ? widget.chapters.length
-        : widget.missingChapters.isEmpty
-        ? 0
-        : widget.missingChapters.reduce(math.max);
-    final missingCount = math.max(
-      failedInStates,
-      widget.missingChapters.length,
-    );
-    final failedCount = total > 0
-        ? math.max(missingCount, total - doneCount)
-        : missingCount;
-    final activeStage = _activeStageIndex();
-    final progressValue = _computeProgressValue(activeStage, doneCount, total);
-    final percent = (progressValue * 100).round().clamp(0, 100);
-
+    final collapsed = !widget.isRunning && !_expanded;
     return SlideTransition(
       position: Tween<Offset>(
         begin: const Offset(0, 0.06),
@@ -196,37 +275,29 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
           duration: const Duration(milliseconds: 300),
           switchInCurve: Curves.easeOutCubic,
           switchOutCurve: Curves.easeInCubic,
-          child: (!widget.isRunning && !_expanded)
-              ? _buildCollapsedSummary(cs, doneCount, total, failedCount)
-              : _buildExpandedTracker(
-                  cs,
-                  activeStage: activeStage,
-                  progressValue: progressValue,
-                  percent: percent,
-                  doneCount: doneCount,
-                  total: total,
-                ),
+          child: collapsed ? _buildCollapsedSummary(cs) : _buildMissionCard(cs),
         ),
       ),
     );
   }
 
-  Widget _buildCollapsedSummary(
-    ColorScheme cs,
-    int doneCount,
-    int total,
-    int failedCount,
-  ) {
+  bool get _stopped =>
+      widget.phase == 'stopped' || widget.phase == 'partial';
+
+  Widget _buildCollapsedSummary(ColorScheme cs) {
+    final failed = _unresolvedCount;
+    final stoppedOnly = _stopped && _total == 0;
+    final elapsed = _formatElapsed();
     return Container(
-      key: const ValueKey('tracker-collapsed'),
+      key: const ValueKey('mission-collapsed'),
       margin: const EdgeInsets.only(top: 10),
       decoration: BoxDecoration(
-        color: failedCount > 0
+        color: failed > 0
             ? cs.errorContainer.withValues(alpha: 0.35)
             : cs.primaryContainer.withValues(alpha: 0.32),
         borderRadius: BorderRadius.circular(18),
         border: Border.all(
-          color: failedCount > 0
+          color: failed > 0
               ? cs.error.withValues(alpha: 0.3)
               : cs.primary.withValues(alpha: 0.25),
         ),
@@ -242,20 +313,30 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
               child: Row(
                 children: [
                   Icon(
-                    failedCount > 0
+                    failed > 0
                         ? Icons.warning_amber_rounded
+                        : stoppedOnly
+                        ? Icons.pause_circle_filled_rounded
                         : Icons.check_circle_rounded,
                     size: 17,
-                    color: failedCount > 0 ? cs.error : Colors.green,
+                    color: failed > 0
+                        ? cs.error
+                        : stoppedOnly
+                        ? cs.tertiary
+                        : Colors.green,
                   ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      failedCount > 0
-                          ? 'تمت كتابة $doneCount من $total فصول ($failedCount غير مكتمل)'
+                      failed > 0 && _total > 0
+                          ? 'تمت كتابة $_doneCount من $_total فصول ($failed غير مكتمل)'
+                          : stoppedOnly
+                          ? 'تم إيقاف البحث بأمان — تم الاحتفاظ بالمكتمل'
                           : widget.isAcademicHigh
-                          ? 'اكتملت مراحل البحث وتوليد وثيقة PDF الأكاديمية'
-                          : 'تمت كتابة $doneCount فصول بنجاح',
+                          ? 'اكتملت محطات البحث الخمس وتوليد وثيقة الـ PDF'
+                          : _total > 0
+                          ? 'تمت كتابة $_total فصول بنجاح'
+                          : 'تمت كتابة $_doneCount فصول بنجاح',
                       style: TextStyle(
                         fontFamily: 'Cairo',
                         fontSize: 12,
@@ -264,6 +345,26 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
                       ),
                     ),
                   ),
+                  if (elapsed.isNotEmpty)
+                    Text(
+                      elapsed,
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 11,
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                  const SizedBox(width: 6),
+                  Text(
+                    '$_percent%',
+                    style: TextStyle(
+                      fontFamily: 'Cairo',
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: failed > 0 ? cs.error : cs.primary,
+                    ),
+                  ),
+                  const SizedBox(width: 2),
                   Icon(
                     Icons.keyboard_arrow_down_rounded,
                     size: 18,
@@ -273,13 +374,16 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
               ),
             ),
           ),
-          if (failedCount > 0 && widget.onRetryRemaining != null)
+          if (failed > 0 && widget.onRetryRemaining != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
               child: FilledButton.tonalIcon(
                 onPressed: widget.onRetryRemaining,
                 icon: const Icon(Icons.refresh_rounded, size: 16),
-                label: const Text('إعادة محاولة الفصول المتبقية'),
+                label: const Text(
+                  'إعادة محاولة الفصول المتبقية',
+                  style: TextStyle(fontFamily: 'Cairo', fontSize: 12),
+                ),
               ),
             ),
         ],
@@ -287,32 +391,14 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
     );
   }
 
-  Widget _buildExpandedTracker(
-    ColorScheme cs, {
-    required int activeStage,
-    required double progressValue,
-    required int percent,
-    required int doneCount,
-    required int total,
-  }) {
-    final isEnglishStatus = _isEnglishText(widget.status);
+  Widget _buildMissionCard(ColorScheme cs) {
+    final station = _activeStation;
     final stages = <String>[
-      'تحليل الإشكالية والبحث في قواعد البيانات',
-      'بناء الخطة البحثية',
-      total > 0 ? 'صياغة الفصول ($doneCount/$total)...' : 'صياغة الفصول...',
-      widget.isAcademicHigh
-          ? (isEnglishStatus
-                ? 'Peer-Review & Integrity Audit...'
-                : 'التحكيم العلمي وتدقيق النزاهة والمراجع...')
-          : 'تنسيق المراجع',
-      widget.isAcademicHigh
-          ? 'توليد وتنسيق وثيقة الـ PDF الأكاديمية'
-          : 'تنسيق الـ PDF',
+      for (var index = 0; index < ResearchStation.count; index++)
+        ResearchStation.label(index, isAcademicHigh: widget.isAcademicHigh),
     ];
-    final elapsedText = widget.isRunning ? _formatElapsed() : '';
-
     return AnimatedContainer(
-      key: const ValueKey('tracker-expanded'),
+      key: const ValueKey('mission-expanded'),
       duration: const Duration(milliseconds: 280),
       curve: Curves.easeOutCubic,
       margin: const EdgeInsets.only(top: 10),
@@ -321,7 +407,9 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
         gradient: LinearGradient(
           colors: [
             cs.surfaceContainerLow,
-            cs.primaryContainer.withValues(alpha: widget.isRunning ? 0.16 : 0.08),
+            cs.primaryContainer.withValues(
+              alpha: widget.isRunning ? 0.16 : 0.08,
+            ),
           ],
           begin: AlignmentDirectional.topStart,
           end: AlignmentDirectional.bottomEnd,
@@ -343,89 +431,10 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Header: Glowing pulsing sparkle + title + elapsed timer + %
-          Row(
-            children: [
-              _buildSparkleBadge(cs),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      widget.isRunning
-                          ? (widget.isAcademicHigh
-                                ? 'البحث الأكاديمي العميق قيد التنفيذ...'
-                                : 'جاري تنفيذ البحث العميق...')
-                          : 'ملخص تنفيذ البحث',
-                      style: TextStyle(
-                        fontFamily: 'Cairo',
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
-                        color: cs.onSurface,
-                      ),
-                    ),
-                    AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 220),
-                      child: Text(
-                        widget.status.isNotEmpty
-                            ? widget.status
-                            : stages[activeStage.clamp(0, stages.length - 1)],
-                        key: ValueKey(widget.status),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontFamily: 'Cairo',
-                          fontSize: 11,
-                          color: cs.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              if (elapsedText.isNotEmpty)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: cs.primary.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    elapsedText,
-                    style: TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: cs.primary,
-                    ),
-                  ),
-                ),
-              const SizedBox(width: 6),
-              Text(
-                '$percent%',
-                style: TextStyle(
-                  fontFamily: 'Cairo',
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  color: cs.primary,
-                ),
-              ),
-              if (!widget.isRunning)
-                IconButton(
-                  visualDensity: VisualDensity.compact,
-                  icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 18),
-                  onPressed: () => setState(() => _expanded = false),
-                ),
-            ],
-          ),
+          _buildHeader(cs, station: station, stages: stages),
           const SizedBox(height: 10),
-          // Smooth animated progress bar
           TweenAnimationBuilder<double>(
-            tween: Tween<double>(begin: 0, end: progressValue),
+            tween: Tween<double>(begin: 0, end: _progressValue),
             duration: const Duration(milliseconds: 500),
             curve: Curves.easeOutCubic,
             builder: (context, value, _) => ClipRRect(
@@ -439,177 +448,532 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
             ),
           ),
           const SizedBox(height: 12),
-          // Animated Step Timeline
-          for (var i = 0; i < stages.length; i++)
-            _buildTimelineStep(
+          for (var index = 0; index < ResearchStation.count; index++)
+            _buildStationBlock(
               cs,
-              label: stages[i],
-              isDone: i < activeStage || !widget.isRunning,
-              isActive: widget.isRunning && i == activeStage,
-              isLast: i == stages.length - 1,
+              index: index,
+              station: station,
+              isLast: index == ResearchStation.count - 1,
             ),
-          // Live Chapter rows when writing
-          if (widget.chapters.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            const Divider(height: 12),
-            for (final chapter in widget.chapters)
-              _buildChapterRow(chapter, cs),
-          ],
-          // Animated Real-Time Live Activity Box (replaces duplicate bottom lines)
-          if (widget.isRunning) ...[
-            const SizedBox(height: 10),
-            _buildLiveActivityBox(cs),
-          ],
+          if (widget.missingChapters.isNotEmpty &&
+              widget.onRetryRemaining != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: FilledButton.tonalIcon(
+                onPressed: widget.onRetryRemaining,
+                icon: const Icon(Icons.refresh_rounded, size: 16),
+                label: Text(
+                  'إعادة محاولة الفصول المتبقية (${widget.missingChapters.join('، ')})',
+                  style: const TextStyle(fontFamily: 'Cairo', fontSize: 12),
+                ),
+              ),
+            ),
         ],
       ),
     );
   }
 
-  static bool _isEnglishText(String text) {
-    final latin = RegExp(r'[A-Za-z]').allMatches(text).length;
-    final arabic = RegExp(r'[\u0600-\u06FF]').allMatches(text).length;
-    if (latin == 0 && arabic == 0) return false;
-    return latin > arabic;
-  }
-
-  static bool _isRetryNotice(String text) {
-    final lower = text.toLowerCase();
-    return text.contains('تذبذب في الشبكة') ||
-        lower.contains('retrying') ||
-        lower.contains('network');
-  }
-
-  String _liveHeadline() {
-    final activeIndices = <int>[];
-    for (var i = 0; i < widget.chapters.length; i++) {
-      if (widget.chapters[i]['status'] == 'writing') {
-        activeIndices.add(i + 1);
-      }
-    }
-    final chaptersAreEnglish = widget.chapters.any(
-      (c) => _isEnglishText(c['title'] as String? ?? ''),
-    );
-    if (activeIndices.length > 1) {
-      final first = activeIndices.first;
-      final last = activeIndices.last;
-      final label = last - first == activeIndices.length - 1
-          ? '$first–$last'
-          : activeIndices.join(', ');
-      return chaptersAreEnglish
-          ? 'Drafting Sections $label in parallel...'
-          : 'صياغة المحاور $label بالتوازي...';
-    }
-    if (activeIndices.length == 1) {
-      final idx = activeIndices.first;
-      return chaptersAreEnglish
-          ? 'Drafting Section $idx...'
-          : 'جاري صياغة المحور $idx...';
-    }
-    if (widget.status.isNotEmpty && !_isRetryNotice(widget.status)) {
-      return widget.status;
-    }
-    return chaptersAreEnglish
-        ? 'Preparing next step...'
-        : 'جاري تجهيز الخطوة التالية...';
-  }
-
-  String _livePreviewSnippet() {
-    // Prefer the latest non-empty preview from completed/active chapters.
-    for (var i = widget.chapters.length - 1; i >= 0; i--) {
-      final preview = (widget.chapters[i]['preview'] as String? ?? '').trim();
-      if (preview.isNotEmpty) return preview;
-    }
-    // Otherwise show the latest non-retry, non-chapter-duplicating log entry.
-    for (var i = widget.log.length - 1; i >= 0; i--) {
-      final entry = widget.log[i].trim();
-      if (entry.isEmpty) continue;
-      if (_isRetryNotice(entry) && !_isRetryNotice(widget.status)) continue;
-      if (RegExp(r'^صياغة المحور\s+\d+').hasMatch(entry)) continue;
-      if (RegExp(r'^Drafting Section\s+\d+:').hasMatch(entry)) continue;
-      return entry;
-    }
-    return '';
-  }
-
-  Widget _buildLiveActivityBox(ColorScheme cs) {
-    final headline = _liveHeadline();
-    final preview = _livePreviewSnippet();
-    final isEnHeadline = _isEnglishText(headline);
-    final isEnPreview = _isEnglishText(preview);
-    final showRetryBanner = _isRetryNotice(widget.status);
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-      decoration: BoxDecoration(
-        color: showRetryBanner
-            ? Colors.amber.withValues(alpha: 0.12)
-            : cs.primary.withValues(alpha: 0.06),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: showRetryBanner
-              ? Colors.amber.withValues(alpha: 0.35)
-              : cs.primary.withValues(alpha: 0.18),
-        ),
-      ),
-      child: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 260),
-        switchInCurve: Curves.easeOutCubic,
-        switchOutCurve: Curves.easeInCubic,
-        child: Column(
-          key: ValueKey('$headline|$preview|$showRetryBanner'),
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Icon(
-                  showRetryBanner
-                      ? Icons.wifi_tethering_error_rounded
-                      : Icons.auto_awesome_motion_rounded,
-                  size: 14,
-                  color: showRetryBanner ? Colors.amber.shade800 : cs.primary,
+  Widget _buildHeader(
+    ColorScheme cs, {
+    required int station,
+    required List<String> stages,
+  }) {
+    final elapsed = _formatElapsed();
+    return Row(
+      children: [
+        _buildSparkleBadge(cs),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                widget.isRunning
+                    ? (widget.isAcademicHigh
+                          ? 'البحث الأكاديمي العميق قيد التنفيذ...'
+                          : 'جاري تنفيذ البحث العميق...')
+                    : (widget.phase == 'partial'
+                          ? 'البحث متوقف — يمكنك استكمال الفصول الناقصة'
+                          : 'ملخص تنفيذ البحث'),
+                style: TextStyle(
+                  fontFamily: 'Cairo',
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: cs.onSurface,
                 ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Directionality(
-                    textDirection:
-                        isEnHeadline ? TextDirection.ltr : TextDirection.rtl,
-                    child: Text(
-                      showRetryBanner ? widget.status : headline,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontFamily: 'Cairo',
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        color: showRetryBanner
-                            ? Colors.amber.shade900
-                            : cs.primary,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            if (preview.isNotEmpty) ...[
-              const SizedBox(height: 4),
-              Directionality(
-                textDirection:
-                    isEnPreview ? TextDirection.ltr : TextDirection.rtl,
+              ),
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 220),
                 child: Text(
-                  preview,
-                  maxLines: 2,
+                  widget.status.isNotEmpty
+                      ? widget.status
+                      : stages[station.clamp(0, stages.length - 1)],
+                  key: ValueKey(widget.status),
+                  maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontFamily: 'Cairo',
-                    fontSize: 10.5,
-                    height: 1.4,
+                    fontSize: 11,
                     color: cs.onSurfaceVariant,
                   ),
                 ),
               ),
             ],
+          ),
+        ),
+        if (elapsed.isNotEmpty)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: cs.primary.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Text(
+              elapsed,
+              style: TextStyle(
+                fontFamily: 'monospace',
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: cs.primary,
+              ),
+            ),
+          ),
+        const SizedBox(width: 6),
+        Text(
+          '$_percent%',
+          style: TextStyle(
+            fontFamily: 'Cairo',
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            color: cs.primary,
+          ),
+        ),
+        if (widget.isRunning && widget.onStop != null)
+          IconButton(
+            tooltip: 'إيقاف البحث بأمان',
+            visualDensity: VisualDensity.compact,
+            icon: Icon(Icons.stop_circle_outlined, size: 20, color: cs.error),
+            onPressed: widget.onStop,
+          )
+        else if (!widget.isRunning)
+          IconButton(
+            tooltip: 'طي البطاقة',
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 18),
+            onPressed: () => setState(() => _expanded = false),
+          ),
+      ],
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Station + chapter accordions
+  // ---------------------------------------------------------------------------
+
+  Widget _buildStationBlock(
+    ColorScheme cs, {
+    required int index,
+    required int station,
+    required bool isLast,
+  }) {
+    final isActive = widget.isRunning && index == station;
+    final isDone = !widget.isRunning || index < station;
+    final isOpen = _expandedStations.contains(index);
+    final events = _stationTrace[index] ?? const <Map<String, dynamic>>[];
+    final hasChapters = index == ResearchStation.writing;
+    return Padding(
+      padding: EdgeInsets.only(bottom: isLast ? 0 : 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 260),
+            decoration: BoxDecoration(
+              color: isActive
+                  ? cs.primary.withValues(alpha: 0.08)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(10),
+              onTap: () => setState(() {
+                if (!_expandedStations.remove(index)) {
+                  _expandedStations.add(index);
+                }
+              }),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 5,
+                ),
+                child: Row(
+                  children: [
+                    _buildStatusDot(cs, isDone: isDone, isActive: isActive),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${index + 1}. ${ResearchStation.label(index, isAcademicHigh: widget.isAcademicHigh)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontFamily: 'Cairo',
+                              fontSize: 11.5,
+                              fontWeight: isActive
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              color: isDone
+                                  ? cs.onSurface
+                                  : isActive
+                                  ? cs.primary
+                                  : cs.onSurfaceVariant,
+                            ),
+                          ),
+                          if (isActive)
+                            Text(
+                              ResearchStation.description(
+                                index,
+                                isAcademicHigh: widget.isAcademicHigh,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontFamily: 'Cairo',
+                                fontSize: 10,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    Text(
+                      '${events.length}',
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 10,
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                    Icon(
+                      isOpen
+                          ? Icons.keyboard_arrow_up_rounded
+                          : Icons.keyboard_arrow_down_rounded,
+                      size: 17,
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (isOpen)
+            Padding(
+              padding: const EdgeInsetsDirectional.only(start: 26, top: 2),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (events.isEmpty)
+                    _traceLine(
+                      cs,
+                      stamp: '',
+                      text: isDone
+                          ? 'اكتملت هذه المرحلة.'
+                          : 'بانتظار بدء هذه المرحلة...',
+                    ),
+                  for (final event in events)
+                    _traceLine(
+                      cs,
+                      stamp: _stamp(event),
+                      text: event['x']?.toString() ?? '',
+                    ),
+                  if (hasChapters && widget.chapters.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    for (var chapterIndex = 0;
+                        chapterIndex < widget.chapters.length;
+                        chapterIndex++)
+                      _buildChapterRow(
+                        widget.chapters[chapterIndex],
+                        cs,
+                        chapterIndex + 1,
+                      ),
+                  ],
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildChapterRow(Map chapter, ColorScheme cs, int number) {
+    final status = chapter['status'] as String? ?? 'queued';
+    final title = chapter['title'] as String? ?? '';
+    final words = chapter['words'] is num
+        ? (chapter['words'] as num).toInt()
+        : 0;
+    final provider = chapter['provider'] as String? ?? '';
+    final events = _chapterTrace(number);
+    final isOpen = _expandedChapters.contains(number);
+    final icon = switch (status) {
+      'done' => const Icon(
+        Icons.check_circle_rounded,
+        size: 14,
+        color: Colors.green,
+      ),
+      'writing' => SizedBox(
+        width: 12,
+        height: 12,
+        child: CircularProgressIndicator(strokeWidth: 2, color: cs.primary),
+      ),
+      'failed' => Icon(Icons.error_outline_rounded, size: 14, color: cs.error),
+      'review' => const Icon(
+        Icons.warning_amber_rounded,
+        size: 14,
+        color: Colors.orange,
+      ),
+      _ => Icon(
+        Icons.hourglass_empty_rounded,
+        size: 13,
+        color: cs.onSurfaceVariant.withValues(alpha: 0.55),
+      ),
+    };
+    final isEnTitle = _isEnglishText(title);
+    final badgeColor = status == 'done'
+        ? Colors.green
+        : status == 'review'
+        ? Colors.orange
+        : cs.primary;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => setState(() {
+            if (!_expandedChapters.remove(number)) {
+              _expandedChapters.add(number);
+            }
+          }),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 2.5, horizontal: 2),
+            child: Row(
+              children: [
+                SizedBox(width: 16, child: Center(child: icon)),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Directionality(
+                    textDirection:
+                        isEnTitle ? TextDirection.ltr : TextDirection.rtl,
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: isEnTitle ? TextAlign.left : TextAlign.right,
+                      style: TextStyle(
+                        fontFamily: 'Cairo',
+                        fontSize: 11.5,
+                        fontWeight: status == 'writing'
+                            ? FontWeight.w700
+                            : FontWeight.w400,
+                        color: status == 'queued'
+                            ? cs.onSurfaceVariant
+                            : cs.onSurface,
+                      ),
+                    ),
+                  ),
+                ),
+                if (words > 0)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 1.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: badgeColor.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      '$words كلمة',
+                      style: TextStyle(
+                        fontFamily: 'Cairo',
+                        fontSize: 10,
+                        color: badgeColor,
+                      ),
+                    ),
+                  )
+                else if (status == 'writing' && provider.isNotEmpty)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 1.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: cs.primary.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      provider,
+                      style: TextStyle(
+                        fontFamily: 'Cairo',
+                        fontSize: 10,
+                        color: cs.primary,
+                      ),
+                    ),
+                  ),
+                Icon(
+                  isOpen
+                      ? Icons.keyboard_arrow_up_rounded
+                      : Icons.keyboard_arrow_down_rounded,
+                  size: 15,
+                  color: cs.onSurfaceVariant,
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (isOpen)
+          Padding(
+            padding: const EdgeInsetsDirectional.only(start: 22, bottom: 4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (events.isEmpty)
+                  _traceLine(
+                    cs,
+                    stamp: '',
+                    text: switch (status) {
+                      'done' => 'اكتمل الفصل ($words كلمة).',
+                      'review' => 'كُتب الفصل لكنه يحتاج مراجعة يدوية.',
+                      'writing' => 'جاري كتابة الفصل الآن...',
+                      'failed' => 'تعذر إكمال هذا الفصل.',
+                      _ => 'بانتظار بدء الكتابة...',
+                    },
+                  ),
+                for (final event in events)
+                  _traceLine(
+                    cs,
+                    stamp: _stamp(event),
+                    text: event['x']?.toString() ?? '',
+                  ),
+                if (chapter['error'] is String &&
+                    (chapter['error'] as String).isNotEmpty)
+                  _traceLine(
+                    cs,
+                    stamp: '',
+                    text: chapter['error'] as String,
+                    isError: true,
+                  ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _traceLine(
+    ColorScheme cs, {
+    required String stamp,
+    required String text,
+    bool isError = false,
+  }) {
+    final isEnglish = _isEnglishText(text);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 3),
+      child: Directionality(
+        textDirection: isEnglish ? TextDirection.ltr : TextDirection.rtl,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (stamp.isNotEmpty) ...[
+              Text(
+                stamp,
+                style: TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 9.5,
+                  color: cs.primary.withValues(alpha: 0.75),
+                ),
+              ),
+              const SizedBox(width: 5),
+            ],
+            Expanded(
+              child: Text(
+                text,
+                style: TextStyle(
+                  fontFamily: 'Cairo',
+                  fontSize: 10.5,
+                  height: 1.45,
+                  color: isError ? cs.error : cs.onSurfaceVariant,
+                ),
+              ),
+            ),
           ],
         ),
+      ),
+    );
+  }
+
+  String _stamp(Map<String, dynamic> event) {
+    final at = event['t'];
+    if (at is! num || at.toInt() <= 0) return '';
+    return ResearchTraceEvent.formatStamp(at.toInt());
+  }
+
+  Widget _buildStatusDot(
+    ColorScheme cs, {
+    required bool isDone,
+    required bool isActive,
+  }) {
+    return SizedBox(
+      width: 16,
+      height: 16,
+      child: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 240),
+        child: isDone && !isActive
+            ? const Icon(
+                Icons.check_circle_rounded,
+                key: ValueKey('done'),
+                size: 15,
+                color: Colors.green,
+              )
+            : isActive
+            ? AnimatedBuilder(
+                key: const ValueKey('active'),
+                animation: _pulseController,
+                builder: (context, _) {
+                  final scale = 0.8 + (_pulseController.value * 0.35);
+                  return Center(
+                    child: Transform.scale(
+                      scale: scale,
+                      child: Container(
+                        width: 9,
+                        height: 9,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: cs.primary,
+                          boxShadow: [
+                            BoxShadow(
+                              color: cs.primary.withValues(alpha: 0.5),
+                              blurRadius: 6,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              )
+            : Center(
+                key: const ValueKey('pending'),
+                child: Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: cs.onSurfaceVariant.withValues(alpha: 0.35),
+                  ),
+                ),
+              ),
       ),
     );
   }
@@ -649,197 +1013,10 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
     );
   }
 
-  Widget _buildTimelineStep(
-    ColorScheme cs, {
-    required String label,
-    required bool isDone,
-    required bool isActive,
-    required bool isLast,
-  }) {
-    return Padding(
-      padding: EdgeInsets.only(bottom: isLast ? 0 : 6),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 260),
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        decoration: BoxDecoration(
-          color: isActive
-              ? cs.primary.withValues(alpha: 0.08)
-              : Colors.transparent,
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 18,
-              height: 18,
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 240),
-                child: isDone
-                    ? const Icon(
-                        Icons.check_circle_rounded,
-                        key: ValueKey('done'),
-                        size: 16,
-                        color: Colors.green,
-                      )
-                    : isActive
-                    ? AnimatedBuilder(
-                        key: const ValueKey('active'),
-                        animation: _pulseController,
-                        builder: (context, _) {
-                          final scale = 0.8 + (_pulseController.value * 0.35);
-                          return Center(
-                            child: Transform.scale(
-                              scale: scale,
-                              child: Container(
-                                width: 10,
-                                height: 10,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: cs.primary,
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: cs.primary.withValues(alpha: 0.5),
-                                      blurRadius: 6,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          );
-                        },
-                      )
-                    : Center(
-                        key: const ValueKey('pending'),
-                        child: Container(
-                          width: 8,
-                          height: 8,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: cs.onSurfaceVariant.withValues(alpha: 0.35),
-                          ),
-                        ),
-                      ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontFamily: 'Cairo',
-                  fontSize: 11.5,
-                  fontWeight: isActive ? FontWeight.w700 : FontWeight.w500,
-                  color: isDone
-                      ? cs.onSurface
-                      : isActive
-                      ? cs.primary
-                      : cs.onSurfaceVariant,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildChapterRow(Map chapter, ColorScheme cs) {
-    final status = chapter['status'] as String? ?? 'queued';
-    final title = chapter['title'] as String? ?? '';
-    final words = chapter['words'] as int? ?? 0;
-    final provider = chapter['provider'] as String? ?? '';
-    final Widget icon = switch (status) {
-      'done' => const Icon(
-        Icons.check_circle_rounded,
-        size: 15,
-        color: Colors.green,
-      ),
-      'writing' => SizedBox(
-        width: 13,
-        height: 13,
-        child: CircularProgressIndicator(strokeWidth: 2, color: cs.primary),
-      ),
-      'failed' => Icon(Icons.error_outline_rounded, size: 15, color: cs.error),
-      'review' => Icon(
-        Icons.warning_amber_rounded,
-        size: 15,
-        color: Colors.orange,
-      ),
-      _ => Icon(
-        Icons.hourglass_empty_rounded,
-        size: 14,
-        color: cs.onSurfaceVariant.withValues(alpha: 0.55),
-      ),
-    };
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2.5),
-      child: Row(
-        children: [
-          SizedBox(width: 18, child: Center(child: icon)),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Builder(
-              builder: (_) {
-                final isEnTitle = _isEnglishText(title);
-                return Directionality(
-                  textDirection:
-                      isEnTitle ? TextDirection.ltr : TextDirection.rtl,
-                  child: Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: isEnTitle ? TextAlign.left : TextAlign.right,
-                    style: TextStyle(
-                      fontFamily: 'Cairo',
-                      fontSize: 11.5,
-                      fontWeight: status == 'writing'
-                          ? FontWeight.w700
-                          : FontWeight.w400,
-                      color: status == 'queued'
-                          ? cs.onSurfaceVariant
-                          : cs.onSurface,
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
-          if (status == 'done' && words > 0)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-              decoration: BoxDecoration(
-                color: Colors.green.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Text(
-                '$words كلمة',
-                style: const TextStyle(
-                  fontFamily: 'Cairo',
-                  fontSize: 10,
-                  color: Colors.green,
-                ),
-              ),
-            )
-          else if (status == 'writing' && provider.isNotEmpty)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-              decoration: BoxDecoration(
-                color: cs.primary.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Text(
-                provider,
-                style: TextStyle(
-                  fontFamily: 'Cairo',
-                  fontSize: 10,
-                  color: cs.primary,
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
+  static bool _isEnglishText(String text) {
+    final latin = RegExp(r'[A-Za-z]').allMatches(text).length;
+    final arabic = RegExp(r'[\u0600-\u06FF]').allMatches(text).length;
+    if (latin == 0 && arabic == 0) return false;
+    return latin > arabic;
   }
 }
