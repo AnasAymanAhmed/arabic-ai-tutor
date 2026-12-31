@@ -1264,6 +1264,8 @@ class ChatController extends ChangeNotifier {
     if (!_isCurrentResearch(chat, message, generation)) return;
     message['researchFinishedAt'] = DateTime.now().millisecondsSinceEpoch;
     await _saveResearchRun(chat, message, 'completed');
+    // Engine 5 saved the final report: the ephemeral workspace self-destructs.
+    await _researchService.discardWorkspace(runId);
   }
 
   Future<void> _finalizeAcademicHighExport({

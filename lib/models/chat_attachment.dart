@@ -8,6 +8,10 @@ class ChatAttachment {
   final String? textContent;
   final String? pdfName;
 
+  /// Per-page text of an attached PDF, index 0 = page 1. Empty for images and
+  /// for PDFs whose pages were all scanned.
+  final List<String> pageTexts;
+
   const ChatAttachment({
     required this.bytes,
     required this.mimeType,
@@ -15,6 +19,7 @@ class ChatAttachment {
     this.fileName,
     this.textContent,
     this.pdfName,
+    this.pageTexts = const [],
   });
 
   bool get isImage => mimeType.startsWith('image/');

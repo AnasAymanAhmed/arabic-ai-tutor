@@ -11,6 +11,7 @@ import 'models/skill.dart';
 import 'controllers/chat_controller.dart';
 import 'services/research_service.dart';
 import 'services/python_runner_service.dart';
+import 'services/research_workspace_service.dart';
 import 'storage/app_storage.dart';
 import 'screens/settings_page.dart';
 import 'widgets/message_bubble.dart';
@@ -37,6 +38,9 @@ void main() {
     final license = await rootBundle.loadString('assets/fonts/OFL.txt');
     yield LicenseEntryWithLineBreaks(['Cairo'], license);
   });
+  // Silent startup janitor: any zakerly_ws_* folder a crashed run left behind
+  // is deleted here, two hours after its last write, with no user action.
+  unawaited(ResearchWorkspaceService.runStartupJanitor());
   runApp(const ArabicTutorApp());
 }
 
