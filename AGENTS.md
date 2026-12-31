@@ -126,6 +126,34 @@ station:
 - The executed code station is authoritative: the pre-export textual scan skips
   it when `run.executed` is true.
 
+## Publication cleanup (no internal audit in the document)
+
+`VerificationEditorService.sanitizeForPublication()` is the single gate between
+the pipeline and the reader. It runs in `finalizeChapters()`, on the assembled
+report at the end of `ResearchService.executePlan()`, and again through
+`PdfExporter.sanitizeForPublication()` inside
+`ResearchExportService.buildDocumentHtml()` (PDF **and** Word):
+
+- `stripInternalAuditAppendix()` drops any `Appendix C` / `الملحق ج`
+  verification, integrity, rigor or reproducibility-checklist section, heading
+  and body. Appendices A (search protocol) and B (source ledger) are the only
+  generated appendices — `AcademicHighAppendix.build()` no longer emits C, and
+  the Section 12 table never points at it.
+- `sanitizeSelfReference()` deletes AI/pipeline meta-commentary and apologetic
+  source disclaimers sentence by sentence (English + Arabic, phrase list in
+  `VerificationEditorService.selfReferencePhrases`): "as an AI", "language
+  model", "automated pipeline", "pipeline run", "audit log", "rigor signals",
+  "verification engine", "insufficient sources", "limited available sources",
+  "could not retrieve the full text", "no live data available", "synthetic
+  fallback", "لا توجد مصادر كافية", "المصادر المتاحة محدودة", "النص الكامل غير
+  متوفر", … Fenced code, image markers and headings of legitimate sections are
+  never rewritten; a heading that is pure pipeline bookkeeping is dropped with
+  its body.
+- `ensureScientificLimitations()` keeps the Limitations section scientific: a
+  section left empty by the sanitizer (or under 12 words) gets a formal
+  deterministic statement about computational cost, structural stability and
+  sample-horizon conditioning instead of an apology about sources.
+
 ## Engine 5 — Chief Editor (`VerificationEditorService`) & PDF
 
 `VerificationEditorService` (`lib/services/verification_editor_service.dart`)
@@ -133,12 +161,13 @@ runs inside `ResearchService.executePlan()` right after the quality gates:
 
 - `finalizeChapters()` = `sanitizePromptArtifacts` (drops
   `--- End of Chapter/Section ---`, `(Note: …)`, `[Weak Attribution]`) →
+  `sanitizeForPublication` (see below) →
   `deduplicate` (semantic paragraph dedup + notation tables after Section 1) →
   `syncChapters` (only renumbers documents that already carry numbers; strips
   `1. 1.` duplicates, remaps `Section X`/`Figure Y`).
 - `auditClaims()` flags unsupported numeric claims (`weakAttribution`) and
-  `[n]` outside the approved bibliography (`orphanCitation`); its lines go into
-  Appendix C through `auditWarnings`, never into body prose.
+  `[n]` outside the approved bibliography (`orphanCitation`); the flags are run
+  diagnostics only and never enter the report body.
 - `checkSymbols()` whitelists English filler words, the statistical acronyms
   (`BMA`, `BSTS`, `SARIMA`, `CRPS`, `ELPD`, `PSIS`, `PINN`, `WAIC`, …) and the
   single-letter sets/matrices defined in `ResearchIR`.

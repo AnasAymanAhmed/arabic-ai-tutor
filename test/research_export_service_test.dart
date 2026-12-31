@@ -604,7 +604,9 @@ Ledger content.
     final toc = RegExp(
       r'<ol class="toc">([\s\S]*?)</ol>',
     ).firstMatch(html)!.group(1)!;
-    expect(RegExp(r'<li[^>]* dir="auto">').allMatches(toc).length, 11);
+    // Seven numbered chapters, Appendices A and B, then the bibliography: the
+    // internal verification appendix never reaches the published document.
+    expect(RegExp(r'<li[^>]* dir="auto">').allMatches(toc).length, 10);
     expect(
       toc.trimRight(),
       endsWith(
@@ -615,7 +617,8 @@ Ledger content.
     expect(html, contains('<h2 class="appendix-heading">Appendix A'));
     expect(html, isNot(contains('8. Appendix A')));
     expect(html, isNot(contains('9. Appendix B')));
-    expect(html, isNot(contains('10. Appendix C')));
+    expect(html, isNot(contains('Appendix C')));
+    expect(html, isNot(contains('Reproducibility checklist')));
   });
 
   test('preserves Greek symbols and converts leftover LaTeX to Unicode', () {

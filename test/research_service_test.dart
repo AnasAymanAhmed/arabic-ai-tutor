@@ -1157,7 +1157,7 @@ Closing note about reproducibility.
     expect(attempts[6], 1, reason: 'the code station is compliant on write');
   });
 
-  test('Academic HIGH output pins references after Appendix C', () async {
+  test('Academic HIGH output pins references after Appendix B', () async {
     final client = MockClient((request) async {
       final body = jsonDecode(request.body) as Map<String, dynamic>;
       final userContent = (body['messages'] as List)
@@ -1225,10 +1225,13 @@ Closing note about reproducibility.
       evidenceCards: const [card],
     );
 
-    final appendixC = result.text.indexOf('Appendix C');
+    final appendixB = result.text.indexOf('Appendix B');
     final references = result.text.lastIndexOf('References');
-    expect(appendixC, greaterThan(-1));
-    expect(references, greaterThan(appendixC));
+    expect(appendixB, greaterThan(-1));
+    expect(references, greaterThan(appendixB));
+    // The internal verification appendix never reaches the published report.
+    expect(result.text, isNot(contains('Appendix C')));
+    expect(result.text, isNot(contains('Granular audit warnings')));
     expect(result.text, contains('doi.org/10.1000/bsts.2025.1'));
   });
 
@@ -1250,17 +1253,17 @@ Closing note about reproducibility.
     }
   });
 
-  test('Appendix C fails venue and metadata checks with zero sources', () {
+  test('an empty source drawer leaves the appendices without audit rows', () {
     final appendix = const AcademicHighAppendix().build(
       topic: 'Bayesian Time Series',
       cards: const [],
       queries: const [],
       isEnglish: true,
-      sectionSix: '',
     );
-    expect(appendix, contains('| Venue diversity | FAIL |'));
-    expect(appendix, contains('| Metadata completeness | FAIL |'));
-    expect(appendix, isNot(contains('| Venue diversity | PASS |')));
+    expect(appendix, contains('Appendix A'));
+    expect(appendix, contains('Appendix B'));
+    expect(appendix, isNot(contains('| Venue diversity | FAIL |')));
+    expect(appendix, isNot(contains('Appendix C')));
   });
 }
 

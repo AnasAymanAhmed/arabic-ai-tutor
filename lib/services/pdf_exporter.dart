@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import 'package:pdf/widgets.dart' as pw;
 
+import 'verification_editor_service.dart';
+
 /// The publication figures of Engine 4, in caption order.
 const List<String> engineFourFigureNames = [
   'fig_1_forecast_uncertainty.png',
@@ -54,6 +56,17 @@ class PdfExporter {
   /// Report text keeps `![Caption](fig_1_forecast_uncertainty.png)` markers, so
   /// the export resolves them back to the base64 PNG the sandbox produced.
   static Map<String, String> _engineFigures = const {};
+
+  /// Publication-grade clean-up applied to every exported document: the
+  /// internal audit appendix (`Appendix C`) and any AI self-reference or
+  /// apologetic source-limitation disclaimer never reach the PDF or Word file.
+  static String sanitizeForPublication(
+    String markdown, {
+    required bool isEnglish,
+  }) => const VerificationEditorService().sanitizeForPublication(
+    markdown,
+    isEnglish: isEnglish,
+  );
 
   static void registerEngineFigures(Map<String, String> figures) {
     _engineFigures = Map<String, String>.unmodifiable({

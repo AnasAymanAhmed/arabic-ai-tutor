@@ -129,7 +129,7 @@ class NotationContractEnforcer {
 
   /// Standard set, matrix, metric and space identifiers. They are either
   /// declared by `ModelContract` or denote canonical spaces/operators, so they
-  /// are never listed as "used but never defined" in Appendix C.
+  /// are never reported as "used but never defined" by the symbol audit.
   static const Set<String> standardIdentifiers = {
     'A',
     'C',

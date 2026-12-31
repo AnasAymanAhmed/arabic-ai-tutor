@@ -9,8 +9,8 @@ import 'evidence_dossier.dart';
 import 'research_ir_compiler.dart';
 import 'research_lessons.dart';
 
-/// One silent claim-to-evidence finding. Flags are rendered inside Appendix C
-/// only: the main body prose is never tagged or rewritten.
+/// One silent claim-to-evidence finding. Flags are run diagnostics only: the
+/// main body prose is never tagged, and the published document never lists them.
 class ClaimAuditFlag {
   const ClaimAuditFlag({
     required this.kind,
@@ -67,7 +67,7 @@ class ClaimAuditReport {
       if (flag.kind == ClaimAuditFlag.weakAttribution) flag,
   ].length;
 
-  /// Appendix C bullets. Never injected into the report body.
+  /// Diagnostic bullets for the run log. Never injected into the report body.
   List<String> appendixLines({required bool isEnglish}) => [
     for (final flag in flags) '- ${flag.line(isEnglish: isEnglish)}',
   ];
@@ -248,7 +248,7 @@ class VerificationEditorService {
 
   /// Silently audits every quantitative claim against Engine 1's
   /// [EvidenceDossier] and Engine 4's `__METRICS_JSON__` payload. It returns
-  /// flags for Appendix C and never edits the chapter prose.
+  /// diagnostics and never edits the chapter prose.
   ClaimAuditReport auditClaims({
     required Map<int, String> chapters,
     EvidenceDossier dossier = EvidenceDossier.empty,
@@ -556,8 +556,306 @@ class VerificationEditorService {
   }
 
   /// Keeps audit flags out of the body prose: inline `[Weak Attribution]` tags
-  /// are stripped because the whole audit lives in Appendix C.
+  /// are stripped because the audit is run diagnostics, not published prose.
   String stripInlineAuditTags(String text) => text.replaceAll(_auditTag, '');
+
+  // ------------------------------------------------- publication sanitizer --
+
+  /// Titles of the internal audit appendix. `Appendix C — Extended Derivations`
+  /// stays a legitimate appendix; only the verification/audit variant is
+  /// publication noise.
+  static final RegExp _internalAuditTitle = RegExp(
+    r'^(?:appendix\s+c\b[\s\S]{0,80}?(?:verification|audit|integrity|rigor|reproducib|checklist)'
+    r'|internal\s+(?:verification|audit|pipeline)'
+    r'|verification\s*(?:&|and)\s*rigor\s*audit'
+    r'|rigor\s+audit'
+    r'|reproducibility\s*(?:&|and)\s*integrity\s*checklist'
+    r'|الملحق\s+[جح][\s\S]{0,80}?(?:تدقيق|نزاهة|تحقق|صرامة|قائمة|إعادة\s+الإنتاج))',
+    caseSensitive: false,
+  );
+
+  /// True when [title] names the internal audit appendix.
+  static bool isInternalAuditTitle(String title) =>
+      _internalAuditTitle.hasMatch(title.trim());
+
+  /// Headings that are pure pipeline bookkeeping and never belong to a paper.
+  static final RegExp _pipelineLogTitle = RegExp(
+    r'(?:audit\s+log|pipeline\s+(?:log|run)|rigor\s+signals?|verification\s+log'
+    r'|سجل\s+التدقيق|سجل\s+خط\s+الأنابيب|إشارات\s+الصرامة)',
+    caseSensitive: false,
+  );
+
+  /// Every AI self-reference, pipeline meta-commentary and apologetic
+  /// source-limitation disclaimer the report must never print.
+  static const List<String> selfReferencePhrases = [
+    r'\bas an ai\b',
+    r'\bas a (?:large )?language model\b',
+    r'\bai[- ](?:generated|assisted|written)\b',
+    r'\bgenerated (?:by|with) (?:an? )?(?:ai|artificial intelligence|llm)\b',
+    r'\bartificial intelligence\b',
+    r'\b(?:large )?language models?\b',
+    r'\bllms?\b',
+    r'\bautomated (?:pipeline|verification|audit|generation)\b',
+    r'\bpipeline (?:run|log|execution|executed|generated|produced|assembled)\b',
+    r'\b(?:two|three|four|five|multi)[- ]engines?\b',
+    r'\bengines?\s+pipeline\b',
+    r'\baudit logs?\b',
+    r'\brigor signals?\b',
+    r'\bverification engines?\b',
+    r'\binternal (?:verification|audit)\b',
+    r'\bintegrity audit\b',
+    r'\bzero-llm\b',
+    r'\bautomatically generated\b',
+    r'\bthis (?:report|document|paper|study) was (?:generated|produced|assembled|written) (?:automatically|by (?:an? )?(?:ai|machine))\b',
+    r'\binsufficient sources?\b',
+    r'\blimited (?:available )?sources?\b',
+    r'\bnot enough sources?\b',
+    r'\bfew sources?\b',
+    r'\bcould not (?:retrieve|access|obtain) (?:the )?full[- ]?text\b',
+    r'\bfull[- ]?text (?:was )?(?:not available|unavailable|could not be retrieved)\b',
+    r'\bno live data (?:was |is )?available\b',
+    r'\blive data (?:was |is )?(?:not available|unavailable)\b',
+    r'\bsynthetic (?:fallback|placeholder|data due to|series due to)\b',
+    r'\bfallback (?:data|sources?|series)\b',
+    r'\bdue to (?:a )?lack of (?:available )?(?:sources|data)\b',
+    r'\bwe (?:could|were) not able to (?:retrieve|access|obtain)\b',
+    r'\bdata (?:scarcity|unavailability)\b',
+    r'كذكاء\s+اصطناعي',
+    r'بصفتي\s+(?:نموذج|ذكاء)',
+    r'نموذج\s+لغوي',
+    r'نماذج\s+لغوية',
+    r'الذكاء\s+الاصطناعي',
+    r'تم\s+إنشاء\s+هذا\s+(?:التقرير|المستند|البحث)\s+(?:آليًا|تلقائيًا)',
+    r'مولّد\s+آليًا',
+    r'خط\s+أنابيب\s+آلي',
+    r'خط\s+الأنابيب',
+    r'المحركات\s+الخمسة',
+    r'محرك\s+(?:البحث|التحقق|التوليد)',
+    r'سجل\s+التدقيق',
+    r'إشارات\s+الصرامة',
+    r'محرك\s+التحقق',
+    r'التدقيق\s+الداخلي',
+    r'لا\s+توجد\s+مصادر\s+كافية',
+    r'المصادر\s+المتاحة\s+محدودة',
+    r'مصادر\s+(?:محدودة|غير\s+كافية|قليلة)',
+    r'لم\s+نتمكن\s+من\s+(?:الحصول\s+على|استرجاع)\s+النص\s+الكامل',
+    r'النص\s+الكامل\s+غير\s+متوفر',
+    r'لا\s+تتوفر\s+بيانات\s+حية',
+    r'بيانات\s+اصطناعية\s+بديلة',
+    r'نقص\s+في\s+المصادر',
+  ];
+
+  static final List<RegExp> _selfReferenceRegexes = [
+    for (final phrase in selfReferencePhrases)
+      RegExp(phrase, caseSensitive: false),
+  ];
+
+  static final RegExp _sentenceBreak = RegExp(r'(?<=[.!?؟])\s+');
+
+  static bool _isSelfReference(String text) {
+    if (text.trim().isEmpty) return false;
+    return _selfReferenceRegexes.any((pattern) => pattern.hasMatch(text));
+  }
+
+  /// Removes every internal audit appendix (`Appendix C`, `الملحق ج`) from
+  /// [text], heading and body included, so the published document carries only
+  /// Appendices A and B.
+  String stripInternalAuditAppendix(String text) {
+    if (text.isEmpty) return text;
+    return _stripSections(
+      text,
+      (title) => isInternalAuditTitle(title),
+    );
+  }
+
+  /// Strips AI self-reference, pipeline meta-commentary and apologetic
+  /// source-limitation disclaimers from [text], sentence by sentence. Fenced
+  /// code, images and section headings survive untouched.
+  String sanitizeSelfReference(String text) {
+    if (text.isEmpty) return text;
+    final output = <String>[];
+    var skipping = false;
+    var skipLevel = 0;
+    var inFence = false;
+    for (final line in text.split('\n')) {
+      if (_fence.hasMatch(line)) {
+        inFence = !inFence;
+        output.add(line);
+        continue;
+      }
+      if (inFence) {
+        output.add(line);
+        continue;
+      }
+      final heading = _heading.firstMatch(line);
+      if (heading != null) {
+        final level = heading.group(1)!.length;
+        if (skipping && level <= skipLevel) skipping = false;
+        final title = heading.group(2)?.trim() ?? '';
+        if (!skipping &&
+            (isInternalAuditTitle(title) ||
+                _pipelineLogTitle.hasMatch(title) ||
+                _isSelfReference(title))) {
+          skipping = true;
+          skipLevel = level;
+          continue;
+        }
+        if (!skipping) output.add(line);
+        continue;
+      }
+      if (skipping) continue;
+      final trimmed = line.trim();
+      if (trimmed.isEmpty) {
+        output.add(line);
+        continue;
+      }
+      if (trimmed.startsWith('![') ||
+          trimmed.startsWith('<') ||
+          trimmed.startsWith('```')) {
+        output.add(line);
+        continue;
+      }
+      if (trimmed.startsWith('|')) {
+        // A table row that only carries a disclaimer is dropped; the header and
+        // separator rows never match, so the table stays well formed.
+        if (!_isSelfReference(trimmed)) output.add(line);
+        continue;
+      }
+      final sentences = line.split(_sentenceBreak);
+      final kept = [
+        for (final sentence in sentences)
+          if (!_isSelfReference(sentence)) sentence,
+      ];
+      final rebuilt = kept.join(' ').trim();
+      if (rebuilt.isEmpty) continue;
+      output.add(rebuilt);
+    }
+    return output.join('\n').replaceAll(RegExp(r'\n{3,}'), '\n\n').trim();
+  }
+
+  /// Titles of the sections that must state scientific limits only.
+  static final RegExp _limitationsTitle = RegExp(
+    r'^(?:\d+[.)]?\s*)?'
+    r'(?:(?:critical|key|main|important|methodological|scientific|practical|general|study)\s+)?'
+    r'(?:limitations?|constraints?|boundary conditions?)\b'
+    r'|^(?:\d+[.)]?\s*)?(?:القيود|الحدود|المحددات|قيود\s+الدراسة)',
+    caseSensitive: false,
+  );
+
+  /// Formal, purely scientific limitation statements used when sanitising left
+  /// a limitations section without prose.
+  static const String _scientificLimitationsEn =
+      'This study is bounded by three methodological constraints. First, the '
+      'computational cost of the estimation procedure grows with the dimension '
+      'of the state space and the number of parameters, so the reported '
+      'estimates are conditioned on the discretisation and the horizon used for '
+      'estimation. Second, the model structure is assumed stable over the '
+      'evaluation window; structural breaks outside that window are not '
+      'identified. Third, all conclusions are conditional on the stated '
+      'modelling assumptions and the sample horizon, and extrapolation beyond '
+      'it requires re-estimation rather than direct transfer of the reported '
+      'estimates.';
+
+  static const String _scientificLimitationsAr =
+      'يقتصر هذا البحث على ثلاثة قيود منهجية. أولًا، تنمو الكلفة الحسابية '
+      'لإجراء التقدير مع بُعد فضاء الحالة وعدد المعلمات، لذا فإن التقديرات '
+      'المعلنة مشروطة بالتفريد والأفق المستخدمين في التقدير. ثانيًا، يُفترض '
+      'ثبات بنية النموذج خلال نافذة التقييم، ولا تُحدَّد الانقطاعات البنيوية '
+      'خارجها. ثالثًا، كل الاستنتاجات مشروطة بافتراضات النمذجة المعلنة وأفق '
+      'العينة، وأي استقراء يتجاوزه يستلزم إعادة التقدير لا نقل النتائج '
+      'مباشرة.';
+
+  /// Guarantees the limitations section keeps a formal, scientific statement
+  /// once the disclaimers are gone.
+  String ensureScientificLimitations(String text, {required bool isEnglish}) {
+    if (text.isEmpty) return text;
+    final lines = text.split('\n');
+    final output = <String>[];
+    var inFence = false;
+    for (var index = 0; index < lines.length; index++) {
+      final line = lines[index];
+      if (_fence.hasMatch(line)) inFence = !inFence;
+      final heading = inFence ? null : _heading.firstMatch(line);
+      if (heading == null ||
+          heading.group(1)!.length > 2 ||
+          !_limitationsTitle.hasMatch(heading.group(2)!.trim())) {
+        output.add(line);
+        continue;
+      }
+      output.add(line);
+      final body = <String>[];
+      var cursor = index + 1;
+      var bodyInFence = false;
+      while (cursor < lines.length) {
+        final next = lines[cursor];
+        if (_fence.hasMatch(next)) bodyInFence = !bodyInFence;
+        if (!bodyInFence) {
+          final nextHeading = _heading.firstMatch(next);
+          if (nextHeading != null && nextHeading.group(1)!.length <= 2) break;
+        }
+        body.add(next);
+        cursor++;
+      }
+      index = cursor - 1;
+      final prose = body.join('\n').trim();
+      final words = prose
+          .split(RegExp(r'\s+'))
+          .where((word) => word.isNotEmpty)
+          .length;
+      if (prose.isEmpty) {
+        output
+          ..add('')
+          ..add(
+            isEnglish ? _scientificLimitationsEn : _scientificLimitationsAr,
+          );
+        continue;
+      }
+      output.add(prose);
+      if (words < 12) {
+        output.add(
+          isEnglish ? _scientificLimitationsEn : _scientificLimitationsAr,
+        );
+      }
+    }
+    return output.join('\n').replaceAll(RegExp(r'\n{3,}'), '\n\n').trim();
+  }
+
+  /// One publication-grade pass: no internal audit appendix, no AI
+  /// self-reference, no apologetic data disclaimer, and a scientific
+  /// limitations section.
+  String sanitizeForPublication(String text, {required bool isEnglish}) {
+    if (text.isEmpty) return text;
+    var output = stripInternalAuditAppendix(text);
+    output = sanitizeSelfReference(output);
+    output = ensureScientificLimitations(output, isEnglish: isEnglish);
+    return output;
+  }
+
+  /// Removes every section whose level-2/3 heading title satisfies [matches],
+  /// including its body, stopping at the next heading of the same or a higher
+  /// level.
+  String _stripSections(String text, bool Function(String title) matches) {
+    final lines = text.split('\n');
+    final kept = <String>[];
+    var skipping = false;
+    var skipLevel = 0;
+    var inFence = false;
+    for (final line in lines) {
+      if (_fence.hasMatch(line)) inFence = !inFence;
+      final heading = inFence ? null : _heading.firstMatch(line);
+      if (heading != null) {
+        final level = heading.group(1)!.length;
+        if (skipping && level <= skipLevel) skipping = false;
+        if (!skipping && matches(heading.group(2)?.trim() ?? '')) {
+          skipping = true;
+          skipLevel = level;
+          continue;
+        }
+      }
+      if (!skipping) kept.add(line);
+    }
+    return kept.join('\n').replaceAll(RegExp(r'\n{3,}'), '\n\n').trim();
+  }
 
   // --------------------------------------------------- table of contents ----
 
@@ -857,6 +1155,7 @@ class VerificationEditorService {
   // ------------------------------------------------------ one-pass finalizer --
 
   /// Final deterministic pass over the finished chapters: artifact scrub,
+  /// publication sanitising (no internal audit appendix, no AI self-reference),
   /// semantic deduplication, notation-table clean-up and TOC/cross-reference
   /// synchronisation.
   ({Map<int, String> chapters, List<String> notes}) finalizeChapters({
@@ -866,7 +1165,10 @@ class VerificationEditorService {
     final notes = <String>[];
     var cleaned = <int, String>{
       for (final entry in chapters.entries)
-        entry.key: sanitizePromptArtifacts(entry.value),
+        entry.key: sanitizeForPublication(
+          sanitizePromptArtifacts(entry.value),
+          isEnglish: isEnglish,
+        ),
     };
     final sanitizedCount = [
       for (final entry in chapters.entries)

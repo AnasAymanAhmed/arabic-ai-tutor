@@ -550,7 +550,7 @@ class ResearchIntegrityAuditor {
     // Only core, submission-blocking dimensions decide the verification status
     // of Section 12: a missing/broken section, a failed formal proof and a
     // non-reproducible implementation. Everything else stays a granular warning
-    // that is rendered inside Appendix C, so a relabelled number can never
+    // that is reported in the run diagnostics, so a relabelled number can never
     // raise an alarming FAIL banner on a report that actually passed.
     final failures = <String>[...chapterFailures];
     final warnings = <String>[];
@@ -573,7 +573,7 @@ class ResearchIntegrityAuditor {
     }
     if (proofRigor.blocking) {
       // Blocking only when the paper states a theorem and never proves it; a
-      // partially signalled proof stays a granular Appendix C warning.
+      // partially signalled proof stays a granular run warning.
       failures.add(
         isEnglish
             ? 'Mathematical proof rigor — ${proofRigor.result}'
@@ -623,7 +623,6 @@ class ResearchIntegrityAuditor {
       proofRigor: proofRigor,
       methodology: methodology,
       failures: failures,
-      warnings: warnings,
       pyodideExecuted: pyodideExecuted,
     );
 
@@ -693,15 +692,11 @@ class ResearchIntegrityAuditor {
     required ({String result, String evidence, bool blocking}) proofRigor,
     required ({String result, String evidence}) methodology,
     List<String> failures = const [],
-    List<String> warnings = const [],
     bool pyodideExecuted = false,
   }) {
-    final reviewPointer = isEnglish
-        ? 'Granular flags are listed in Appendix C.'
-        : 'التفاصيل الدقيقة مدرجة في الملحق ج.';
-    final warningsPointer = warnings.isEmpty
-        ? ''
-        : ' ${warnings.length} granular warning(s) are listed in Appendix C.';
+    final revisionPointer = isEnglish
+        ? 'Requires author revision before submission.'
+        : 'يحتاج مراجعة المؤلف قبل الإرسال.';
     final executionStatus = pyodideExecuted
         ? (isEnglish
               ? 'Executed Live via Pyodide Sandbox (SEED = 42)'
@@ -709,11 +704,11 @@ class ResearchIntegrityAuditor {
         : 'STATICALLY VERIFIED (No Live Runtime Execution)';
     final executionEvidence = pyodideExecuted
         ? (isEnglish
-              ? 'Engine 4 ran the 10-pillar protocol in the headless Pyodide '
-                    'sandbox; stdout metrics, hypothesis verdicts and figures '
-                    'come from that executed run.'
-              : 'نفّذ المحرك الرابع بروتوكول الأعمدة العشرة داخل صندوق Pyodide '
-                    'الآلي؛ المقاييس والأحكام والأشكال مصدرها ذلك التنفيذ.')
+              ? 'The ten-pillar protocol ran in the headless Pyodide sandbox; '
+                    'stdout metrics, hypothesis verdicts and figures come from '
+                    'that executed run.'
+              : 'نُفّذ بروتوكول الأعمدة العشرة داخل صندوق Pyodide الآلي؛ '
+                    'المقاييس والأحكام والأشكال مصدرها ذلك التنفيذ.')
         : (isEnglish
               ? 'No live runtime execution occurred; all results are static '
                     'verification outcomes, not measured experiments.'
@@ -734,14 +729,13 @@ class ResearchIntegrityAuditor {
                         'review.'
                   : '${failures.length} بُعدًا أساسيًا يحتاج مراجعة المؤلف.'),
         evidenceEn: failures.isEmpty
-            ? 'All deterministic audits passed.$warningsPointer'
+            ? 'All deterministic audits passed.'
             : 'Dimensions under review: '
-                  '${failures.map(_failureHeadline).join('; ')}$warningsPointer',
+                  '${failures.map(_failureHeadline).join('; ')}.',
         evidenceAr: failures.isEmpty
-            ? 'نجحت كل عمليات التدقيق الحتمية.${_warningsPointerAr(warnings)}'
+            ? 'نجحت كل عمليات التدقيق الحتمية.'
             : 'أبعاد قيد المراجعة: '
-                  '${failures.map(_failureHeadline).join('؛ ')}'
-                  '${_warningsPointerAr(warnings)}',
+                  '${failures.map(_failureHeadline).join('؛ ')}.',
       ),
       IntegritySummaryRow(
         dimensionEn: 'Verified / Supported claims',
@@ -812,10 +806,10 @@ class ResearchIntegrityAuditor {
         result: _verdictToken(proofRigor.result, isEnglish: isEnglish),
         evidenceEn: proofRigor.result.startsWith('PASS')
             ? proofRigor.evidence
-            : reviewPointer,
+            : revisionPointer,
         evidenceAr: proofRigor.result.startsWith('PASS')
             ? proofRigor.evidence
-            : reviewPointer,
+            : revisionPointer,
       ),
       IntegritySummaryRow(
         dimensionEn: 'Methodological validation',
@@ -823,10 +817,10 @@ class ResearchIntegrityAuditor {
         result: _verdictToken(methodology.result, isEnglish: isEnglish),
         evidenceEn: methodology.result.startsWith('PASS')
             ? methodology.evidence
-            : reviewPointer,
+            : revisionPointer,
         evidenceAr: methodology.result.startsWith('PASS')
             ? methodology.evidence
-            : reviewPointer,
+            : revisionPointer,
       ),
       IntegritySummaryRow(
         dimensionEn: 'Equation ↔ code consistency',
@@ -864,13 +858,13 @@ class ResearchIntegrityAuditor {
                   : 'نُفّذ — التُقطت الأشكال والمقاييس والأحكام')
             : equationAudit.reproducibility,
         evidenceEn: pyodideExecuted
-            ? 'Engine 4 executed the protocol with SEED = 42 in the headless '
-                  'Pyodide sandbox; every reported metric comes from stdout.'
+            ? 'The protocol executed with SEED = 42 in the headless Pyodide '
+                  'sandbox; every reported metric comes from stdout.'
             : 'Static protocol inspection only: no Stan compilation, PyMC '
                   'execution, MCMC sampling or ArviZ run occurred.',
         evidenceAr: pyodideExecuted
-            ? 'نفّذ المحرك الرابع البروتوكول بـ SEED = 42 داخل صندوق Pyodide '
-                  'الآلي؛ كل مقياس معلن مصدره stdout.'
+            ? 'نُفّذ البروتوكول بـ SEED = 42 داخل صندوق Pyodide الآلي؛ '
+                  'كل مقياس معلن مصدره stdout.'
             : 'فحص بروتوكول ساكن فقط: لم يحدث تجميع Stan ولا تنفيذ PyMC '
                   'ولا أخذ عينات MCMC ولا تشغيل ArviZ.',
       ),
@@ -916,8 +910,8 @@ class ResearchIntegrityAuditor {
     return renderIntegrityTable(rows, isEnglish: isEnglish);
   }
 
-  /// Section 12 keeps a single verdict token per dimension; every granular
-  /// diagnostic flag lives in Appendix C only.
+  /// Section 12 keeps a single verdict token per dimension; granular
+  /// diagnostics stay in the run log and never enter the document.
   static String _verdictToken(String raw, {required bool isEnglish}) {
     final value = raw.trim();
     if (value.isEmpty) return value;
@@ -926,14 +920,10 @@ class ResearchIntegrityAuditor {
     if (upper.startsWith('FAIL')) return 'FAIL';
     if (upper.startsWith('N/A')) return 'N/A';
     if (upper.startsWith('WARN') || upper.startsWith('NEEDS REVISION')) {
-      return isEnglish ? 'REVIEW — Appendix C' : 'مراجعة — الملحق ج';
+      return isEnglish ? 'REVIEW' : 'مراجعة';
     }
     return value.split(RegExp(r'\s+—\s+')).first.trim();
   }
-
-  static String _warningsPointerAr(List<String> warnings) => warnings.isEmpty
-      ? ''
-      : ' ${warnings.length} تحذيرًا تفصيليًا مدرجًا في الملحق ج.';
 
   ({String text, int removed}) _stripFiller(String text) {
     var removed = 0;

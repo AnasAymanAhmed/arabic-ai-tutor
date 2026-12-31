@@ -233,11 +233,12 @@ A real claim is supported [1].
       ),
     );
     expect(outcome.summaryMarkdown, contains('Reported-results guard'));
-    // Section 12's body table never carries raw status banners: every granular
-    // flag is delegated to Appendix C.
+    // Section 12's body table never carries raw status banners and never points
+    // at an internal audit appendix: granular diagnostics stay in the run log.
     expect(outcome.summaryMarkdown, isNot(contains('WARN')));
     expect(outcome.summaryMarkdown, isNot(contains('NEEDS REVISION')));
-    expect(outcome.summaryMarkdown, contains('Appendix C'));
+    expect(outcome.summaryMarkdown, isNot(contains('Appendix C')));
+    expect(outcome.summaryMarkdown, isNot(contains('الملحق ج')));
     expect(
       outcome.notes.join(' '),
       contains('relabelled as Target Acceptance Criteria'),
