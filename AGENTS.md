@@ -308,6 +308,21 @@ carries them into the workspace as `[UserDoc-N, Page X]` chunks.
   `export-pdf` with the frozen style and `shareAfterExport: true`
   (`ChatController.shareFileHandler` is the test seam for the share sheet).
 
+## Export threading (no ANR on PDF/Word export)
+
+`ResearchExportService.assembleExportDocument()` is the pure synchronous
+assembly funnel (document HTML → figures → `healUntilClean()` →
+`enforceFigures()` → `verifyBeforeWrite()`). It never runs on the UI isolate:
+`prepareDocumentHtml()` (standard **and** luxury PDF) and `exportWord()` hand a
+plain-data payload (title, markdown, style, font bytes, figure map) to
+`Isolate.run()` through `_assembleInBackground()`, and only the resulting HTML
+plus `ResearchErrorRegistry.lastReport` come back. A failed assembly returns its
+message as data and is re-thrown as `ResearchExportException`; a refused spawn or
+web falls back to the inline call. `lib/main.dart` shows the modal
+`جاري تجهيز ملف PDF للمشاركة...` sheet (`_exportProgressVisible`) and dismisses it
+on success and on failure — a ~200 KB, 60-page report costs ~1.2 s of pure Dart
+assembly on a desktop CPU, several seconds on the Redmi Note 13.
+
 ## Research error registry (`docs/RESEARCH_ERRORS_AND_PREVENTION.md`)
 
 `docs/RESEARCH_ERRORS_AND_PREVENTION.md` is the specification of every defect
@@ -352,3 +367,11 @@ fails on drift).
   `audit()`, a repair when deterministic, and a case in
   `test/research_errors_registry_test.dart` plus, when it is end-to-end, a case
   in `test/proactive_pdf_guard_test.dart`.
+- Formatting repairs that are not numbered rules: `_markWideTables()` tags a
+  six-column table `wide-table` (smaller font, `word-break: normal`) and
+  `_dropEmptyContainers()` removes the `short-table`/`blockquote` shell a moved
+  table leaves behind (never a `chapter-break`/`page-break` div — those are empty
+  by design). `ol.toc { list-style: none }` in both stylesheets plus
+  `_tocLabel()` is what keeps the Table of Contents from printing `1. 1.`; the
+  `O!(…)` repair must use `replaceAllMapped` because `replaceAll` does not expand
+  `$1`.

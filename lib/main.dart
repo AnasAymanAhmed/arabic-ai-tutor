@@ -612,10 +612,9 @@ class _ChatScreenState extends State<ChatScreen> {
       }
     }
     if (isPdfExport && mounted) {
-      // Immediate feedback: building the document takes a few seconds.
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('جاري تجهيز ملف PDF...')),
-      );
+      // Non-blocking feedback: the heavy assembly runs in a background isolate,
+      // so a modal progress sheet (not a frozen UI) is what the user sees.
+      _showExportProgressDialog();
     }
     var failed = false;
     await _chatController.handleResearchExportAction(
@@ -627,12 +626,14 @@ class _ChatScreenState extends State<ChatScreen> {
       showMessage: (message) {
         failed = true;
         if (mounted) {
+          _dismissExportProgressDialog();
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text(message)),
           );
         }
       },
     );
+    _dismissExportProgressDialog();
     if (!mounted || !isPdfExport || failed) return;
     final messenger = ScaffoldMessenger.of(context);
     messenger.hideCurrentSnackBar();
@@ -645,6 +646,49 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       ),
     );
+  }
+
+  /// True while the export progress sheet is on screen.
+  bool _exportProgressVisible = false;
+
+  /// Shows "جاري تجهيز ملف PDF للمشاركة..." while the isolate builds the
+  /// document. Deliberately not awaited: the export keeps running behind it.
+  void _showExportProgressDialog() {
+    if (_exportProgressVisible) return;
+    _exportProgressVisible = true;
+    unawaited(
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => AlertDialog(
+          content: Row(
+            children: [
+              const SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(strokeWidth: 2.5),
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Text(
+                  'جاري تجهيز ملف PDF للمشاركة...',
+                  style: Theme.of(
+                    dialogContext,
+                  ).textTheme.bodyMedium?.copyWith(fontFamily: 'Cairo'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ).whenComplete(() => _exportProgressVisible = false),
+    );
+  }
+
+  void _dismissExportProgressDialog() {
+    if (!_exportProgressVisible || !mounted) return;
+    _exportProgressVisible = false;
+    final navigator = Navigator.of(context, rootNavigator: true);
+    if (navigator.canPop()) navigator.pop();
   }
 
   /// Export-time template picker: standard academic typesetting or the luxury

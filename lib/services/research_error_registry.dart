@@ -7,6 +7,10 @@
 ///
 /// An audit violation is a run diagnostic for the developer, never text for the
 /// reader: the export must always produce a document.
+library;
+
+import '../utils/research_text.dart';
+
 class ResearchRule {
   const ResearchRule(this.id, this.title, {required this.historical});
 
@@ -171,9 +175,12 @@ class ResearchErrorRegistry {
     output = _dropEmptyChapters(output); // P3
     output = _dropOrphanChapterBreaks(output); // P8
     output = _collapseBreaks(output); // P3
+    output = _pinNotationTableBelowIntro(output); // E4/E9
     output = _dropOrphanNotationParagraphs(output); // E9
     output = _sanitizeTextNodes(output); // E5, E6, E7, P1, P6
     output = _rectifyCitations(output); // P4
+    output = _markWideTables(output); // P2
+    output = _dropEmptyContainers(output); // P3
     output = _injectGuardStyle(output); // P1, P2, P5
     // The PDF and Word entry points embed the captured figures afterwards, so a
     // bare payload is not a defect at this stage (see [enforceFigures]).
@@ -257,7 +264,7 @@ class ResearchErrorRegistry {
 
     _auditHeadings(document, fail);
     _auditChapterLock(document, fail);
-    _auditTables(prose, document, fail);
+    _auditTables(prose, document, _styleOf(html), fail);
     _auditNotation(document, prose, fail);
     _auditLatexAndLeaks(prose, fail);
     _auditEmptyMath(prose, fail);
@@ -389,6 +396,7 @@ class ResearchErrorRegistry {
   static void _auditTables(
     String prose,
     String document,
+    String style,
     void Function(String ruleId, String detail) fail,
   ) {
     final paragraphPipes = RegExp(r'<p[^>]*>\s*\|').hasMatch(prose);
@@ -409,13 +417,41 @@ class ResearchErrorRegistry {
     if (leakedDelimiter) {
       fail('E3', 'a delimiter row leaked into a table body');
     }
+    // P2: a wide table that is not marked keeps the global `overflow-wrap:
+    // anywhere` and splits its headers mid-word (`Benchma-rk`).
+    for (final match in RegExp(
+      r'<table([^>]*)>([\s\S]*?)</table>',
+      caseSensitive: false,
+    ).allMatches(document)) {
+      if ((match.group(1) ?? '').contains('wide-table')) continue;
+      if (_columnCount(match.group(2) ?? '') < wideTableColumnThreshold) {
+        continue;
+      }
+      fail(
+        'P2',
+        'a table with $wideTableColumnThreshold+ columns is not protected as '
+        'wide-table',
+      );
+      break;
+    }
+    // E2: the TOC repeats the canonical number in the item text, so a list
+    // marker on top of it prints "1. 1. Problem Formulation".
+    if (document.contains('<ol class="toc">') &&
+        !RegExp(
+          r'ol\.toc\s*\{[^}]*list-style(?:-type)?\s*:\s*none',
+          caseSensitive: false,
+        ).hasMatch(style)) {
+      fail('E2', 'the TOC list markers are not suppressed (double numbering)');
+    }
   }
 
   // ----------------------------------------------------------------------- E4 --
 
   static final RegExp _notationMention = RegExp(
     r'canonical\s+notation|notation\s*(?:&|and)\s*(?:dimensionality|dimensio)'
-    r'|symbol\s+dictionary|عقد\s*الرموز|جدول\s*الرموز|الرموز\s*والأبعاد',
+    r'|symbol\s+dictionary|contract\s+table|notation\s+table'
+    r'|locked\s+in\s+the\s+(?:contract|notation)|table\s+below'
+    r'|عقد\s*الرموز|جدول\s*الرموز|الرموز\s*والأبعاد|جدول\s*العقد|الجدول\s*أدناه',
     caseSensitive: false,
     unicode: true,
   );
@@ -479,59 +515,123 @@ class ResearchErrorRegistry {
     return output;
   }
 
+  /// Reads "…the symbols, dimensions and domains are locked in the contract
+  /// table below." as a promise: the locked table must render directly under
+  /// that paragraph even when the writer emitted it later in the document.
+  /// Without this the sentence pointed at a table three pages further down.
+  static String _pinNotationTableBelowIntro(String html) {
+    final intro = _orphanNotationSpan(html);
+    if (intro == null) return html;
+    final table = _firstNotationTableSpan(html);
+    if (table == null) return html;
+    if (table.start <= intro.end) {
+      // The table precedes its own introduction: move the paragraph under it.
+      final paragraph = html.substring(intro.start, intro.end);
+      final withoutIntro =
+          html.substring(0, intro.start) + html.substring(intro.end);
+      final shift = intro.end - intro.start;
+      final insertAt = table.end - shift;
+      return '${withoutIntro.substring(0, insertAt)}\n$paragraph'
+          '${withoutIntro.substring(insertAt)}';
+    }
+    final start = _notationHeadingStart(html, table.start);
+    final block = html.substring(start, table.end);
+    final without = html.substring(0, start) + html.substring(table.end);
+    return '${without.substring(0, intro.end)}\n$block'
+        '${without.substring(intro.end)}';
+  }
+
+  /// A heading that belongs to the table (`Canonical Notation and
+  /// Dimensionality Contract`) travels with it, so pinning the table never
+  /// leaves an orphaned heading behind.
+  static int _notationHeadingStart(String html, int tableStart) {
+    final before = html.substring(0, tableStart);
+    final heading = RegExp(
+      r'<h[1-6][^>]*>[\s\S]*?</h[1-6]>\s*$',
+      caseSensitive: false,
+    ).firstMatch(before);
+    if (heading == null) return tableStart;
+    if (!_notationMention.hasMatch(_plainText(heading.group(0) ?? ''))) {
+      return tableStart;
+    }
+    return heading.start;
+  }
+
+  /// The first table that carries the locked contract header
+  /// (`Symbol`/`الرمز` plus a type/shape column).
+  static ({int start, int end})? _firstNotationTableSpan(String document) {
+    for (final match in RegExp(
+      r'<table[\s\S]*?</table>',
+      caseSensitive: false,
+    ).allMatches(document)) {
+      final text = _plainText(match.group(0)!).toLowerCase();
+      if (text.contains('symbol') || text.contains('الرمز')) {
+        return (start: match.start, end: match.end);
+      }
+    }
+    return null;
+  }
+
   // -------------------------------------------------------------------- E5/E7 --
 
-  static const List<String> _latexCommands = [
-    'frac',
-    'sqrt',
-    'begin',
-    'end',
-    'aligned',
-    'align',
-    'array',
-    'matrix',
-    'theta',
-    'gamma',
-    'delta',
-    'sigma',
-    'lambda',
-    'varepsilon',
-    'epsilon',
-    'alpha',
-    'beta',
-    'mu',
-    'pi',
-    'times',
-    'otimes',
-    'oplus',
-    'sum',
-    'prod',
-    'int',
-    'partial',
-    'nabla',
-    'infty',
-    'left',
-    'right',
-    'text',
-    'mathcal',
-    'mathbb',
-    'mathbf',
-    'mathrm',
-    'operatorname',
-    'underbrace',
-    'overline',
-    'hat',
-    'tilde',
-    'bar',
-    'vec',
-    'top',
-    'le',
-    'ge',
-    'ne',
-    'cdot',
-    'pm',
-    'quad',
-    'qquad',
+  /// Every macro the registry can *name* is stripped after its glyph was
+  /// applied; the shared [`ResearchText`] table contributes the uppercase Greek
+  /// and relation names (`Theta`, `Gamma`, `mid`, …) that used to survive as raw
+  /// LaTeX and print as a blank.
+  static final List<String> _latexCommands = <String>[
+    ...{
+      'frac',
+      'sqrt',
+      'begin',
+      'end',
+      'aligned',
+      'align',
+      'array',
+      'matrix',
+      'theta',
+      'gamma',
+      'delta',
+      'sigma',
+      'lambda',
+      'varepsilon',
+      'epsilon',
+      'alpha',
+      'beta',
+      'mu',
+      'pi',
+      'times',
+      'otimes',
+      'oplus',
+      'sum',
+      'prod',
+      'int',
+      'partial',
+      'nabla',
+      'infty',
+      'left',
+      'right',
+      'text',
+      'mathcal',
+      'mathbb',
+      'mathbf',
+      'mathrm',
+      'operatorname',
+      'underbrace',
+      'overline',
+      'hat',
+      'tilde',
+      'bar',
+      'vec',
+      'top',
+      'le',
+      'ge',
+      'ne',
+      'cdot',
+      'pm',
+      'quad',
+      'qquad',
+      for (final key in ResearchText.latexGlyphs.keys) key.substring(1),
+    },
   ];
 
   static final RegExp _latexCommandPattern = RegExp(
@@ -552,6 +652,13 @@ class ResearchErrorRegistry {
     'all simulation numbers are synthetic',
     'no empirical results are claimed',
     'no empirical results are reported',
+    'the pre-flight linter accepted every pillar before execution',
+    'pre-flight linter',
+    'engine 4 — 10-pillar autonomous scientific lab',
+    'engine 4 - 10-pillar autonomous scientific lab',
+    '10-pillar autonomous scientific lab',
+    'researchir.baselines',
+    'falsification rules from researchir',
     'the protocol is theoretical',
     'theoretical protocol',
     'not executed',
@@ -1101,7 +1208,10 @@ class ResearchErrorRegistry {
     // backslash or `$`, which is exactly how `O!(T;p;k)` and a stray
     // `aligned` keyword reach the exporter.
     output = output
-        .replaceAll(RegExp(r'O!\((.*?)\)'), r'O($1)')
+        .replaceAllMapped(
+          RegExp(r'O!\((.*?)\)'),
+          (match) => 'O(${match.group(1)})',
+        )
         .replaceAll(_standaloneAligned, ' ');
     output = _fillEmptyMathSlots(output);
     return output.replaceAll(RegExp(r'[ \t]{2,}'), ' ');
@@ -1181,14 +1291,24 @@ class ResearchErrorRegistry {
         return match.group(1) ?? '';
       });
     }
-    final ordered = _macroGlyphs.entries.toList()
+    // The registry's own table plus the shared [`ResearchText`] one: uppercase
+    // Greek (`\Theta`, `\Gamma`, `\Lambda`), relations and `\mid` used to be
+    // absent here, so each of them vanished into a blank space on its way out.
+    final glyphs = <String, String>{
+      ...ResearchText.latexGlyphs,
+      ..._macroGlyphs,
+    };
+    final ordered = glyphs.entries.toList()
       ..sort((a, b) => b.key.length.compareTo(a.key.length));
     for (final entry in ordered) {
       output = output.replaceAll(entry.key, entry.value);
     }
     output = output
         .replaceAll(RegExp(r'(?<![\w\\])aligned(?![\w])'), ' ')
-        .replaceAll(RegExp(r'O!\((.*?)\)'), r'O($1)')
+        .replaceAllMapped(
+          RegExp(r'O!\((.*?)\)'),
+          (match) => 'O(${match.group(1)})',
+        )
         .replaceAll(_latexCommandPattern, ' ');
     return output.replaceAll(RegExp(r'[ \t]{2,}'), ' ');
   }
@@ -1275,7 +1395,83 @@ class ResearchErrorRegistry {
     th, td { word-break: break-word; overflow-wrap: anywhere; }
     p, li, .math, .math-callout, .chart-figure { overflow-wrap: anywhere; }
     .chart-figure { page-break-inside: avoid; break-inside: avoid; }
+    /* P2: six or more columns get a smaller font and never break mid-word, so a
+       header stays "Benchmark", "diagnostic" and "Complexity". */
+    table.wide-table { font-size: 8.5pt; }
+    table.wide-table th, table.wide-table td {
+      font-size: 8.5pt; word-break: normal; overflow-wrap: break-word;
+    }
+    /* E2: the canonical "N." prefix is already in the item text, so the list
+       marker is suppressed, so a numbered item never prints its number twice. */
+    ol.toc { list-style: none; list-style-type: none; margin: 0; padding: 0; }
+    ol.toc li { list-style: none; list-style-type: none; }
 ''';
+
+  /// Column count that switches a table into `wide-table` typography.
+  static const int wideTableColumnThreshold = 6;
+
+  /// Marks every table with six or more columns; the stylesheet then protects
+  /// its headers from mid-word breaking.
+  static String _markWideTables(String html) {
+    if (!html.contains('<table')) return html;
+    return html.replaceAllMapped(
+      RegExp(r'<table([^>]*)>([\s\S]*?)</table>', caseSensitive: false),
+      (match) {
+        final attributes = match.group(1) ?? '';
+        if (attributes.contains('wide-table')) return match.group(0)!;
+        if (_columnCount(match.group(2) ?? '') < wideTableColumnThreshold) {
+          return match.group(0)!;
+        }
+        return '<table${_withWideClass(attributes)}>${match.group(2)}</table>';
+      },
+    );
+  }
+
+  static String _withWideClass(String attributes) {
+    final declared = RegExp(
+      r'class\s*=\s*"([^"]*)"',
+      caseSensitive: false,
+    ).firstMatch(attributes);
+    if (declared == null) return '$attributes class="wide-table"';
+    final merged = '${declared.group(1)} wide-table'.trim();
+    return attributes.replaceFirst(declared.group(0)!, 'class="$merged"');
+  }
+
+  static int _columnCount(String tableBody) {
+    final row = RegExp(
+      r'<tr[^>]*>([\s\S]*?)</tr>',
+      caseSensitive: false,
+    ).firstMatch(tableBody);
+    if (row == null) return 0;
+    return RegExp(
+      r'<t[hd]\b',
+      caseSensitive: false,
+    ).allMatches(row.group(1) ?? '').length;
+  }
+
+  /// A container left behind by a moved table (or a writer that wrapped a table
+  /// in a blockquote) renders as an empty box or an extra blank page. Chapter
+  /// and page break markers are deliberately excluded: they are empty by design.
+  static String _dropEmptyContainers(String html) {
+    final emptyTableWrap = RegExp(
+      r'<div\b[^>]*class="[^"]*(?:short-table|table-wrap|table-figure)[^"]*"'
+      r'[^>]*>\s*</div>',
+      caseSensitive: false,
+    );
+    final emptyQuote = RegExp(
+      r'<blockquote\b[^>]*>\s*</blockquote>',
+      caseSensitive: false,
+    );
+    var output = html;
+    for (var pass = 0; pass < 5; pass++) {
+      final cleaned = output
+          .replaceAll(emptyTableWrap, '')
+          .replaceAll(emptyQuote, '');
+      if (cleaned == output) break;
+      output = cleaned;
+    }
+    return output;
+  }
 
   static String _styleOf(String html) {
     final buffer = StringBuffer();
@@ -1294,7 +1490,9 @@ class ResearchErrorRegistry {
         style.contains('table-layout: fixed') &&
         style.contains('word-wrap: break-word') &&
         style.contains('overflow-wrap: anywhere') &&
-        style.contains('page-break-inside: avoid');
+        style.contains('page-break-inside: avoid') &&
+        style.contains('wide-table') &&
+        style.contains('list-style: none');
     if (complete) return html;
     if (!html.contains('</style>')) return html;
     return html.replaceFirst('</style>', '$guardStyle</style>');

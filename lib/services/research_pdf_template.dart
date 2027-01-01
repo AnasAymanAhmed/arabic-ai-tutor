@@ -76,9 +76,15 @@ class ResearchPdfTemplate {
     a { color: #0b5cad; text-decoration: none; word-break: break-all; }
     .ref-url { word-break: break-all; overflow-wrap: anywhere; unicode-bidi: plaintext; }
     .math, .math-callout, .frac { font-family: 'NotoSansMath', 'Noto Sans Math', 'DejaVu Sans', serif; }
-    ol.toc li { margin-bottom: 6pt; font-size: 11pt; }
+    /* The canonical "N." prefix already lives in the item text, so the list
+       marker is off and page 1 never prints a number twice. */
+    ol.toc { list-style: none; list-style-type: none; margin: 0; padding: 0; }
+    ol.toc li { margin-bottom: 6pt; font-size: 11pt; list-style: none; }
     ol.toc li.appendix { list-style: none; }
     ol.toc li.unnumbered { list-style: none; }
+    /* Six or more columns: smaller type, no mid-word breaking (P2). */
+    table.wide-table { font-size: 8.5pt; }
+    table.wide-table th, table.wide-table td { font-size: 8.5pt; word-break: normal; overflow-wrap: break-word; }
     h2.appendix-heading { border-bottom-style: dashed; }
     .toc-block { margin-top: 18pt; page-break-inside: auto; }
     .toc-block h1 { page-break-after: avoid; }
@@ -144,9 +150,15 @@ class ResearchPdfTemplate {
     .ref-url { word-break: break-all; overflow-wrap: anywhere; unicode-bidi: plaintext; }
     .math, .math-callout, .frac, .katex { font-family: 'NotoSansMath', 'Noto Sans Math', 'KaTeX_Main', 'DejaVu Sans', serif; }
     .katex-display { margin: 10pt 0; page-break-inside: avoid; }
-    ol.toc li { margin-bottom: 7pt; font-size: 11pt; }
+    /* No automatic marker on top of the canonical "N." prefix (E2). */
+    ol.toc { list-style: none; list-style-type: none; margin: 0; padding: 0; }
+    ol.toc li { margin-bottom: 7pt; font-size: 11pt; list-style: none; }
     ol.toc li.appendix { list-style: none; color: #1e40af; }
     ol.toc li.unnumbered { list-style: none; }
+    /* Wide parameter/tensor tables keep readable headers instead of
+       "Benchma-rk" / "Complexi-ty" (P2). */
+    table.wide-table { font-size: 8.5pt; }
+    table.wide-table th, table.wide-table td { font-size: 8.5pt; word-break: normal; overflow-wrap: break-word; }
     h2.appendix-heading { border-$accentSide-style: dashed; background: #f8fafc; }
     .toc-block { margin-top: 16pt; padding: 12pt 14pt; background: #f8fafc; border: 0.6pt solid #dbeafe; border-radius: 10pt; page-break-inside: auto; }
     .toc-block h1 { page-break-after: avoid; font-size: 15pt; }
