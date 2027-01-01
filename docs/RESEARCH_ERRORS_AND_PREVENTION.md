@@ -24,7 +24,9 @@ is enforced by `lib/services/research_error_registry.dart`, then verified by
 Machine-readable contract:
 
 * every rule carries a stable id — `E1`…`E9` for the errors already observed in
-  `Report_11`, `Report_13` and `Report_14`, `P1`…`P8` for the anticipated ones;
+  `Report_11`, `Report_13` and `Report_14`, `P1`…`P12` for the anticipated ones
+  (including the Phase 3 export defects: generic file names, DOI duplicates,
+  lost diacritics and the math font shadowing the text font);
 * the id list of this file and `ResearchErrorRegistry.rules` must stay
   identical, otherwise the specification and the code have drifted and CI
   (`flutter test`) fails;
@@ -311,6 +313,71 @@ it blank — the classic "orphan page" of long reports.
   forced break in front of such a chapter (the content stays, the page break
   does not), and the audit re-checks the rendered document.
 
+### P9 · Generic export file names instead of the report topic
+
+Every export used to land in the temp directory as `Academic Research
+Report.pdf`, so three consecutive reports overwrote each other and the user could
+not tell the standard sheet from the luxury one in the share sheet.
+
+* **Rule:** the name of an export is built from the report topic — a
+  filesystem-safe slug of at most 65 characters — plus the template variant and
+  the real extension: `<Topic>_Standard.pdf`, `<Topic>_Luxury.pdf`, `<Topic>.doc`.
+  Only a title with no usable word falls back to
+  `Research_Report_<yyyyMMdd_HHmmss>`.
+* **Enforcement:** `ResearchExportService.exportFileName()` (called by both
+  `exportPdf()` and `exportWord()`) folds Latin accents with
+  `ResearchText.foldLatinAccents()` (`Lévy` → `Levy`), keeps Arabic letters,
+  collapses every other run of characters into one `_` and truncates on a word
+  boundary; `ResearchExportService.topicSlug()` is the testable core.
+
+### P10 · Duplicate references under different indices (same DOI or title)
+
+One work can enter the bibliography twice — OpenAlex and Tavily return it with
+different author formatting, a DOI in another letter case, or the writer reprints
+it — and then two `[n]` markers point at the same paper while the body cites the
+one that is about to be renumbered.
+
+* **Rule:** before the final `[N]` indices are assigned, an entry is merged into
+  the canonical one when its normalized DOI (`https://doi.org/10.1000/ABC` →
+  `10.1000/abc`) matches, or when its normalized title is more than 90 % similar
+  (`referenceTitleSimilarityThreshold`); in-text citations are rewritten to the
+  surviving index, and the bibliography stays 1-to-1 with the citations.
+* **Enforcement:** `ResearchExportService._parseReferenceEntries()` curates the
+  markdown bibliography and returns the citation `remap` applied by
+  `_remapCitations()`; `ResearchErrorRegistry._collapseDuplicateReferences()`
+  performs the same merge on the rendered HTML, renumbers the survivors and
+  rewrites every `[n]` outside code blocks, and `_auditReferenceDuplicates()`
+  reports any duplicate as `P10`.
+
+### P11 · Decomposed diacritics and replacement glyphs (Lévy)
+
+`Report_14` printed `Lévy` as `L vy`: a PDF extract delivered `e` + U+0301 and
+none of the export fonts carries a combining acute, so the accent slot stayed
+empty. `U+FFFD` left behind by a decoder is the same class of defect.
+
+* **Rule:** no combining Latin diacritic and no replacement character may reach
+  the PDF or Word stream; accented Latin is always precomposed (`é`, `ç`, `ñ`).
+  Math accents this app typesets on purpose (`\hat` U+0302, `\tilde` U+0303,
+  `\bar` U+0304, `\vec` U+20D7) are never folded — `Ô` is not `Ô`.
+* **Enforcement:** `ResearchText.composeLatinDiacritics()` recombines every
+  supported base+mark pair; `ResearchErrorRegistry._repairDiacritics()` runs the
+  pass outside fenced code and drops `U+FFFD`, and `_auditDiacritics()` reports a
+  surviving pair as `P11`.
+
+### P12 · Math font shadowing the text font (vanished Greek and accents)
+
+The embedded `NotoSansMath` font carries the math glyphs but almost no accented
+Latin. As long as it led the `body` font stack, `é` had no glyph and Greek
+letters fell back to a symbol font that replaced them (`\theta` → `0`).
+
+* **Rule:** `body` must start with a text family (`Cairo`, `Noto Sans`,
+  `DejaVu Sans`); `'NotoSansMath'` / `'Noto Sans Math'` may only appear on
+  `.math`, `.math-callout` and `.frac`.
+* **Enforcement:** both `ResearchPdfTemplate` stylesheets declare the math font
+  on the math selectors only; `ResearchErrorRegistry._auditTextFontPrecedence()`
+  reports a `body` stack that starts with the math font as `P12` and
+  `_repairTextFontPrecedence()` removes the math family from that stack.
+
 ---
 
 ## Export threading contract (no ANR on export)
@@ -362,6 +429,10 @@ responding" dialog on the first tap of **PDF قياسي** / **PDF فاخر**.
 | P6 | `_fillEmptyMathSlots`, `PdfExporter.injectMathFont` | `an empty math argument is filled instead of shipped` |
 | P7 | `ResearchExportService._pinFiguresToResultsChapter`, `_auditFigurePlacement` | `the captured figure is pinned to the results chapter` |
 | P8 | `_dropOrphanChapterBreaks` | `a near-empty chapter never starts on a forced break` |
+| P9 | `ResearchExportService.exportFileName`, `topicSlug`, `ResearchText.foldLatinAccents` | `an export is named after the report topic` |
+| P10 | `ResearchExportService._parseReferenceEntries`, `_remapCitations`, `_collapseDuplicateReferences` | `a DOI duplicate collapses into one entry and keeps the citation` |
+| P11 | `ResearchText.composeLatinDiacritics`, `_repairDiacritics`, `_auditDiacritics` | `a decomposed Levy keeps its accent` |
+| P12 | `ResearchPdfTemplate` body stack, `_auditTextFontPrecedence`, `_repairTextFontPrecedence` | `the math font never shadows the text font` |
 
 ## Change protocol
 

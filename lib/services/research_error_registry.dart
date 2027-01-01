@@ -134,6 +134,26 @@ class ResearchErrorRegistry {
       'Near-empty orphan pages from forced chapter breaks',
       historical: false,
     ),
+    ResearchRule(
+      'P9',
+      'Generic export file names instead of the report topic',
+      historical: false,
+    ),
+    ResearchRule(
+      'P10',
+      'Duplicate references under different indices (same DOI or title)',
+      historical: false,
+    ),
+    ResearchRule(
+      'P11',
+      'Decomposed diacritics and replacement glyphs (Lévy)',
+      historical: false,
+    ),
+    ResearchRule(
+      'P12',
+      'Math font shadowing the text font (vanished Greek and accents)',
+      historical: false,
+    ),
   ];
 
   /// The academic report is locked to Chapters 1–11 plus Appendices A/B and
@@ -177,7 +197,11 @@ class ResearchErrorRegistry {
     output = _collapseBreaks(output); // P3
     output = _pinNotationTableBelowIntro(output); // E4/E9
     output = _dropOrphanNotationParagraphs(output); // E9
+    output = _dropOrphanNotationHeadings(output); // E9
+    output = _repairTextFontPrecedence(output); // P12
+    output = _repairDiacritics(output); // P11
     output = _sanitizeTextNodes(output); // E5, E6, E7, P1, P6
+    output = _collapseDuplicateReferences(output); // P10
     output = _rectifyCitations(output); // P4
     output = _markWideTables(output); // P2
     output = _dropEmptyContainers(output); // P3
@@ -274,11 +298,11 @@ class ResearchErrorRegistry {
     _auditPageBreaks(document, fail);
     _auditNearEmptyPages(document, fail);
     _auditCitations(prose, fail);
+    _auditReferenceDuplicates(prose, fail); // P10
+    _auditDiacritics(prose, fail); // P11
+    _auditTextFontPrecedence(html, fail); // P12
 
-    return ResearchGuardReport(
-      checkedRuleIds: ruleIds,
-      violations: violations,
-    );
+    return ResearchGuardReport(checkedRuleIds: ruleIds, violations: violations);
   }
 
   // ------------------------------------------------------------------- E1/E2 --
@@ -326,7 +350,8 @@ class ResearchErrorRegistry {
         chapterNumber = isAppendix || leading == null
             ? (isAppendix ? 0 : chapterNumber + 1)
             : int.parse(leading.group(1)!);
-        final doubled = RegExp(r'^\s*(\d{1,3})\s*\.\s*\1\s*\.').firstMatch(text);
+        final doubled = RegExp(r'^\s*(\d{1,3})\s*\.\s*\1\s*\.')
+            .firstMatch(text);
         if (doubled != null) {
           fail('E2', 'chapter heading carries a double number: "$text"');
         }
@@ -382,7 +407,7 @@ class ResearchErrorRegistry {
         fail(
           'E8',
           'chapter $number exceeds the locked $lockedChapterCount-chapter '
-          'structure',
+              'structure',
         );
       }
       if (!seen.add(number)) {
@@ -430,7 +455,7 @@ class ResearchErrorRegistry {
       fail(
         'P2',
         'a table with $wideTableColumnThreshold+ columns is not protected as '
-        'wide-table',
+            'wide-table',
       );
       break;
     }
@@ -477,11 +502,63 @@ class ResearchErrorRegistry {
       fail('E4', 'the notation contract is referenced but its table is absent');
     }
     if (_orphanNotationSpan(document) != null) {
-      fail(
-        'E9',
-        'a notation contract paragraph is not followed by its table',
-      );
+      fail('E9', 'a notation contract paragraph is not followed by its table');
     }
+    if (_orphanNotationHeadingSpan(document) != null) {
+      fail('E9', 'a duplicate notation contract heading has no table under it');
+    }
+  }
+
+  static final RegExp _headingBlock = RegExp(
+    r'<h([1-6])[^>]*>([\s\S]*?)</h\1>',
+    caseSensitive: false,
+  );
+
+  /// True when the markup at [index] opens the locked notation table, either
+  /// directly or through a wrapper and an introductory paragraph.
+  static bool _opensNotationTable(String html, int index) {
+    var rest = html.substring(index).trimLeft().toLowerCase();
+    final wrapper = RegExp(r'^<div[^>]*>\s*');
+    if (rest.startsWith('<p')) {
+      final close = rest.indexOf('</p>');
+      if (close < 0) return false;
+      rest = rest.substring(close + 4).trimLeft();
+    }
+    if (rest.startsWith('<table')) return true;
+    final match = wrapper.firstMatch(rest);
+    return match != null && rest.substring(match.end).startsWith('<table');
+  }
+
+  /// A duplicate `Canonical Notation and Dimensionality Contract` heading whose
+  /// paragraph was dropped as an orphan (`page 6` of `Report_13`) is bookkeeping
+  /// residue: it survives only when a table or a real paragraph follows it.
+  static ({int start, int end})? _orphanNotationHeadingSpan(String document) {
+    for (final match in _headingBlock.allMatches(document)) {
+      if (!_notationMention.hasMatch(_plainText(match.group(2) ?? ''))) {
+        continue;
+      }
+      if (_opensNotationTable(document, match.end)) continue;
+      if (document
+          .substring(match.end)
+          .trimLeft()
+          .toLowerCase()
+          .startsWith('<p')) {
+        continue;
+      }
+      return (start: match.start, end: match.end);
+    }
+    return null;
+  }
+
+  static String _dropOrphanNotationHeadings(String html) {
+    var output = html;
+    for (var pass = 0; pass < 6; pass++) {
+      final span = _orphanNotationHeadingSpan(output);
+      if (span == null) break;
+      output =
+          '${output.substring(0, span.start)}${output.substring(span.end)}';
+    }
+    return output;
   }
 
   /// The first `<p>` that announces the canonical notation contract while the
@@ -640,7 +717,9 @@ class ResearchErrorRegistry {
 
   static final RegExp _rawDollarMath = RegExp(r'\$[^$\n]{1,200}\$');
   static final RegExp _corruptedComplexity = RegExp(r'O!\(');
-  static final RegExp _standaloneAligned = RegExp(r'(?<![\w\\])aligned(?![\w])');
+  static final RegExp _standaloneAligned = RegExp(
+    r'(?<![\w\\])aligned(?![\w])',
+  );
 
   /// Internal audit vocabulary that must never reach a reader. Kept in sync
   /// with `VerificationEditorService.selfReferencePhrases`; the registry removed
@@ -775,7 +854,10 @@ class ResearchErrorRegistry {
   ) {
     final macro = _structuralMacro.firstMatch(_plainText(prose));
     if (macro != null) {
-      fail('P1', 'structural math macro reached the document: ${macro.group(0)}');
+      fail(
+        'P1',
+        'structural math macro reached the document: ${macro.group(0)}',
+      );
     }
     final style = _styleOf(document);
     if (!style.contains('overflow-wrap')) {
@@ -840,7 +922,7 @@ class ResearchErrorRegistry {
         fail(
           'P7',
           'a chart figure sits outside the results chapter '
-          '($resultsChapterNumber)',
+              '($resultsChapterNumber)',
         );
         return;
       }
@@ -911,7 +993,9 @@ class ResearchErrorRegistry {
       r'''<img\b[^>]*src\s*=\s*["']data:image/(?:png|jpeg);base64,''',
       caseSensitive: false,
     ).hasMatch(document);
-    if (figuresEmbedded && hasBareImage && _chartFigure.allMatches(document).isEmpty) {
+    if (figuresEmbedded &&
+        hasBareImage &&
+        _chartFigure.allMatches(document).isEmpty) {
       fail('P5', 'a data image was emitted outside a captioned figure');
     }
   }
@@ -968,7 +1052,7 @@ class ResearchErrorRegistry {
       fail(
         'P8',
         'a chapter under $minimumChapterCharacters characters starts on a '
-        'forced break and produces an orphan page',
+            'forced break and produces an orphan page',
       );
     }
   }
@@ -1050,10 +1134,259 @@ class ResearchErrorRegistry {
       final number = int.tryParse(match.group(1) ?? '');
       if (number == null) continue;
       if (!bibliography.numbers.contains(number)) {
-        fail('P4', 'in-text citation [${match.group(1)}] has no bibliography entry');
+        fail(
+          'P4',
+          'in-text citation [${match.group(1)}] has no bibliography entry',
+        );
       }
     }
   }
+
+  // --------------------------------------------------------------- P10/P11 --
+
+  /// Reference entries as they appear in the rendered bibliography, with the
+  /// span each one occupies so a duplicate can be removed without disturbing
+  /// its neighbours.
+  static List<({int start, int end, int number, String text})>
+  _referenceEntries(String html) {
+    final heading = _referencesHeading.firstMatch(html);
+    if (heading == null) return const [];
+    final entries = <({int start, int end, int number, String text})>[];
+    for (final match in _bibliographyEntry.allMatches(html, heading.end)) {
+      final number = int.tryParse(match.group(1) ?? '');
+      if (number == null) continue;
+      entries.add((
+        start: match.start,
+        end: match.end,
+        number: number,
+        text: _plainText(match.group(2) ?? ''),
+      ));
+    }
+    return entries;
+  }
+
+  static const double _referenceTitleThreshold = 0.90;
+
+  /// The surviving entry of a duplicated work, or null when the entry is new.
+  static int? _duplicateOf(
+    ({int start, int end, int number, String text}) entry,
+    Map<String, int> byDoi,
+    Map<String, int> byTitle,
+  ) {
+    final doi = ResearchText.referenceDoi(entry.text);
+    if (doi != null && byDoi[doi] != null) return byDoi[doi];
+    final title = ResearchText.referenceTitle(entry.text);
+    if (title.isEmpty) return null;
+    for (final known in byTitle.entries) {
+      if (ResearchText.titleSimilarity(known.key, title) >
+          _referenceTitleThreshold) {
+        return known.value;
+      }
+    }
+    return null;
+  }
+
+  /// The same work can enter the bibliography twice under two indices: the
+  /// providers hand it back with different author formatting and the writer
+  /// reprints it. Two entries are the same when their normalized DOI matches,
+  /// or when their normalized titles are more than 90 % similar.
+  static void _auditReferenceDuplicates(
+    String prose,
+    void Function(String ruleId, String detail) fail,
+  ) {
+    final entries = _referenceEntries(prose);
+    if (entries.length < 2) return;
+    final byDoi = <String, int>{};
+    final byTitle = <String, int>{};
+    for (final entry in entries) {
+      final survivor = _duplicateOf(entry, byDoi, byTitle);
+      if (survivor != null) {
+        fail('P10', 'reference [${entry.number}] duplicates [$survivor]');
+        continue;
+      }
+      final doi = ResearchText.referenceDoi(entry.text);
+      final title = ResearchText.referenceTitle(entry.text);
+      if (doi != null) byDoi[doi] = entry.number;
+      if (title.isNotEmpty) byTitle[title] = entry.number;
+    }
+  }
+
+  /// Collapses a duplicated bibliography entry into its canonical index,
+  /// renumbers the survivors contiguously and rewrites the in-text citations so
+  /// the citation-to-bibliography mapping stays 1-to-1.
+  static String _collapseDuplicateReferences(String html) {
+    final entries = _referenceEntries(html);
+    if (entries.length < 2) return html;
+
+    final byDoi = <String, int>{};
+    final byTitle = <String, int>{};
+    final canonical = <int, int>{};
+    final duplicates = <({int start, int end, int number})>[];
+    for (final entry in entries) {
+      final survivor = _duplicateOf(entry, byDoi, byTitle);
+      if (survivor != null) {
+        canonical[entry.number] = survivor;
+        duplicates.add((
+          start: entry.start,
+          end: entry.end,
+          number: entry.number,
+        ));
+        continue;
+      }
+      canonical[entry.number] = entry.number;
+      final doi = ResearchText.referenceDoi(entry.text);
+      final title = ResearchText.referenceTitle(entry.text);
+      if (doi != null) byDoi[doi] = entry.number;
+      if (title.isNotEmpty) byTitle[title] = entry.number;
+    }
+    if (duplicates.isEmpty) return html;
+
+    final dropped = duplicates.map((d) => d.number).toSet();
+    final renumbered = <int, int>{};
+    for (final entry in entries) {
+      if (dropped.contains(entry.number)) continue;
+      renumbered[entry.number] = renumbered.length + 1;
+    }
+    final remap = <int, int>{
+      for (final entry in canonical.entries)
+        if (renumbered[entry.value] != null)
+          entry.key: renumbered[entry.value]!,
+    };
+
+    var output = html;
+    for (final duplicate in duplicates.reversed) {
+      output =
+          output.substring(0, duplicate.start) +
+          output.substring(duplicate.end);
+    }
+    output = output.replaceAllMapped(_bibliographyEntry, (match) {
+      final number = int.tryParse(match.group(1) ?? '');
+      final next = number == null ? null : remap[number];
+      if (next == null || next == number) return match.group(0)!;
+      return '[$next]${match.group(2) ?? ''}';
+    });
+    return _remapInTextCitations(output, remap);
+  }
+
+  /// Rewrites `[old]` markers outside code blocks and outside markdown links.
+  static String _remapInTextCitations(String html, Map<int, int> remap) {
+    final heading = _referencesHeading.firstMatch(html);
+    final bodyEnd = heading?.start ?? html.length;
+    final body = html.substring(0, bodyEnd);
+    final tail = html.substring(bodyEnd);
+    final masked = <String>[];
+    final withMarkers = body.replaceAllMapped(
+      RegExp(r'<(pre|code)\b[\s\S]*?</\1>', caseSensitive: false),
+      (match) {
+        masked.add(match.group(0)!);
+        return '\uE100R${masked.length - 1}\uE101';
+      },
+    );
+    var rewritten = withMarkers.replaceAllMapped(
+      RegExp(r'\[(\d{1,3})\](?!\()'),
+      (match) {
+        final number = int.tryParse(match.group(1) ?? '');
+        final next = number == null ? null : remap[number];
+        return next == null ? match.group(0)! : '[$next]';
+      },
+    );
+    for (var index = 0; index < masked.length; index++) {
+      rewritten = rewritten.replaceAll('\uE100R$index\uE101', masked[index]);
+    }
+    return '$rewritten$tail';
+  }
+
+  /// A PDF extract delivers `Lévy` as `e` + U+0301, and a font without the
+  /// combining mark printed the word as `L vy`. The `U+FFFD` a decoder leaves
+  /// behind is equally unreadable.
+  static void _auditDiacritics(
+    String prose,
+    void Function(String ruleId, String detail) fail,
+  ) {
+    if (prose.contains('\uFFFD')) {
+      fail('P11', 'the rendered text contains a replacement character');
+    }
+    if (ResearchText.composeLatinDiacritics(prose) != prose) {
+      fail('P11', 'a Latin letter is still decomposed from its diacritic');
+    }
+  }
+
+  static String _repairDiacritics(String html) {
+    if (!html.contains('\uFFFD') &&
+        ResearchText.composeLatinDiacritics(html) == html) {
+      return html;
+    }
+    final masked = <String>[];
+    var output = html.replaceAllMapped(
+      RegExp(r'<(pre|code)\b[\s\S]*?</\1>', caseSensitive: false),
+      (match) {
+        masked.add(match.group(0)!);
+        return '\uE100D${masked.length - 1}\uE101';
+      },
+    );
+    output = ResearchText.composeLatinDiacritics(
+      output.replaceAll('\uFFFD', ''),
+    );
+    for (var index = 0; index < masked.length; index++) {
+      output = output.replaceAll('\uE100D$index\uE101', masked[index]);
+    }
+    return output;
+  }
+
+  static final RegExp _bodyRule = RegExp(
+    r'(body\s*\{)([^}]*)\}',
+    caseSensitive: false,
+  );
+
+  static final RegExp _fontFamilyDeclaration = RegExp(
+    r'font-family\s*:([^;]+)',
+    caseSensitive: false,
+  );
+
+  static const Set<String> _mathFontFamilies = {
+    "'NotoSansMath'",
+    "'Noto Sans Math'",
+    'NotoSansMath',
+    'Noto Sans Math',
+  };
+
+  /// The embedded math font carries math glyphs but almost no accented Latin,
+  /// so a `body { font-family: … 'NotoSansMath' … }` rule shadowed the text
+  /// font and `Lévy` printed as `L vy`.
+  static void _auditTextFontPrecedence(
+    String html,
+    void Function(String ruleId, String detail) fail,
+  ) {
+    for (final rule in _bodyRule.allMatches(html)) {
+      final family = _fontFamilyDeclaration.firstMatch(rule.group(2) ?? '');
+      if (family == null) continue;
+      final first = (family.group(1) ?? '').split(',').first.trim();
+      if (_mathFontFamilies.contains(first)) {
+        fail('P12', 'the body font stack starts with the math font: $first');
+      }
+    }
+  }
+
+  static String _repairTextFontPrecedence(String html) =>
+      html.replaceAllMapped(_bodyRule, (rule) {
+        final declaration = rule.group(2) ?? '';
+        final family = _fontFamilyDeclaration.firstMatch(declaration);
+        if (family == null) return rule.group(0)!;
+        final stack = (family.group(1) ?? '').split(',');
+        if (!_mathFontFamilies.contains(stack.first.trim())) {
+          return rule.group(0)!;
+        }
+        final text = stack
+            .map((f) => f.trim())
+            .where((f) => f.isNotEmpty && !_mathFontFamilies.contains(f))
+            .toList();
+        if (text.isEmpty) return rule.group(0)!;
+        final patched = declaration.replaceFirst(
+          family.group(1)!,
+          ' ${text.join(', ')}',
+        );
+        return '${rule.group(1)}$patched}';
+      });
 
   // ---------------------------------------------------------------- repairs --
 
@@ -1120,9 +1453,8 @@ class ResearchErrorRegistry {
         return match.group(0)!;
       }
       if (level != 3 || chapterNumber == 0) return match.group(0)!;
-      final numbering = RegExp(
-        r'^\s*(\d{1,3})(?:\s*\.\s*(\d{1,3}))?\s*\.\s*',
-      ).firstMatch(text);
+      final numbering = RegExp(r'^\s*(\d{1,3})(?:\s*\.\s*(\d{1,3}))?\s*\.\s*')
+          .firstMatch(text);
       if (numbering == null) return match.group(0)!;
       final base = int.parse(numbering.group(1)!);
       if (base == chapterNumber) return match.group(0)!;
@@ -1177,10 +1509,7 @@ class ResearchErrorRegistry {
     }
 
     var work = html.replaceAllMapped(
-      RegExp(
-        r'<(pre|code|style|script)\b[\s\S]*?</\1>',
-        caseSensitive: false,
-      ),
+      RegExp(r'<(pre|code|style|script)\b[\s\S]*?</\1>', caseSensitive: false),
       (match) => protect(match.group(0)!),
     );
     work = work.replaceAllMapped(RegExp(r'>([^<>]+)<'), (match) {
@@ -1268,7 +1597,9 @@ class ResearchErrorRegistry {
     r'\qquad': ' ',
   };
 
-  static final RegExp _fracMacro = RegExp(r'\\[dt]?frac\{([^{}]+)\}\{([^{}]+)\}');
+  static final RegExp _fracMacro = RegExp(
+    r'\\[dt]?frac\{([^{}]+)\}\{([^{}]+)\}',
+  );
   static final RegExp _wrapMacro = RegExp(
     r'\\(?:mathcal|mathbb|mathbf|mathrm|text|operatorname|overrightarrow|'
     r'widehat|widetilde|overline|underline|hat|tilde|bar|vec|underbrace)'
@@ -1278,10 +1609,7 @@ class ResearchErrorRegistry {
   static String _stripLatex(String text) {
     if (!text.contains(r'\') && !text.contains(r'$')) return text;
     var output = text
-        .replaceAll(
-          RegExp(r'\\(?:begin|end)\{[^{}]*\}'),
-          ' ',
-        )
+        .replaceAll(RegExp(r'\\(?:begin|end)\{[^{}]*\}'), ' ')
         .replaceAll(RegExp(r'\$([^$\n]{1,200})\$'), r'$1');
     for (var pass = 0; pass < 2; pass++) {
       output = output.replaceAllMapped(_fracMacro, (match) {
@@ -1329,10 +1657,7 @@ class ResearchErrorRegistry {
     });
     final masked = <String>[];
     body = body.replaceAllMapped(
-      RegExp(
-        r'<(pre|code)\b[\s\S]*?</\1>',
-        caseSensitive: false,
-      ),
+      RegExp(r'<(pre|code)\b[\s\S]*?</\1>', caseSensitive: false),
       (match) {
         masked.add(match.group(0)!);
         return '\uE100C${masked.length - 1}\uE101';
@@ -1512,9 +1837,10 @@ class ResearchErrorRegistry {
 
   static final RegExp _tag = RegExp(r'<[^>]*>');
 
-  static String _plainText(String html) => _decodeEntities(
-    html.replaceAll(_tag, ' '),
-  ).replaceAll(RegExp(r'[ \t]{2,}'), ' ').trim();
+  static String _plainText(String html) =>
+      _decodeEntities(html.replaceAll(_tag, ' '))
+          .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
+          .trim();
 
   static String _decodeEntities(String text) => text
       .replaceAll('&amp;', '&')

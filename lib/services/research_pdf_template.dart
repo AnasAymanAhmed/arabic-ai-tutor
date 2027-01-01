@@ -49,7 +49,7 @@ class ResearchPdfTemplate {
     final marginSide = isEn ? 'margin-left' : 'margin-right';
     return '''
     @page { size: $pageSize; margin: 18mm 16mm; mso-page-orientation: ${pageSize.contains('landscape') ? 'landscape' : 'portrait'}; }
-    body { direction: $dir; text-align: $align; font-family: Cairo, 'Noto Sans', 'NotoSansMath', 'Noto Sans Math', 'Noto Sans Symbols 2', 'Segoe UI', 'Segoe UI Symbol', 'DejaVu Sans', 'Arial Unicode MS', Arial, sans-serif; line-height: 1.75; font-size: 10.5pt; color: #1e293b; }
+    body { direction: $dir; text-align: $align; font-family: Cairo, 'Noto Sans', 'DejaVu Sans', 'Noto Sans Symbols 2', 'Segoe UI', 'Segoe UI Symbol', 'Arial Unicode MS', Arial, sans-serif; line-height: 1.75; font-size: 10.5pt; color: #1e293b; }
     .cover { text-align: center; padding-top: 2.4cm; page-break-after: auto; }
     .cover-card { border: 1.5pt solid #1e3a5f; border-radius: 10pt; padding: 28pt 24pt; margin: 0 auto; max-width: 85%; background: #f8fafc; }
     .cover h1 { font-size: 24pt; color: #143252; margin: 0 0 14pt 0; line-height: 1.35; }
@@ -115,7 +115,7 @@ class ResearchPdfTemplate {
     final marginSide = isEn ? 'margin-left' : 'margin-right';
     return '''
     @page { size: $pageSize; margin: 20mm 17mm 18mm 17mm; mso-page-orientation: ${pageSize.contains('landscape') ? 'landscape' : 'portrait'}; }
-    body { direction: $dir; text-align: $align; font-family: Cairo, 'Noto Sans', 'NotoSansMath', 'Noto Sans Math', 'DejaVu Sans', Arial, sans-serif; line-height: 1.8; font-size: 11pt; color: $slate; background: #ffffff; }
+    body { direction: $dir; text-align: $align; font-family: Cairo, 'Noto Sans', 'DejaVu Sans', 'Segoe UI', Arial, sans-serif; line-height: 1.8; font-size: 11pt; color: $slate; background: #ffffff; }
     .cover { text-align: center; padding: 1.6cm 0 0.6cm 0; page-break-after: auto; }
     .cover-card { border: 0; border-radius: 14pt; padding: 34pt 26pt; margin: 0 auto; max-width: 92%; color: #ffffff; background: linear-gradient(135deg, $navy 0%, #274a9c 62%, #3b6ea5 100%); box-shadow: 0 6pt 18pt rgba(30, 58, 138, 0.24); }
     .cover h1 { font-size: 25pt; color: #ffffff; margin: 0 0 16pt 0; line-height: 1.3; letter-spacing: 0.2pt; }
@@ -180,7 +180,8 @@ class ResearchPdfTemplate {
   /// Head additions of the luxury document: KaTeX stylesheet, its auto-render
   /// script and the `renderMathInElement` bootstrap. Everything degrades to the
   /// CSS math fallback when the CDN is unreachable.
-  static String luxuryHeadAssets() => '''
+  static String luxuryHeadAssets() =>
+      '''
   <link rel="stylesheet" href="$katexBaseUrl/katex.min.css">
   <script defer src="$katexBaseUrl/katex.min.js"></script>
   <script defer src="$katexBaseUrl/contrib/auto-render.min.js"></script>''';

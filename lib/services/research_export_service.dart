@@ -45,13 +45,11 @@ class ResearchExportService {
       figures: PdfExporter.engineFigures,
     );
     final html = assembled.html;
-    final resolvedTitle = resolveReportTitle(title, markdown);
     final directory = outputDirectory == null
         ? await getTemporaryDirectory()
         : Directory(outputDirectory);
-    final file = File(
-      path.join(directory.path, '${_safeName(fileName ?? resolvedTitle)}.doc'),
-    );
+    final name = fileName ?? exportFileName(title: title, word: true);
+    final file = File(path.join(directory.path, name));
     await file.writeAsString(html, encoding: utf8, flush: true);
     return file;
   }
@@ -70,15 +68,75 @@ class ResearchExportService {
       landscapeSlides: landscapeSlides,
       style: style,
     );
-    final resolvedTitle = resolveReportTitle(title, markdown);
     final directory = outputDirectory == null
         ? await getTemporaryDirectory()
         : Directory(outputDirectory);
-    final file = File(
-      path.join(directory.path, '${_safeName(fileName ?? resolvedTitle)}.pdf'),
-    );
+    final name = fileName ?? exportFileName(title: title, style: style);
+    final file = File(path.join(directory.path, name));
     await file.writeAsBytes(bytes, flush: true);
     return file;
+  }
+
+  /// Longest topic slug kept in an exported file name.
+  static const int maxFileNameSlug = 65;
+
+  /// Topic-based export file name instead of a generic counter:
+  /// `Hierarchical_Bayesian_Tensor_Levy_Forecasting_Luxury.pdf`,
+  /// `…_Standard.pdf`, `….doc`. Only an empty title falls back to
+  /// `Research_Report_<timestamp>`.
+  @visibleForTesting
+  static String exportFileName({
+    required String title,
+    ResearchPdfStyle? style,
+    bool word = false,
+    DateTime? now,
+  }) {
+    final slug = topicSlug(title);
+    final variant = word
+        ? ''
+        : style == ResearchPdfStyle.luxury
+        ? '_Luxury'
+        : '_Standard';
+    final extension = word ? 'doc' : 'pdf';
+    if (slug.isEmpty) {
+      return 'Research_Report_${_timestamp(now ?? DateTime.now())}.$extension';
+    }
+    return '$slug$variant.$extension';
+  }
+
+  static final RegExp _slugWord = RegExp(r'[\p{L}\p{N}]+', unicode: true);
+
+  /// Filesystem-safe slug: Latin accents are folded (`Lévy` → `Levy`), Arabic
+  /// letters are kept as they are, every run of other characters becomes one
+  /// `_`, and the result is truncated at [maxFileNameSlug] characters without
+  /// cutting a word in half.
+  @visibleForTesting
+  static String topicSlug(String title) {
+    final cleaned = ResearchText.foldLatinAccents(
+      title
+          .replaceAll(RegExp(r'[*_`#]+'), ' ')
+          .replaceAll(RegExp(r'[<>:"/\\|?\x00-\x1F]'), ' '),
+    );
+    final words = _slugWord
+        .allMatches(cleaned)
+        .map((m) => m.group(0)!)
+        .toList();
+    if (words.isEmpty) return '';
+    final buffer = StringBuffer();
+    for (final word in words) {
+      final next = buffer.isEmpty ? word : '_$word';
+      if (buffer.length + next.length > maxFileNameSlug) break;
+      buffer.write(next);
+    }
+    return buffer.isEmpty
+        ? words.first.substring(0, maxFileNameSlug.clamp(0, words.first.length))
+        : buffer.toString();
+  }
+
+  static String _timestamp(DateTime time) {
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${time.year}${two(time.month)}${two(time.day)}_'
+        '${two(time.hour)}${two(time.minute)}${two(time.second)}';
   }
 
   @visibleForTesting
@@ -411,7 +469,8 @@ class ResearchExportService {
       final bareMatch = bare.firstMatch(title);
       if (bareMatch == null) continue;
       sequence++;
-      lines[i] = '$hashes $chapterNumber.$sequence ${bareMatch.group(2)!.trim()}';
+      lines[i] =
+          '$hashes $chapterNumber.$sequence ${bareMatch.group(2)!.trim()}';
     }
     return lines.join('\n');
   }
@@ -952,12 +1011,17 @@ class ResearchExportService {
     // Normalize recurring Arabic typographic confusions that break the
     // Bayesian terminology (e.g. «ببيس» instead of «بايز»).
     out = out.replaceAll('ببيس', 'بايز').replaceAll('باييس', 'بايز');
+    // A decomposed `e` + U+0301 is the same letter as `é` but has no glyph in
+    // the export fonts, so `Lévy` used to print as `L vy`.
+    out = ResearchText.composeLatinDiacritics(out);
     // Leaked prompt notes never reach the PDF/Word export.
     out = ResearchText.stripLeakedPromptNotes(out);
     return _sanitizeMathSymbols(out);
   }
 
-  static final RegExp _fractionOrRoot = RegExp(r'\\(?:sqrt|frac|dfrac|tfrac)\b');
+  static final RegExp _fractionOrRoot = RegExp(
+    r'\\(?:sqrt|frac|dfrac|tfrac)\b',
+  );
 
   /// Expands `\frac{a}{b}` → `(a)/(b)` and `\sqrt{a}` / `\sqrt[n]{a}` →
   /// `√(a)` / `ⁿ√(a)` with balanced-brace arguments, so nested fractions and
@@ -1404,28 +1468,47 @@ class ResearchExportService {
         .where((e) => e.isNotEmpty)
         .toList();
 
-    var entries = _parseReferenceEntries(
+    var curated = _parseReferenceEntries(
       entryBlocks,
       filterLowQuality: isEnglish,
     );
-    if (entries.isEmpty) {
-      entries = _parseReferenceEntries(entryBlocks, filterLowQuality: false);
+    if (curated.entries.isEmpty) {
+      curated = _parseReferenceEntries(entryBlocks, filterLowQuality: false);
     }
 
-    if (entries.isEmpty) return body;
+    if (curated.entries.isEmpty) return body;
     final heading = isEnglish
         ? '## References & Verified Sources'
         : '## قائمة المصادر والمراجع الموثقة';
-    final guardedBody = _guardCitationBounds(body, entries.length);
-    return '$guardedBody\n\n---\n\n$heading\n\n${entries.join('\n\n')}';
+    final guardedBody = _guardCitationBounds(
+      _remapCitations(body, curated.remap),
+      curated.entries.length,
+    );
+    return '$guardedBody\n\n---\n\n$heading\n\n${curated.entries.join('\n\n')}';
   }
 
-  static List<String> _parseReferenceEntries(
+  /// Similarity above which two reference titles are the same publication.
+  static const double referenceTitleSimilarityThreshold = 0.90;
+
+  /// Splits the writer's reference block into final entries.
+  ///
+  /// One paper can arrive twice (OpenAlex and Tavily return the same DOI with
+  /// different author formatting, a model reprints an entry with another
+  /// capitalisation). Before the final `[N]` indices are assigned, an entry is
+  /// merged into the canonical one when its normalized DOI matches or its
+  /// normalized title is more than [referenceTitleSimilarityThreshold] similar;
+  /// [remap] carries the surviving index of every original marker so the body
+  /// citations can be rewritten by [_remapCitations].
+  static ({List<String> entries, Map<int, int> remap}) _parseReferenceEntries(
     List<String> entryBlocks, {
     required bool filterLowQuality,
   }) {
     final entries = <String>[];
-    final seenUrls = <String>{};
+    final remap = <int, int>{};
+    final byDoi = <String, int>{};
+    final byUrl = <String, int>{};
+    final titles = <int, String>{};
+    var position = 0;
 
     for (final block in entryBlocks) {
       // Split single-line markdown list if multiple entries share one block
@@ -1438,6 +1521,11 @@ class ResearchExportService {
       }
       var joined = normalizedLines.join(' ').trim();
       if (joined.isEmpty) continue;
+      position++;
+      final marker = int.tryParse(
+        RegExp(r'^\s*\[(\d{1,3})\]').firstMatch(joined)?.group(1) ?? '',
+      );
+      final originalNumber = marker ?? position;
 
       if (filterLowQuality && _isLowQualityReference(joined)) continue;
 
@@ -1466,20 +1554,74 @@ class ResearchExportService {
         }
       }
 
-      if (url != null) {
-        if (!seenUrls.add(url.toLowerCase())) continue;
-      }
       joined = joined.replaceAll(RegExp(r'\s+'), ' ').trim();
       if (joined.isEmpty && url == null) continue;
 
-      final num = entries.length + 1;
-      if (url != null) {
-        entries.add('[$num] $joined\n$url');
-      } else {
-        entries.add('[$num] $joined');
+      final doi = referenceDoi(joined) ?? referenceDoi(url ?? '') ?? '';
+      final title = referenceTitle(joined);
+
+      // Merge into the canonical entry when the work is already listed.
+      var canonical = doi.isEmpty ? null : byDoi[doi];
+      canonical ??= url == null ? null : byUrl[url.toLowerCase()];
+      if (canonical == null && title.isNotEmpty) {
+        for (final entry in titles.entries) {
+          if (ResearchText.titleSimilarity(entry.value, title) >
+              referenceTitleSimilarityThreshold) {
+            canonical = entry.key;
+            break;
+          }
+        }
       }
+      if (canonical != null) {
+        remap[originalNumber] = canonical;
+        continue;
+      }
+
+      final num = entries.length + 1;
+      entries.add(url != null ? '[$num] $joined\n$url' : '[$num] $joined');
+      remap[originalNumber] = num;
+      if (doi.isNotEmpty) byDoi[doi] = num;
+      if (url != null) byUrl[url.toLowerCase()] = num;
+      if (title.isNotEmpty) titles[num] = title;
     }
-    return entries;
+    return (entries: entries, remap: remap);
+  }
+
+  /// Canonical DOI of a reference (`https://doi.org/10.1000/ABC` →
+  /// `10.1000/abc`), or null when the entry carries none.
+  @visibleForTesting
+  static String? referenceDoi(String entry) => ResearchText.referenceDoi(entry);
+
+  /// The publication title inside a reference entry, normalized for
+  /// comparison.
+  @visibleForTesting
+  static String referenceTitle(String entry) =>
+      ResearchText.referenceTitle(entry);
+
+  /// Rewrites `[old]` markers to the index their reference survived under.
+  /// Fenced code blocks and markdown links (`[1](https://…)`) are untouched.
+  static String _remapCitations(String text, Map<int, int> remap) {
+    if (remap.isEmpty) return text;
+    final fence = RegExp(r'```[\s\S]*?```|~~~[\s\S]*?~~~');
+    final buffer = StringBuffer();
+    var cursor = 0;
+    void rewrite(String prose) {
+      buffer.write(
+        prose.replaceAllMapped(RegExp(r'\[(\d{1,3})\](?!\()'), (m) {
+          final old = int.tryParse(m.group(1)!);
+          final next = old == null ? null : remap[old];
+          return next == null ? m.group(0)! : '[$next]';
+        }),
+      );
+    }
+
+    for (final match in fence.allMatches(text)) {
+      rewrite(text.substring(cursor, match.start));
+      buffer.write(match.group(0));
+      cursor = match.end;
+    }
+    rewrite(text.substring(cursor));
+    return buffer.toString();
   }
 
   /// Removes any `[k]` citation whose index falls outside the pinned
@@ -2021,10 +2163,9 @@ $tailScripts
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim()
         .toLowerCase();
-    final word = text.split(RegExp(r'[^a-z\u0600-\u06FF]+')).firstWhere(
-      (part) => part.isNotEmpty,
-      orElse: () => '',
-    );
+    final word = text
+        .split(RegExp(r'[^a-z\u0600-\u06FF]+'))
+        .firstWhere((part) => part.isNotEmpty, orElse: () => '');
     return switch (word) {
       'theorem' ||
       'lemma' ||
@@ -2169,9 +2310,7 @@ $tailScripts
           }
           final closed = end < lines.length;
           final bodyEnd = closed ? end : lines.length;
-          final unwrapped = _unwrapFencedTable(
-            lines.sublist(i + 1, bodyEnd),
-          );
+          final unwrapped = _unwrapFencedTable(lines.sublist(i + 1, bodyEnd));
           if (unwrapped != null) {
             out.addAll(unwrapped);
           } else {
@@ -2222,7 +2361,11 @@ $tailScripts
 
   /// True when the pipe line at [start] opens its own table, i.e. the next pipe
   /// line is a delimiter row.
-  static bool _startsNewTable(List<String> lines, List<bool> fences, int start) {
+  static bool _startsNewTable(
+    List<String> lines,
+    List<bool> fences,
+    int start,
+  ) {
     final next = start + 1;
     if (next >= lines.length || fences[next]) return false;
     return _tableDelimiterRow.hasMatch(lines[next]);
@@ -2248,12 +2391,7 @@ $tailScripts
     if (columns < 1) columns = 1;
     final rows = <String>[
       _formatTableRow(_fitCells(header, columns)),
-      '| ${[
-        for (var index = 0; index < columns; index++)
-          _formatDelimiterCell(
-            index < delimiter.length ? delimiter[index] : '---',
-          ),
-      ].join(' | ')} |',
+      '| ${[for (var index = 0; index < columns; index++) _formatDelimiterCell(index < delimiter.length ? delimiter[index] : '---')].join(' | ')} |',
     ];
     for (final row in block.skip(2)) {
       if (row.trim().isEmpty) continue;
@@ -2291,7 +2429,8 @@ $tailScripts
     return fitted;
   }
 
-  static String _formatTableRow(List<String> cells) => '| '
+  static String _formatTableRow(List<String> cells) =>
+      '| '
       '${cells.map((cell) => cell.replaceAll(RegExp(r'(?<!\\)\|'), r'\|')).join(' | ')}'
       ' |';
 
@@ -2699,10 +2838,7 @@ $tailScripts
         .replaceAll(RegExp(r'\\[A-Za-z]+'), '')
         // `replaceAll` writes the replacement verbatim; `$1` must be expanded
         // through `replaceAllMapped` or it reaches the page as a literal `$1`.
-        .replaceAllMapped(
-          RegExp(r'\\([{}%$&#_])'),
-          (match) => match.group(1)!,
-        );
+        .replaceAllMapped(RegExp(r'\\([{}%$&#_])'), (match) => match.group(1)!);
     out = out.replaceAll(RegExp(r'[{}]'), '');
     out = out.replaceAll(
       RegExp(r'(?<![A-Za-z0-9\u0370-\u03FF])[_^](?![A-Za-z0-9\u0370-\u03FF])'),
@@ -2756,16 +2892,6 @@ $tailScripts
   static String _formatDate(DateTime date) =>
       '${date.year}/${date.month.toString().padLeft(2, '0')}/'
       '${date.day.toString().padLeft(2, '0')}';
-
-  static String _safeName(String title) {
-    final value = title
-        .replaceAll(RegExp(r'[<>:"/\\|?*\u0000-\u001F]'), '')
-        .trim()
-        .replaceAll(RegExp(r'\s+'), '_');
-    return value.isEmpty
-        ? 'research'
-        : value.substring(0, value.length.clamp(0, 80).toInt());
-  }
 
   static String _escapeHtml(String value) => const HtmlEscape().convert(value);
 }
