@@ -16,6 +16,7 @@ import '../services/offline_ai_service.dart';
 import '../services/research_background_service.dart';
 import '../services/research_cancellation.dart';
 import '../services/research_evidence_engine.dart';
+import '../services/engines/engine_checkpoint.dart';
 import '../models/research_mission.dart';
 import '../models/research_pdf_style.dart';
 import '../services/research_service.dart';
@@ -1070,7 +1071,10 @@ class ChatController extends ChangeNotifier {
       ..remove('researchFinishedAt')
       ..remove('researchStopRequested')
       ..['researchTrace'] = const <Map<String, dynamic>>[]
-      ..['researchChapters'] = const <Map<String, dynamic>>[];
+      // The chapter cards are kept: the service seeds finished sections from
+      // the engine checkpoint, so the progress counter must not fall back to
+      // zero when a partial run is retried.
+      ..['researchChapters'] ??= const <Map<String, dynamic>>[];
     _setResearchStage(message, '🚀 بدء تنفيذ الخطة المعتمدة...', generation);
     notifyListeners();
     try {
@@ -1379,6 +1383,80 @@ class ChatController extends ChangeNotifier {
       ..['researchFinishedAt'] = DateTime.now().millisecondsSinceEpoch;
   }
 
+  /// Recovery state of a partially written run.
+  ///
+  /// The persisted `researchRecovery` map wins. When it is missing (messages
+  /// saved by an older build, a run interrupted before assembly, a restored
+  /// session) the same shape is rebuilt from the engine checkpoint, so a retry
+  /// continues from the finished chapters instead of restarting at Chapter 1.
+  Future<ResearchRecoveryState> researchRecoveryFor(
+    Map<String, dynamic> message,
+  ) async {
+    final raw = message['researchRecovery'];
+    if (raw is Map) {
+      final parsed = ResearchRecoveryState.fromJson(
+        Map<String, dynamic>.from(raw),
+      );
+      if (parsed.hasMissingChapters) return parsed;
+    }
+    final runId = message['researchRunId']?.toString().trim() ?? '';
+    final checkpoint = runId.isEmpty
+        ? null
+        : await const EngineCheckpointStore().load(runId);
+    final sections = checkpoint?.sections ?? const <int, String>{};
+    final completed = <int, String>{
+      for (final entry in sections.entries)
+        if (entry.value.trim().isNotEmpty) entry.key + 1: entry.value,
+    };
+    if (completed.isEmpty) return const ResearchRecoveryState();
+    final chapterCount = _plannedChapterCount(message, completed.keys);
+    final missing = [
+      for (var chapter = 1; chapter <= chapterCount; chapter++)
+        if (!completed.containsKey(chapter)) chapter,
+    ];
+    if (missing.isEmpty) return const ResearchRecoveryState();
+    final rawSources = message['researchSources'];
+    return ResearchRecoveryState(
+      missingChapters: missing,
+      completedChapters: completed,
+      lockedPlan: (checkpoint?.plan.trim().isNotEmpty ?? false)
+          ? checkpoint!.plan
+          : message['researchPlan'] as String? ?? '',
+      lockedSources: rawSources is List
+          ? [
+              for (final source in rawSources)
+                if (source is Map) ResearchSource.fromJson(source),
+            ]
+          : const [],
+    );
+  }
+
+  /// Chapter count of the locked plan: the highest completed chapter never
+  /// exceeds it, and the persisted chapter cards know every planned section.
+  int _plannedChapterCount(Map<String, dynamic> message, Iterable<int> done) {
+    var total = 0;
+    for (final chapter in done) {
+      if (chapter > total) total = chapter;
+    }
+    final rawChapters = message['researchChapters'];
+    if (rawChapters is List && rawChapters.length > total) {
+      total = rawChapters.length;
+    }
+    return total;
+  }
+
+  /// A run whose persisted chapter cards still hold a queued or failed section.
+  bool _hasUnfinishedChapters(Map<String, dynamic> message) {
+    final rawChapters = message['researchChapters'];
+    if (rawChapters is! List) return message['researchPhase'] == 'partial';
+    for (final chapter in rawChapters) {
+      if (chapter is! Map) continue;
+      final status = chapter['status']?.toString() ?? '';
+      if (status != 'done' && status.isNotEmpty) return true;
+    }
+    return message['researchPhase'] == 'partial';
+  }
+
   /// True resume for a partially written Academic HIGH run: regenerates only
   /// the missing chapters from the locked plan/sources, keeps every completed
   /// chapter verbatim, rebuilds the integrity report and re-exports the PDF.
@@ -1388,13 +1466,15 @@ class ChatController extends ChangeNotifier {
     required ValueChanged<String> showMessage,
   }) async {
     if (isLoading || activeChat == null) return;
-    final rawRecovery = message['researchRecovery'];
-    final recovery = rawRecovery is Map
-        ? ResearchRecoveryState.fromJson(
-            Map<String, dynamic>.from(rawRecovery),
-          )
-        : const ResearchRecoveryState();
+    final recovery = await researchRecoveryFor(message);
     if (!recovery.hasMissingChapters) {
+      if (_hasUnfinishedChapters(message)) {
+        // Nothing recoverable in the message or the checkpoint: re-run the
+        // locked plan. Finished chapters are still seeded from the engine
+        // checkpoint, so the run never starts again from Chapter 1.
+        await executeResearchPlan(message, showMessage: showMessage);
+        return;
+      }
       showMessage('كل الفصول مكتملة بالفعل.');
       return;
     }
@@ -1737,11 +1817,24 @@ class ChatController extends ChangeNotifier {
         );
   }
 
+  /// Template currently selected for PDF export.
+  ResearchPdfStyle get pdfStyle => ResearchPdfStyle.fromSettings(settings);
+
+  /// Remembers the template the user picked in the export sheet, so the next
+  /// export (including the pre-generated Academic HIGH PDF) starts from it.
+  Future<void> rememberPdfStyle(ResearchPdfStyle style) async {
+    if (settings['researchPdfStyle'] == style.id) return;
+    settings['researchPdfStyle'] = style.id;
+    await AppStorage.saveSettings(settings);
+    if (!_disposed) notifyListeners();
+  }
+
   Future<void> handleResearchExportAction(
     String action,
     Map<String, dynamic> message, {
     required String title,
     required ValueChanged<String> showMessage,
+    ResearchPdfStyle? style,
   }) async {
     final sourceMarkdown =
         (message['researchFullMarkdown'] as String?)?.trim().isNotEmpty == true
@@ -1817,7 +1910,7 @@ class ChatController extends ChangeNotifier {
           title: exportTitle,
           markdown: markdown,
           landscapeSlides: isPresentation,
-          style: ResearchPdfStyle.fromSettings(settings),
+          style: style ?? pdfStyle,
         );
         message['researchExport'] = {
           'path': file.path,

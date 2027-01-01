@@ -239,6 +239,15 @@ class VerificationEditorService {
     r'\s*\[(?:Weak Attribution|Audit:[^\]]*)\]',
     caseSensitive: false,
   );
+
+  /// Internal hypothesis markers the writer copies from the locked contract
+  /// (`[H1]`, `[H2]`, `[Supports H1]`, `[يدعم H1]`). They are run bookkeeping,
+  /// never part of the published prose.
+  static final RegExp _hypothesisTag = RegExp(
+    r'\s*\[\s*(?:supports?|contradicts?|refutes?|falsifies?|confirms?|'
+    r'يدعم|يناقض|يدحض|يكذّب|يؤكد)?\s*H[0-9]{1,2}\s*\]',
+    caseSensitive: false,
+  );
   static final RegExp _notationHeading = RegExp(
     r'\|\s*(?:Symbol|الرمز|Notation|الترميز)\s*\|',
     caseSensitive: false,
@@ -551,6 +560,7 @@ class VerificationEditorService {
     );
     output = output.replaceAll(_promptNote, '');
     output = output.replaceAll(_auditTag, '');
+    output = output.replaceAll(_hypothesisTag, '');
     output = output.replaceAll(RegExp(r'\n{3,}'), '\n\n');
     return output.trim();
   }
@@ -661,6 +671,22 @@ class VerificationEditorService {
     r'\[\s*اصطناعي\s*\]',
     r'القيم\s+الرقمية\s+موسومة',
     r'وُسمت\s+جميع\s+القيم',
+    // Chapter meta-commentary: a paper states its subject, it never describes
+    // its own structure or roadmap.
+    r'\bthis chapter (?:covers|introduces|presents|outlines|lays out|'
+    r'summaris|summariz|previews|reviews|describes|explains)\b',
+    r'\bthe chapter (?:covers|introduces|presents|outlines|lays out|'
+    r'summaris|summariz|previews|reviews|describes|explains)\b',
+    r'\bthis (?:chapter|section) (?:will|is going to)\b',
+    r'\bthe (?:remainder|rest) of (?:this|the) (?:report|paper|document|study)\b',
+    r'\bin the (?:following|next|remaining) (?:chapters|sections)\b',
+    r'\bthe (?:following|next|remaining) (?:chapters|sections) (?:will|are|present)\b',
+    r'\bchapter roadmap\b',
+    r'\breader (?:is|will be) (?:referred|directed) to\b',
+    r'يتناول\s+هذا\s+(?:الفصل|القسم)',
+    r'(?:يعرض|يقدّم|يناقش|يستعرض)\s+هذا\s+(?:الفصل|القسم)',
+    r'في\s+(?:الفصول|الأقسام)\s+(?:التالية|القادمة|اللاحقة)',
+    r'بقية\s+هذا\s+(?:التقرير|البحث|المستند)',
   ];
 
   static final List<RegExp> _selfReferenceRegexes = [
@@ -781,6 +807,86 @@ class VerificationEditorService {
     return output.join('\n').replaceAll(RegExp(r'\n{3,}'), '\n\n').trim();
   }
 
+  /// `Notation`, `Notation Table`, `Symbol Table`, `الرموز`, `جدول الرموز`.
+  static final RegExp _notationTitle = RegExp(
+    r'^(?:the\s+)?(?:canonical\s+)?(?:notation|symbols?|symbol\s+table|'
+    r'notation\s+table|glossary)\b'
+    r'|^(?:جدول\s+)?(?:الرموز|الترميز|المصطلحات)',
+    caseSensitive: false,
+  );
+
+  static final RegExp _bulletItem = RegExp(r'^\s*(?:[-*+•]|\d+[.)])\s+(.*)$');
+
+  /// Rebuilds a real notation table from a bulleted symbol list.
+  ///
+  /// The writer often answers the notation requirement with
+  /// `### Notation Table` followed by `- y_t: observation` bullets, which
+  /// duplicates the canonical symbol contract as plain text. A two-column
+  /// Markdown table renders as a typeset table in both PDF templates instead.
+  /// Bullet lists without a `symbol: meaning` separator and blocks that already
+  /// hold a table are left untouched.
+  String normalizeNotationTables(String text) {
+    if (text.isEmpty) return text;
+    final lines = text.replaceAll('\r\n', '\n').split('\n');
+    final output = <String>[];
+    var index = 0;
+    var inFence = false;
+    while (index < lines.length) {
+      final line = lines[index];
+      if (_fence.hasMatch(line)) inFence = !inFence;
+      final heading = inFence ? null : _heading.firstMatch(line);
+      if (heading == null || !_notationTitle.hasMatch(heading.group(2) ?? '')) {
+        output.add(line);
+        index++;
+        continue;
+      }
+      final level = heading.group(1)!.length;
+      final title = heading.group(2) ?? '';
+      output.add(line);
+      index++;
+      // Collect the block that belongs to this heading.
+      final block = <String>[];
+      while (index < lines.length) {
+        final next = lines[index];
+        final nextHeading = _heading.firstMatch(next);
+        if (nextHeading != null && nextHeading.group(1)!.length <= level) break;
+        block.add(next);
+        index++;
+      }
+      output.addAll(_asNotationTable(block, title));
+    }
+    return output.join('\n');
+  }
+
+  /// Converts the block when it is *only* a `symbol: meaning` bullet list;
+  /// prose, existing tables and free-form bullets are returned unchanged.
+  List<String> _asNotationTable(List<String> block, String title) {
+    final rows = <(String, String)>[];
+    for (final line in block) {
+      if (line.trim().isEmpty) continue;
+      if (line.trim().startsWith('|')) return block;
+      final bullet = _bulletItem.firstMatch(line);
+      if (bullet == null) return block;
+      final content = bullet.group(1)!.trim();
+      final split = RegExp(r'\s*[:—–]\s*|\s+[-–—]\s+').firstMatch(content);
+      if (split == null) return block;
+      final symbol = content.substring(0, split.start).trim();
+      final meaning = content.substring(split.end).trim();
+      if (symbol.isEmpty || meaning.isEmpty || symbol.contains('|')) {
+        return block;
+      }
+      rows.add((symbol, meaning));
+    }
+    if (rows.length < 2) return block;
+    final arabic = RegExp(r'[\u0600-\u06FF]').hasMatch(title);
+    final headers = arabic ? ('الرمز', 'المعنى') : ('Symbol', 'Meaning');
+    return [
+      '| ${headers.$1} | ${headers.$2} |',
+      '| --- | --- |',
+      for (final row in rows) '| ${row.$1} | ${row.$2} |',
+    ];
+  }
+
   /// Titles of the sections that must state scientific limits only.
   static final RegExp _limitationsTitle = RegExp(
     r'^(?:\d+[.)]?\s*)?'
@@ -870,12 +976,14 @@ class VerificationEditorService {
 
   /// One publication-grade pass: no internal audit appendix, no Section 12
   /// verification summary, no AI self-reference or execution-status tag, no
-  /// apologetic data disclaimer, and a scientific limitations section.
+  /// apologetic data disclaimer, no hypothesis tag or chapter meta-commentary,
+  /// a real notation table and a scientific limitations section.
   String sanitizeForPublication(String text, {required bool isEnglish}) {
     if (text.isEmpty) return text;
     var output = stripInternalAuditAppendix(text);
     output = stripVerificationSummary(output);
     output = sanitizeSelfReference(output);
+    output = normalizeNotationTables(output);
     output = ensureScientificLimitations(output, isEnglish: isEnglish);
     return output;
   }

@@ -1111,7 +1111,8 @@ class DeterministicResearchCompiler {
   }
 
   static final RegExp _numberedHeading = RegExp(
-    r'^##\s+(?:(\d+)\.|(Section|القسم|الفصل)\s+(\d+))\s*(.*)$',
+    r'^##\s+(?:([0-9٠-٩۰-۹]+)\.|'
+    r'(Section|القسم|الفصل)\s+([0-9٠-٩۰-۹]+))\s*(.*)$',
   );
 
   /// Renumbers chapter headings `1..N` **only** when every level-2 heading
@@ -1184,7 +1185,11 @@ class DeterministicResearchCompiler {
   static String _stripLeadingNumber(String title) {
     var result = title.trim();
     for (var pass = 0; pass < 3; pass++) {
-      final match = RegExp(r'^\d+(?:\.\d+)*[.)::\-–—]?\s+').firstMatch(result);
+      final match = RegExp(
+        r'^(?:Section|القسم|الفصل)?\s*'
+        r'[0-9٠-٩۰-۹]+(?:[.٫][0-9٠-٩۰-۹]+)*'
+        r'(?:\s*[.)\-–—:]\s*|\s+)',
+      ).firstMatch(result);
       if (match == null) break;
       final rest = result.substring(match.end).trim();
       if (rest.isEmpty) break;

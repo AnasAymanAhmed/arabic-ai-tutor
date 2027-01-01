@@ -47,7 +47,10 @@ class ResearchText {
         .replaceAll(_leakedNote, ' ');
     out = out
         .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
-        .replaceAll(RegExp(r' +([.,;:،؛])'), r'$1')
+        // `replaceAll` inserts the replacement verbatim, so `$1` used to be
+        // printed literally after every ` ;` — the source of the `b$1 c`
+        // garbage inside matrices.
+        .replaceAllMapped(RegExp(r' +([.,;:،؛])'), (match) => match.group(1)!)
         .replaceAll(RegExp(r'\n{3,}'), '\n\n');
     return out;
   }

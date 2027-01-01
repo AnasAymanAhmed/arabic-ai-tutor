@@ -2780,15 +2780,23 @@ class ResearchService {
         if (run.figures.isNotEmpty) {
           PdfExporter.registerEngineFigures(run.figures);
         }
-        if (run.sectionText != experimentDraft) {
-          drafts[experimentIndex] = run.sectionText;
-          chapterStates[experimentIndex]['words'] = run.sectionText
+        // The figures belong to the experiment section: append their markers
+        // right below the simulation code/results so every export template
+        // embeds Figure 1–3 inside the chapter that produced them.
+        final executedSection = PdfExporter.attachFigureMarkers(
+          run.sectionText,
+          run.figures,
+          isEnglish: isEnglishReport,
+        );
+        if (executedSection != experimentDraft) {
+          drafts[experimentIndex] = executedSection;
+          chapterStates[experimentIndex]['words'] = executedSection
               .trim()
               .split(RegExp(r'\s+'))
               .where((word) => word.isNotEmpty)
               .length;
           chapterStates[experimentIndex]['preview'] = _extractChapterPreview(
-            run.sectionText,
+            executedSection,
           );
           emitChapters();
         }

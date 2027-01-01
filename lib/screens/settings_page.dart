@@ -8,10 +8,10 @@ import 'package:file_picker/file_picker.dart';
 import 'package:http/http.dart' as http;
 import '../features/math_sheet/math_sheet.dart';
 import '../models/answer_style.dart';
-import '../models/research_pdf_style.dart';
 import '../models/skill.dart';
 import '../services/offline_ai_service.dart';
 import '../storage/app_storage.dart';
+import '../utils/api_key_parser.dart';
 import 'skills_page.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -42,7 +42,6 @@ class _SettingsPageState extends State<SettingsPage> {
   late TextEditingController researchSambaNovaCtrl;
   late TextEditingController researchMistralCtrl;
   late TextEditingController researchTavilyCtrl;
-  late ResearchPdfStyle _pdfStyle;
   late TextEditingController instCtrl;
   AnswerStyleSettings _answerStyle = const AnswerStyleSettings();
   late bool isDark;
@@ -95,7 +94,6 @@ class _SettingsPageState extends State<SettingsPage> {
     researchTavilyCtrl = TextEditingController(
       text: widget.settings['researchTavilyKeys'] ?? '',
     );
-    _pdfStyle = ResearchPdfStyle.fromSettings(widget.settings);
     instCtrl = TextEditingController(text: widget.settings['customInstruction']);
     _answerStyle = AnswerStyleSettings.fromMap(widget.settings);
     isDark = widget.settings['isDark'] ?? true;
@@ -274,10 +272,9 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _pasteAndDistributeKeys() async {
     final clipboard = await Clipboard.getData(Clipboard.kTextPlain);
     final text = clipboard?.text ?? '';
-    final matches = RegExp(r'(?:AQ\.|AIza)[0-9A-Za-z_.-]{25,}')
-        .allMatches(text)
-        .map((m) => m.group(0)!)
-        .toList();
+    final matches = ApiKeyParser.parse(
+      text,
+    ).of(ApiKeyProvider.gemini).take(3).toList(growable: false);
     if (matches.isEmpty) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -310,10 +307,8 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _pasteAndDistributeResearchKeys() async {
     final clipboard = await Clipboard.getData(Clipboard.kTextPlain);
     final text = clipboard?.text ?? '';
-    final matches = RegExp(
-      r'(?:AQ\.[A-Za-z0-9_.-]+|AIza[A-Za-z0-9_-]{25,}|gsk_[A-Za-z0-9_-]+|sk-or-[A-Za-z0-9_-]+|tvly-[A-Za-z0-9_-]+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})',
-    ).allMatches(text).map((match) => match.group(0)!).toSet();
-    if (matches.isEmpty) {
+    final parsed = ApiKeyParser.parse(text);
+    if (parsed.isEmpty) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -327,46 +322,63 @@ class _SettingsPageState extends State<SettingsPage> {
       return;
     }
 
-    final google = <String>[];
-    final groq = <String>[];
-    final openRouter = <String>[];
-    final sambaNova = <String>[];
-    final tavily = <String>[];
-    for (final key in matches) {
-      if (key.startsWith('AQ.') || key.startsWith('AIza')) {
-        google.add(key);
-      } else if (key.startsWith('gsk_')) {
-        groq.add(key);
-      } else if (key.startsWith('sk-or-')) {
-        openRouter.add(key);
-      } else if (key.startsWith('tvly-')) {
-        tavily.add(key);
-      } else {
-        // SambaNova Cloud issues UUID-shaped keys.
-        sambaNova.add(key);
-      }
-    }
-    researchGoogleCtrl.text = google.join(', ');
-    researchGroqCtrl.text = groq.join(', ');
-    researchOpenRouterCtrl.text = openRouter.join(', ');
-    researchSambaNovaCtrl.text = sambaNova.join(', ');
-    researchTavilyCtrl.text = tavily.join(', ');
+    researchGoogleCtrl.text = _mergedKeys(
+      researchGoogleCtrl.text,
+      parsed.of(ApiKeyProvider.gemini),
+    );
+    researchGroqCtrl.text = _mergedKeys(
+      researchGroqCtrl.text,
+      parsed.of(ApiKeyProvider.groq),
+    );
+    researchOpenRouterCtrl.text = _mergedKeys(
+      researchOpenRouterCtrl.text,
+      parsed.of(ApiKeyProvider.openRouter),
+    );
+    researchSambaNovaCtrl.text = _mergedKeys(
+      researchSambaNovaCtrl.text,
+      parsed.of(ApiKeyProvider.sambaNova),
+    );
+    researchMistralCtrl.text = _mergedKeys(
+      researchMistralCtrl.text,
+      parsed.of(ApiKeyProvider.mistral),
+    );
+    researchTavilyCtrl.text = _mergedKeys(
+      researchTavilyCtrl.text,
+      parsed.of(ApiKeyProvider.tavily),
+    );
     await _saveSettings();
     await _checkResearchKeys();
     if (mounted) {
       setState(() {});
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('تم توزيع ${matches.length} مفتاحًا وحفظها.')),
+        SnackBar(
+          content: Text(
+            'تم توزيع ${parsed.total} مفتاحًا وحفظها — ${parsed.summary()}',
+          ),
+        ),
       );
     }
   }
 
   List<String> _researchKeysIn(TextEditingController controller) =>
-      controller.text
-          .split(RegExp(r'[\s,;]+'))
-          .map((key) => key.trim())
-          .where((key) => key.isNotEmpty)
-          .toList(growable: false);
+      _researchKeysInText(controller.text);
+
+  /// Union of the keys already stored in [existing] and the freshly pasted
+  /// ones, order preserving and capped at [ApiKeyParser.maxKeysPerProvider].
+  String _mergedKeys(String existing, List<String> pasted) {
+    final merged = <String>[];
+    for (final key in [..._researchKeysInText(existing), ...pasted]) {
+      if (!merged.contains(key)) merged.add(key);
+      if (merged.length >= ApiKeyParser.maxKeysPerProvider) break;
+    }
+    return merged.join(', ');
+  }
+
+  List<String> _researchKeysInText(String text) => text
+      .split(RegExp(r'[\s,;]+'))
+      .map((key) => key.trim())
+      .where((key) => key.isNotEmpty)
+      .toList(growable: false);
 
   String _firstResearchKey(TextEditingController controller) {
     final keys = _researchKeysIn(controller);
@@ -468,7 +480,6 @@ class _SettingsPageState extends State<SettingsPage> {
     widget.settings['researchMistralKeys'] =
         AppStorage.normalizeResearchKeys(researchMistralCtrl.text).join(', ');
     widget.settings['researchTavilyKeys'] = researchTavilyCtrl.text.trim();
-    widget.settings['researchPdfStyle'] = _pdfStyle.id;
     widget.settings['customInstruction'] = instCtrl.text.trim();
     widget.settings.addAll(_answerStyle.toMap());
     widget.settings['isDark'] = isDark;
@@ -917,59 +928,6 @@ class _SettingsPageState extends State<SettingsPage> {
                       label: const Text('حفظ المفاتيح'),
                     ),
                   ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 14),
-            Card(
-              color: colorScheme.surfaceContainerLow,
-              clipBehavior: Clip.antiAlias,
-              child: ExpansionTile(
-                leading: Icon(Icons.picture_as_pdf_outlined, color: colorScheme.primary),
-                title: Text(
-                  '🎨 قالب تصدير PDF',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                subtitle: Text(
-                  _pdfStyle.label,
-                  style: TextStyle(color: colorScheme.onSurfaceVariant),
-                ),
-                childrenPadding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                children: [
-                  for (final style in ResearchPdfStyle.values)
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      selected: style == _pdfStyle,
-                      trailing: Icon(
-                        style == _pdfStyle
-                            ? Icons.radio_button_checked
-                            : Icons.radio_button_unchecked,
-                        color: style == _pdfStyle
-                            ? colorScheme.primary
-                            : colorScheme.onSurfaceVariant,
-                      ),
-                      title: Text(
-                        style.label,
-                        style: const TextStyle(fontFamily: 'Cairo'),
-                      ),
-                      subtitle: Text(
-                        style.isLuxury
-                            ? 'HTML + CSS + KaTeX: ترويسات كحلية هادئة، صناديق '
-                                'نظريات مظللة، جداول مقارنة مخططة، وأشكال '
-                                'المحرك الرابع بدقة عالية.'
-                            : 'تنضيد أكاديمي أحادي اللون كلاسيكي مع الحواشي '
-                                'والجداول والمراجع.',
-                        style: TextStyle(
-                          color: colorScheme.onSurfaceVariant,
-                          fontSize: 12,
-                        ),
-                      ),
-                      onTap: () async {
-                        if (_pdfStyle == style) return;
-                        setState(() => _pdfStyle = style);
-                        await _saveSettings();
-                      },
-                    ),
                 ],
               ),
             ),
