@@ -1,4 +1,5 @@
 import '../models/research_evidence_drawer.dart';
+import '../utils/research_text.dart';
 import 'research_search_providers.dart';
 
 /// Deterministic, code-generated appendices for Academic HIGH reports.
@@ -293,12 +294,12 @@ class AcademicHighAppendix {
   }
 
   static String _cell(String value, int limit) {
-    final compact = value
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .replaceAll('|', r'\|')
-        .trim();
-    if (compact.length <= limit) return compact;
-    return '${compact.substring(0, limit - 1).trimRight()}…';
+    final compact = ResearchText.composeLatinDiacritics(
+      value.replaceAll(RegExp(r'\s+'), ' ').replaceAll('|', r'\|').trim(),
+    );
+    final runes = compact.runes.toList();
+    if (runes.length <= limit) return compact;
+    return '${String.fromCharCodes(runes.take(limit - 1)).trimRight()}…';
   }
 }
 

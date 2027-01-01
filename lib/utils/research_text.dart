@@ -42,9 +42,7 @@ class ResearchText {
   /// returned untouched when no leak marker is present.
   static String stripLeakedPromptNotes(String text) {
     if (!text.contains('(') && !text.contains('[')) return text;
-    var out = text
-        .replaceAll(_leakedBracket, ' ')
-        .replaceAll(_leakedNote, ' ');
+    var out = text.replaceAll(_leakedBracket, ' ').replaceAll(_leakedNote, ' ');
     out = out
         .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
         // `replaceAll` inserts the replacement verbatim, so `$1` used to be
@@ -350,6 +348,303 @@ class ResearchText {
   static final RegExp _arabicScript = RegExp(r'[\u0600-\u06FF]');
   static final RegExp _latinScript = RegExp(r'[A-Za-z]');
 
+  /// Precomposed Latin letters, keyed by `base + combining mark`. A PDF extract
+  /// or a model reply can deliver `Lévy` decomposed (`e` + U+0301); the export
+  /// fonts only carry the precomposed code point, so the mark has to be
+  /// recombined before the glyph lookup.
+  /// Precomposed Latin letters, keyed by `base + combining mark`. A PDF extract
+  /// or a model reply can deliver `Lévy` decomposed (`e` + U+0301); the export
+  /// fonts only carry the precomposed code point, so the mark has to be
+  /// recombined before the glyph lookup. The marks this app typesets as math
+  /// accents (`\hat` U+0302, `\tilde` U+0303, `\bar` U+0304, `\vec` U+20D7) are
+  /// deliberately absent: `Ô` is not `Ô`.
+  static const Map<String, String> _latinComposition = {
+    'à': 'à',
+    'À': 'À',
+    'á': 'á',
+    'Á': 'Á',
+    'ä': 'ä',
+    'Ä': 'Ä',
+    'a̧': 'ą',
+    'A̧': 'Ą',
+    'ć': 'ć',
+    'Ć': 'Ć',
+    'č': 'č',
+    'Č': 'Č',
+    'ç': 'ç',
+    'Ç': 'Ç',
+    'ď': 'ď',
+    'Ď': 'Ď',
+    'è': 'è',
+    'È': 'È',
+    'é': 'é',
+    'É': 'É',
+    'ë': 'ë',
+    'Ë': 'Ë',
+    'ę': 'ę',
+    'Ę': 'Ę',
+    'ě': 'ě',
+    'Ě': 'Ě',
+    'ǵ': 'ǵ',
+    'Ǵ': 'Ǵ',
+    'ì': 'ì',
+    'Ì': 'Ì',
+    'í': 'í',
+    'Í': 'Í',
+    'ï': 'ï',
+    'Ï': 'Ï',
+    'į': 'į',
+    'Į': 'Į',
+    'ĺ': 'ĺ',
+    'Ĺ': 'Ĺ',
+    'ľ': 'ľ',
+    'Ľ': 'Ľ',
+    'ǹ': 'ǹ',
+    'Ǹ': 'Ǹ',
+    'ń': 'ń',
+    'Ń': 'Ń',
+    'ň': 'ň',
+    'Ň': 'Ň',
+    'ò': 'ò',
+    'Ò': 'Ò',
+    'ó': 'ó',
+    'Ó': 'Ó',
+    'ö': 'ö',
+    'Ö': 'Ö',
+    'ő': 'ő',
+    'Ő': 'Ő',
+    'ŕ': 'ŕ',
+    'Ŕ': 'Ŕ',
+    'ř': 'ř',
+    'Ř': 'Ř',
+    'ś': 'ś',
+    'Ś': 'Ś',
+    'š': 'š',
+    'Š': 'Š',
+    'ş': 'ş',
+    'Ş': 'Ş',
+    'ť': 'ť',
+    'Ť': 'Ť',
+    'ţ': 'ţ',
+    'Ţ': 'Ţ',
+    'ù': 'ù',
+    'Ù': 'Ù',
+    'ú': 'ú',
+    'Ú': 'Ú',
+    'ü': 'ü',
+    'Ü': 'Ü',
+    'ű': 'ű',
+    'Ű': 'Ű',
+    'ų': 'ų',
+    'Ų': 'Ų',
+    'ý': 'ý',
+    'Ý': 'Ý',
+    'ÿ': 'ÿ',
+    'Ÿ': 'Ÿ',
+    'ź': 'ź',
+    'Ź': 'Ź',
+    'ž': 'ž',
+    'Ž': 'Ž',
+    'z̧': 'ż',
+    'Z̧': 'Ż',
+  };
+
+  /// `e` + U+0301 → `é`. Everything else is left untouched, including the
+  /// combining marks the math notation needs (`R̂` is `R` + U+0302).
+  static String composeLatinDiacritics(String text) {
+    if (text.isEmpty) return text;
+    var out = text;
+    for (final entry in _latinComposition.entries) {
+      if (out.contains(entry.key)) out = out.replaceAll(entry.key, entry.value);
+    }
+    return out;
+  }
+
+  /// Diacritics-free Latin for filesystem slugs: `Lévy` → `Levy`, `Ø` → `O`.
+  static String foldLatinAccents(String text) {
+    if (text.isEmpty) return text;
+    final buffer = StringBuffer();
+    for (final rune in composeLatinDiacritics(text).runes) {
+      final char = String.fromCharCode(rune);
+      buffer.write(_latinFold[char] ?? char);
+    }
+    return buffer.toString();
+  }
+
+  static final RegExp doiPattern = RegExp(
+    r'\b10\.\d{4,9}/[^\s"<>()\[\],;]+',
+    caseSensitive: false,
+  );
+
+  /// Canonical DOI of a reference (`https://doi.org/10.1000/ABC` →
+  /// `10.1000/abc`), or null when the entry carries none.
+  static String? referenceDoi(String entry) {
+    final match = doiPattern.firstMatch(entry);
+    if (match == null) return null;
+    var doi = match.group(0)!.toLowerCase().trim();
+    doi = doi.replaceFirst(RegExp(r'^[.,;]+'), '');
+    doi = doi.replaceFirst(RegExp(r'[.,;]+$'), '');
+    return doi.isEmpty ? null : doi;
+  }
+
+  static final RegExp _referenceYear = RegExp(r'\((?:1[5-9]|20)\d{2}[a-z]?\)');
+
+  /// The publication title inside a reference entry: the segment after the
+  /// `(2020)` year marker, without the trailing URL/DOI or punctuation.
+  static String referenceTitle(String entry) {
+    var text = entry
+        .replaceAll(RegExp(r'https?://\S+'), ' ')
+        .replaceAll(doiPattern, ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    final year = _referenceYear.firstMatch(text);
+    if (year != null) {
+      text = text
+          .substring(year.end)
+          .replaceFirst(RegExp(r'^[\s.,;:–—-]+'), '')
+          .trim();
+    }
+    return text
+        .replaceAll(RegExp(r'[^\p{L}\p{N}\s]+', unicode: true), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim()
+        .toLowerCase();
+  }
+
+  /// Jaccard similarity over the word sets of two normalized titles.
+  static double titleSimilarity(String first, String second) {
+    final a = first.split(' ').where((w) => w.isNotEmpty).toSet();
+    final b = second.split(' ').where((w) => w.isNotEmpty).toSet();
+    if (a.isEmpty || b.isEmpty) return 0;
+    final union = a.union(b).length;
+    return union == 0 ? 0 : a.intersection(b).length / union;
+  }
+
+  static const Map<String, String> _latinFold = {
+    'à': 'a',
+    'á': 'a',
+    'â': 'a',
+    'ã': 'a',
+    'ä': 'a',
+    'å': 'a',
+    'ā': 'a',
+    'ą': 'a',
+    'æ': 'ae',
+    'ç': 'c',
+    'ć': 'c',
+    'č': 'c',
+    'ď': 'd',
+    'đ': 'd',
+    'è': 'e',
+    'é': 'e',
+    'ê': 'e',
+    'ë': 'e',
+    'ē': 'e',
+    'ę': 'e',
+    'ě': 'e',
+    'ǵ': 'g',
+    'ì': 'i',
+    'í': 'i',
+    'î': 'i',
+    'ï': 'i',
+    'ī': 'i',
+    'į': 'i',
+    'ĺ': 'l',
+    'ľ': 'l',
+    'ł': 'l',
+    'ǹ': 'n',
+    'ń': 'n',
+    'ñ': 'n',
+    'ň': 'n',
+    'ò': 'o',
+    'ó': 'o',
+    'ô': 'o',
+    'õ': 'o',
+    'ö': 'o',
+    'ø': 'o',
+    'ō': 'o',
+    'ő': 'o',
+    'œ': 'oe',
+    'ŕ': 'r',
+    'ř': 'r',
+    'ś': 's',
+    'š': 's',
+    'ş': 's',
+    'ß': 'ss',
+    'ť': 't',
+    'ţ': 't',
+    'ù': 'u',
+    'ú': 'u',
+    'û': 'u',
+    'ü': 'u',
+    'ů': 'u',
+    'ű': 'u',
+    'ū': 'u',
+    'ų': 'u',
+    'ý': 'y',
+    'ÿ': 'y',
+    'ź': 'z',
+    'ž': 'z',
+    'ż': 'z',
+    'À': 'A',
+    'Á': 'A',
+    'Â': 'A',
+    'Ã': 'A',
+    'Ä': 'A',
+    'Å': 'A',
+    'Ā': 'A',
+    'Æ': 'AE',
+    'Ç': 'C',
+    'Ć': 'C',
+    'Č': 'C',
+    'Ď': 'D',
+    'Đ': 'D',
+    'È': 'E',
+    'É': 'E',
+    'Ê': 'E',
+    'Ë': 'E',
+    'Ē': 'E',
+    'Ě': 'E',
+    'Ì': 'I',
+    'Í': 'I',
+    'Î': 'I',
+    'Ï': 'I',
+    'Ī': 'I',
+    'Ĺ': 'L',
+    'Ľ': 'L',
+    'Ł': 'L',
+    'Ń': 'N',
+    'Ñ': 'N',
+    'Ň': 'N',
+    'Ò': 'O',
+    'Ó': 'O',
+    'Ô': 'O',
+    'Õ': 'O',
+    'Ö': 'O',
+    'Ø': 'O',
+    'Ō': 'O',
+    'Ő': 'O',
+    'Œ': 'OE',
+    'Ŕ': 'R',
+    'Ř': 'R',
+    'Ś': 'S',
+    'Š': 'S',
+    'Ş': 'S',
+    'Ť': 'T',
+    'Ţ': 'T',
+    'Ù': 'U',
+    'Ú': 'U',
+    'Û': 'U',
+    'Ü': 'U',
+    'Ů': 'U',
+    'Ű': 'U',
+    'Ū': 'U',
+    'Ý': 'Y',
+    'Ź': 'Z',
+    'Ž': 'Z',
+    'Ż': 'Z',
+  };
+
   static const Set<String> _queryStopWords = {
     'a',
     'an',
@@ -442,7 +737,10 @@ class ResearchText {
     r'[bpvVB]?matrix)\*?\}',
   );
 
-  static String _stripLatexFromLine(String line, {bool stripAlignment = false}) {
+  static String _stripLatexFromLine(
+    String line, {
+    bool stripAlignment = false,
+  }) {
     var out = line
         .replaceAll(_latexEnvironmentMarker, '')
         .replaceAll(RegExp(r'\\quad|\\qquad|\\,|\\;|\\!|\\ '), ' ')
@@ -484,23 +782,14 @@ class ResearchText {
       caseSensitive: false,
     ),
     RegExp(r'\bwithout\s+a\s+real\s+series\s+bound\b', caseSensitive: false),
-    RegExp(
-      r'كل\s+(?:رقم|قيمة|نتيجة)\s+(?:محاكاة\s+)?تركيب[يى]',
-      unicode: true,
-    ),
-    RegExp(
-      r'ما\s+لم\s+تُربط\s+سلسلة\s+حقيقية',
-      unicode: true,
-    ),
+    RegExp(r'كل\s+(?:رقم|قيمة|نتيجة)\s+(?:محاكاة\s+)?تركيب[يى]', unicode: true),
+    RegExp(r'ما\s+لم\s+تُربط\s+سلسلة\s+حقيقية', unicode: true),
     RegExp(r'البروتوكول\s+نظري', unicode: true),
-    RegExp(
-      r'لا\s+تُدَّعى\s+(?:نتائج\s+)?(?:تجريبية|عملية)',
-      unicode: true,
-    ),
+    RegExp(r'لا\s+تُدَّعى\s+(?:نتائج\s+)?(?:تجريبية|عملية)', unicode: true),
   ];
 
-  static bool isExecutionDisclaimer(String text) => executionDisclaimerPatterns
-      .any((pattern) => pattern.hasMatch(text));
+  static bool isExecutionDisclaimer(String text) =>
+      executionDisclaimerPatterns.any((pattern) => pattern.hasMatch(text));
 
   /// Drops internal execution-status disclaimers from prose and table cells,
   /// clause by clause, so a sentence that also carries a real limitation keeps
@@ -535,8 +824,7 @@ class ResearchText {
   static String _stripDisclaimerCells(String row) {
     final cells = row.split('|');
     final cleaned = [
-      for (final cell in cells)
-        isExecutionDisclaimer(cell) ? ' — ' : cell,
+      for (final cell in cells) isExecutionDisclaimer(cell) ? ' — ' : cell,
     ];
     return cleaned.join('|');
   }

@@ -375,3 +375,38 @@ fails on drift).
   `_tocLabel()` is what keeps the Table of Contents from printing `1. 1.`; the
   `O!(…)` repair must use `replaceAllMapped` because `replaceAll` does not expand
   `$1`.
+
+## Reference quality, file names and glyph fidelity (rules P9–P12)
+
+- `ResearchText` owns the reference identity helpers so the export service and the
+  registry share one implementation: `referenceDoi()` (`https://doi.org/
+  10.1000/ABC` → `10.1000/abc`), `referenceTitle()` (drops authors, year, URLs and
+  punctuation) and `titleSimilarity()` (Jaccard over word sets).
+- `ResearchExportService._parseReferenceEntries()` curates the markdown
+  bibliography: low-quality entries are dropped when the report is English, an
+  entry whose DOI matches (`referenceDoi(joined) ?? referenceDoi(url)`) or whose
+  title is more than `referenceTitleSimilarityThreshold` (0.90) similar to an
+  earlier one is merged, the survivors are renumbered `1..k` and the citation
+  `remap` is applied by `_remapCitations()` (fenced code and `[1](url)` links are
+  never rewritten). `ResearchErrorRegistry._collapseDuplicateReferences()` does
+  the same merge on the rendered HTML (P10).
+- Export names are topic based (P9): `ResearchExportService.exportFileName()` →
+  `<Topic>_Standard.pdf` / `<Topic>_Luxury.pdf` / `<Topic>.doc`, built from
+  `topicSlug()` (≤ `maxFileNameSlug` = 65 characters, `ResearchText.
+  foldLatinAccents`, Arabic letters kept, one `_` per separator run) and only
+  `Research_Report_<yyyyMMdd_HHmmss>` when the title has no usable word.
+  `exportPdf()` and `exportWord()` both go through it.
+- Diacritics (P11): `ResearchText.composeLatinDiacritics()` recombines `base +
+  U+0300/U+0301/U+0308/U+030C/U+0327/U+0328`… into the precomposed letter,
+  because the export fonts carry no combining marks (`Lévy` used to print as
+  `L vy`). The math accents U+0302 (`\hat`), U+0303 (`\tilde`), U+0304 (`\bar`)
+  and U+20D7 (`\vec`) are deliberately **not** composed — `Ô` is not `Ô`.
+  `_repairDiacritics()` runs outside fenced code and also drops `U+FFFD`;
+  `_auditDiacritics()` reports a survivor as P11.
+- Font precedence (P12): both `ResearchPdfTemplate` body stacks start with a text
+  family (`Cairo, 'Noto Sans', 'DejaVu Sans', …`); `'NotoSansMath'` is declared
+  only on `.math`, `.math-callout` and `.frac`. When the math font led the body
+  stack, accented Latin had no glyph and Greek fell back to a symbol font
+  (`\theta` → `0`). `_auditTextFontPrecedence()` /
+  `_repairTextFontPrecedence()` enforce it; `AcademicHighAppendix._cell()` folds
+  accents and truncates on runes so a slug never splits a surrogate pair.
