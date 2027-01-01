@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'models/chat_attachment.dart';
 import 'models/curriculum_subject.dart';
+import 'models/research_pdf_style.dart';
 import 'models/skill.dart';
 import 'controllers/chat_controller.dart';
 import 'services/research_service.dart';
@@ -578,6 +579,11 @@ class _ChatScreenState extends State<ChatScreen> {
       unawaited(_extendResearchEvidence(message));
       return;
     }
+    ResearchPdfStyle? exportStyle;
+    if (action == 'export-pdf') {
+      exportStyle = await _choosePdfStyle();
+      if (exportStyle == null) return;
+    }
     if (action == 'export-pdf' || action == 'export-word') {
       final failures =
           (message['researchIntegrityFailures'] as List?)
@@ -602,6 +608,7 @@ class _ChatScreenState extends State<ChatScreen> {
       action,
       message,
       title: _activeChat?['title'] as String? ?? 'بحث ذاكرلي',
+      style: exportStyle,
       showMessage: (message) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -610,6 +617,74 @@ class _ChatScreenState extends State<ChatScreen> {
         }
       },
     );
+  }
+
+  /// Export-time template picker: standard academic typesetting or the luxury
+  /// journal HTML/CSS layout. The choice is remembered as the next default.
+  Future<ResearchPdfStyle?> _choosePdfStyle() async {
+    final current = _chatController.pdfStyle;
+    final picked = await showModalBottomSheet<ResearchPdfStyle>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        final colorScheme = Theme.of(sheetContext).colorScheme;
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'اختر قالب تصدير PDF',
+                  style: Theme.of(sheetContext).textTheme.titleMedium
+                      ?.copyWith(fontFamily: 'Cairo'),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 12),
+                for (final style in ResearchPdfStyle.values)
+                  ListTile(
+                    selected: style == current,
+                    leading: Icon(
+                      style.isLuxury
+                          ? Icons.auto_awesome_rounded
+                          : Icons.description_outlined,
+                      color: style == current
+                          ? colorScheme.primary
+                          : colorScheme.onSurfaceVariant,
+                    ),
+                    title: Text(
+                      style.label,
+                      style: const TextStyle(
+                        fontFamily: 'Cairo',
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    subtitle: Text(
+                      style.isLuxury
+                          ? 'HTML + CSS + KaTeX: ترويسات كحلية، صناديق نظريات، '
+                                'جداول مخططة وأشكال المحرك الرابع بدقة عالية.'
+                          : 'تنضيد أكاديمي أحادي اللون مع الحواشي والجداول '
+                                'والمراجع.',
+                      style: TextStyle(
+                        fontFamily: 'Cairo',
+                        fontSize: 12,
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      Navigator.of(sheetContext).pop(style);
+                    },
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (picked != null) await _chatController.rememberPdfStyle(picked);
+    return picked;
   }
 
   Future<void> _sendMessage({

@@ -177,9 +177,19 @@ class ResearchExportService {
     return sanitizeTextForPdf(strippedFallback);
   }
 
+  /// A leading chapter number, Latin or Arabic-Indic, with or without a space
+  /// after the separator (`1. Introduction`, `4.Results`, `٣. منهجية`).
   static final RegExp _leadingSectionNumber = RegExp(
-    r'^\s*(?:Section|القسم|الفصل)?\s*(\d+(?:\.\d+)*)\s*[.)::\-–—]?\s+',
+    r'^\s*(?:Section|القسم|الفصل|الباب)?\s*'
+    r'([0-9٠-٩۰-۹]+(?:[.٫][0-9٠-٩۰-۹]+)*)'
+    r'(?:\s*[.)\-–—:]\s*|\s+)',
   );
+
+  /// `2020` at the start of a title is a year, never a chapter number.
+  static bool _isYearToken(String token) {
+    final value = int.tryParse(token);
+    return value != null && value >= 1900 && value <= 2100;
+  }
 
   static final RegExp _subsectionHeadingNumber = RegExp(
     r'^(#{3,5}\s*)(\d+)((?:\.\d+)+)',
@@ -208,6 +218,7 @@ class ResearchExportService {
     for (var pass = 0; pass < 3; pass++) {
       final match = _leadingSectionNumber.firstMatch(result);
       if (match == null) break;
+      if (_isYearToken(match.group(1) ?? '')) break;
       final rest = result.substring(match.end).trim();
       if (rest.isEmpty) break;
       result = rest;
@@ -674,6 +685,92 @@ class ResearchExportService {
     return _sanitizeMathSymbols(out);
   }
 
+  static final RegExp _fractionOrRoot = RegExp(r'\\(?:sqrt|frac|dfrac|tfrac)\b');
+
+  /// Expands `\frac{a}{b}` → `(a)/(b)` and `\sqrt{a}` / `\sqrt[n]{a}` →
+  /// `√(a)` / `ⁿ√(a)` with balanced-brace arguments, so nested fractions and
+  /// roots (`\sqrt{\frac{1}{T}\sum_{t}(y_t-\hat{y}_t)^2}`) render instead of
+  /// leaving a `{(1)/(T)…}` residue.
+  static String expandFractionsAndRoots(String text) {
+    var out = text;
+    for (var pass = 0; pass < 4; pass++) {
+      final next = _expandFractionsAndRootsOnce(out);
+      if (next == out) break;
+      out = next;
+    }
+    return out;
+  }
+
+  static String _expandFractionsAndRootsOnce(String text) {
+    final buffer = StringBuffer();
+    var cursor = 0;
+    var changed = false;
+    for (final match in _fractionOrRoot.allMatches(text)) {
+      if (match.start < cursor) continue;
+      final command = match.group(0)!;
+      var index = match.end;
+      String root = '';
+      if (command == r'\sqrt') {
+        final open = _skipSpaces(text, index);
+        if (open < text.length && text[open] == '[') {
+          final close = text.indexOf(']', open);
+          if (close < 0) continue;
+          root = text.substring(open + 1, close).trim();
+          index = close + 1;
+        }
+      }
+      final first = _readBracedGroup(text, index);
+      if (first == null) continue;
+      buffer.write(text.substring(cursor, match.start));
+      if (command == r'\sqrt') {
+        buffer.write('$root√(${first.$1})');
+        cursor = first.$2;
+      } else {
+        final second = _readBracedGroup(text, first.$2);
+        if (second == null) {
+          buffer.write(text.substring(match.start, first.$2));
+          cursor = first.$2;
+          continue;
+        }
+        buffer.write('(${first.$1})/(${second.$1})');
+        cursor = second.$2;
+      }
+      changed = true;
+    }
+    if (!changed) return text;
+    buffer.write(text.substring(cursor));
+    return buffer.toString();
+  }
+
+  static int _skipSpaces(String text, int start) {
+    var index = start;
+    while (index < text.length && (text[index] == ' ' || text[index] == '\t')) {
+      index++;
+    }
+    return index;
+  }
+
+  /// Reads one balanced `{…}` group at [start]; returns its content and the
+  /// index right after the closing brace.
+  static (String, int)? _readBracedGroup(String text, int start) {
+    final open = _skipSpaces(text, start);
+    if (open >= text.length || text[open] != '{') return null;
+    var depth = 0;
+    for (var index = open; index < text.length; index++) {
+      final char = text[index];
+      if (char == '\\') {
+        index++;
+        continue;
+      }
+      if (char == '{') depth++;
+      if (char == '}') {
+        depth--;
+        if (depth == 0) return (text.substring(open + 1, index), index + 1);
+      }
+    }
+    return null;
+  }
+
   static String _sanitizeMathSymbols(String text) {
     var out = text
         // Process \left and \right BEFORE \le / \ge so `<=ft(` never occurs!
@@ -714,7 +811,10 @@ class ResearchExportService {
         .replaceAll(r'\mathcal{N}', 'N')
         .replaceAll(r'\mathcal{O}', 'O')
         .replaceAll(r'\mathbb{R}', 'ℝ')
-        .replaceAll(r'\mathbb{E}', '𝔼')
+        // 𝔼 (U+1D53C) lives outside the Basic Multilingual Plane and has no
+        // glyph in the embedded PDF fonts, so it printed as a blank box; the
+        // ASCII `E` keeps `E[x]` readable.
+        .replaceAll(r'\mathbb{E}', 'E')
         .replaceAll(r'\mathbb{P}', 'ℙ')
         .replaceAll(r'\mathbb{N}', 'ℕ')
         .replaceAll(r'\mathbb{Z}', 'ℤ');
@@ -744,20 +844,11 @@ class ResearchExportService {
       );
     }
 
-    // Convert \frac{a}{b} -> (a)/(b)
-    out = out.replaceAllMapped(
-      RegExp(r'\\frac\{([^{}]+)\}\{([^{}]+)\}'),
-      (m) => '(${m.group(1)})/(${m.group(2)})',
-    );
-    // Convert \sqrt[n]{a} -> ⁿ√(a) and \sqrt{a} -> √(a)
-    out = out.replaceAllMapped(
-      RegExp(r'\\sqrt\[([^\]]+)\]\{([^{}]+)\}'),
-      (m) => '${m.group(1)}√(${m.group(2)})',
-    );
-    out = out.replaceAllMapped(
-      RegExp(r'\\sqrt\{([^{}]+)\}'),
-      (m) => '√(${m.group(1)})',
-    );
+    // Convert \frac{a}{b} -> (a)/(b) and \sqrt[n]{a} / \sqrt{a} -> √(a).
+    // A regex cannot match balanced braces, so a nested argument such as
+    // \sqrt{\frac{1}{T}\sum…} is expanded by a brace-aware scanner instead of
+    // leaving `{`/`}` residue in the PDF.
+    out = expandFractionsAndRoots(out);
 
     // Ordered replacement list: longer commands MUST precede shorter prefixes!
     const latexReplacements = <(String, String)>[
@@ -876,6 +967,13 @@ class ResearchExportService {
       (r'\max', 'max'),
       (r'\min', 'min'),
       (r'\lim', 'lim'),
+      // `\arg\min` used to collapse into `\argmin` and be deleted wholesale by
+      // the safety net, losing the operator of every estimator definition.
+      (r'\arg\min', 'arg min'),
+      (r'\arg\max', 'arg max'),
+      (r'\arg', 'arg'),
+      (r'\Upsilon', 'Υ'),
+      (r'\upsilon', 'υ'),
       (r'\ell', 'ℓ'),
       (r'\hbar', 'ℏ'),
     ];
@@ -1796,7 +1894,12 @@ $tailScripts
         .replaceAll(RegExp(r'\\(?:left|right)\b'), '')
         .replaceAll(RegExp(r'\\(?:,|;|:|!|quad|qquad)'), ' ')
         .replaceAll(RegExp(r'\\[A-Za-z]+'), '')
-        .replaceAll(RegExp(r'\\([{}%$&#_])'), r'$1');
+        // `replaceAll` writes the replacement verbatim; `$1` must be expanded
+        // through `replaceAllMapped` or it reaches the page as a literal `$1`.
+        .replaceAllMapped(
+          RegExp(r'\\([{}%$&#_])'),
+          (match) => match.group(1)!,
+        );
     out = out.replaceAll(RegExp(r'[{}]'), '');
     out = out.replaceAll(
       RegExp(r'(?<![A-Za-z0-9\u0370-\u03FF])[_^](?![A-Za-z0-9\u0370-\u03FF])'),

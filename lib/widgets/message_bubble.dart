@@ -432,49 +432,6 @@ class MessageBubble extends StatelessWidget {
                   ),
                 ),
             if (isResearchResponse &&
-                (msg['researchIntegrityFailures'] as List?)?.isNotEmpty ==
-                    true)
-              Padding(
-                padding: const EdgeInsets.only(top: 10),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
-                  decoration: BoxDecoration(
-                    color: colorScheme.errorContainer.withValues(alpha: 0.55),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: colorScheme.error.withValues(alpha: 0.55),
-                    ),
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(
-                        Icons.gpp_bad_rounded,
-                        size: 18,
-                        color: colorScheme.error,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'تحذير النزاهة: '
-                          '${(msg['researchIntegrityFailures'] as List).length} '
-                          'مشكلة مانعة. سيطلب منك التطبيق تأكيد الأسباب قبل '
-                          'تصدير أي ملف.',
-                          style: TextStyle(
-                            fontSize: 12,
-                            height: 1.5,
-                            color: colorScheme.onErrorContainer,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            if (isResearchResponse &&
                 msg['researchDirectPdf'] != true &&
                 msg['researchExport'] is Map)
               _buildResearchFileCard(
@@ -1675,8 +1632,6 @@ class MessageBubble extends StatelessWidget {
     final isAcademicHigh =
         msg['researchPath'] == 'academic' && msg['researchDepth'] == 'high';
     final missingChapters = _recoveryMissingChapters();
-    final canTrueResume =
-        msg['researchRecovery'] is Map && missingChapters.isNotEmpty;
     return ResearchProgressTracker(
       isRunning: isRunning,
       status: status,
@@ -1693,9 +1648,10 @@ class MessageBubble extends StatelessWidget {
           ? () => onResearchAction?.call('stop-research')
           : null,
       onRetryRemaining: missingChapters.isNotEmpty && !isRunning
-          ? () => onResearchAction?.call(
-              canTrueResume ? 'resume-missing' : 'execute-plan',
-            )
+          // The controller resumes from the persisted recovery state or the
+          // engine checkpoint, and only re-runs the locked plan when neither
+          // holds a finished chapter — a retry never restarts from Chapter 1.
+          ? () => onResearchAction?.call('resume-missing')
           : null,
     );
   }
@@ -1716,7 +1672,8 @@ class MessageBubble extends StatelessWidget {
       }
     }
     // Runs persisted before the recovery state existed only know which chapter
-    // states are unfinished; they fall back to a full plan execution.
+    // states are unfinished; the controller rebuilds their recovery state from
+    // the engine checkpoint before it decides how to continue.
     if (msg['researchStatus'] is String) return const [];
     final rawChapters = msg['researchChapters'];
     if (rawChapters is! List) return const [];

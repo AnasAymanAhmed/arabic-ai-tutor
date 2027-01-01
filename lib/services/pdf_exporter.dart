@@ -178,6 +178,30 @@ class PdfExporter {
     }
   }
 
+  /// Appends the figures Engine 4 captured to [sectionText] as resolvable
+  /// markers (`![caption](fig_1_forecast_uncertainty.png)`), right below the
+  /// simulation code and its results, so both the standard and the luxury
+  /// template embed the real PNGs. Markers the writer already emitted are kept
+  /// as they are and never duplicated.
+  static String attachFigureMarkers(
+    String sectionText,
+    Map<String, String> figures, {
+    required bool isEnglish,
+  }) {
+    if (figures.isEmpty) return sectionText;
+    final pending = [
+      for (final name in engineFourFigureNames)
+        if ((figures[name] ?? '').trim().isNotEmpty && !sectionText.contains(name))
+          name,
+    ];
+    if (pending.isEmpty) return sectionText;
+    final markers = [
+      for (final name in pending)
+        '![${figureCaption(name, isEnglish: isEnglish)}]($name)',
+    ];
+    return '${sectionText.trimRight()}\n\n${markers.join('\n\n')}\n';
+  }
+
   /// Decodes every Engine 4 figure in canonical order (`fig_1`, `fig_2`,
   /// `fig_3`, then any extra chart sorted by name) and numbers them 1..N.
   static List<PdfFigure> decodeFigures(
