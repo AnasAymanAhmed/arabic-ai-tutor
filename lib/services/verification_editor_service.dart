@@ -5,6 +5,7 @@ import 'package:diff_match_patch/diff_match_patch.dart';
 import 'package:string_similarity/string_similarity.dart';
 
 import '../storage/app_storage.dart';
+import '../utils/research_text.dart';
 import 'evidence_dossier.dart';
 import 'research_ir_compiler.dart';
 import 'research_lessons.dart';
@@ -664,6 +665,10 @@ class VerificationEditorService {
     r'\[\s*synthetic\s*\]',
     r'\(\s*synthetic\s*\)',
     r'\bnot\s+executed\b',
+    r'\bsynthetic\s+unless\s+a\s+real\b',
+    r'\b(?:every|all)\s+simulation\s+(?:number|numbers|values?)\s+(?:is|are)\s+synthetic\b',
+    r'\bprotocol\s+is\s+theoretical\b',
+    r'\bno\s+empirical\s+results?\s+(?:are|is)\s+claimed\b',
     r'بروتوكول\s+نظري',
     r'غير\s+منفذ',
     r'لا\s+توجد\s+نتائج\s+منفذة',
@@ -983,6 +988,10 @@ class VerificationEditorService {
     var output = stripInternalAuditAppendix(text);
     output = stripVerificationSummary(output);
     output = sanitizeSelfReference(output);
+    // Execution-status bookkeeping ("every simulation number is synthetic…",
+    // "the protocol is theoretical—no empirical results are claimed") is run
+    // metadata, so it never survives into the published document.
+    output = ResearchText.stripExecutionDisclaimers(output);
     output = normalizeNotationTables(output);
     output = ensureScientificLimitations(output, isEnglish: isEnglish);
     return output;

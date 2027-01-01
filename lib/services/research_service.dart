@@ -2414,8 +2414,24 @@ class ResearchService {
           if (drafts[index] != null && drafts[index]!.trim().isNotEmpty)
             index: drafts[index]!,
       });
-      for (final entry in strippedNotation.chapters.entries) {
+      // A writer that omitted the canonical notation table would leave
+      // Chapter 1 without the locked symbol contract, so the deterministic
+      // `ResearchIR` table is inserted right below its introductory sentence.
+      final notationGuaranteed = _foundations.ensureCanonicalNotationTable(
+        chapters: strippedNotation.chapters,
+        ir: researchIr,
+        isEnglish: isEnglishReport,
+      );
+      for (final entry in notationGuaranteed.chapters.entries) {
         drafts[entry.key] = entry.value;
+      }
+      if (notationGuaranteed.inserted) {
+        progress(
+          isEnglishReport
+              ? '🧮 Notation guard: the locked ResearchIR table was inserted into Section 1.'
+              : '🧮 حارس الرموز: أُدرج جدول ResearchIR المثبّت في القسم الأول.',
+          stationIndex: ResearchStation.contract,
+        );
       }
       if (strippedNotation.removed > 0) {
         progress(

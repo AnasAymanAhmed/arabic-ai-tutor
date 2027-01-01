@@ -241,8 +241,14 @@ void main() {
     expect(find.text('تحميل / فتح ملف PDF'), findsOneWidget);
     expect(find.text('تحميل Word (.doc)'), findsOneWidget);
     expect(find.text('عرض المصادر'), findsOneWidget);
+    expect(find.text('فتح الملف المحفوظ'), findsOneWidget);
 
+    // The primary button always goes through the export sheet so the user can
+    // pick the standard or the luxury template, even when a PDF already exists.
     await tester.tap(find.text('تحميل / فتح ملف PDF'));
+    expect(triggeredAction, 'export-pdf');
+
+    await tester.tap(find.text('فتح الملف المحفوظ'));
     expect(triggeredAction, 'share-file');
   });
 

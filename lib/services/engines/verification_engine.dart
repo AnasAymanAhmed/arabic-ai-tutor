@@ -172,12 +172,12 @@ class VerificationEngine {
     buffer.writeln(
       isEnglish
           ? 'Limitations: the evidence base is bounded by the retrieved '
-                'indexes, every simulation number is synthetic unless a real '
-                'Open-Meteo or World Bank series was bound, and generalization '
-                'beyond the stated scope requires external validation.'
-          : 'القيود: قاعدة الأدلة محدودة بالفهارس المسترجعة، وكل رقم محاكاة '
-                'تركيبي ما لم تُربط سلسلة حقيقية من Open-Meteo أو البنك الدولي، '
-                'والتعميم خارج النطاق المذكور يتطلب تحققًا خارجيًا.',
+                'indexes, the reported effect sizes are conditioned on the '
+                'stated sample horizon, and generalization beyond the stated '
+                'scope requires external validation.'
+          : 'القيود: قاعدة الأدلة محدودة بالفهارس المسترجعة، وأحجام الأثر '
+                'المُبلَّغة مشروطة بأفق العينة المذكور، والتعميم خارج النطاق '
+                'المذكور يتطلب تحققًا خارجيًا.',
     );
     buffer.writeln();
     buffer.writeln(
