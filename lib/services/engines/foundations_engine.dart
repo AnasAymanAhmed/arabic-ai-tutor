@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../academic_high_pipeline.dart';
+import '../research_ir_compiler.dart';
 
 /// Result of the Dart-side strict `ModelContract` JSON validator.
 class ContractValidation {
@@ -246,5 +247,88 @@ class FoundationsEngine {
       index++;
     }
     return (text: output.join('\n'), removed: removed, kept: kept);
+  }
+
+  /// Inserts the locked `ResearchIR` notation contract into Section 1 when the
+  /// writer forgot it. The table is placed directly below the sentence that
+  /// introduces the contract, so Chapter 1 always carries the canonical table
+  /// before any other symbol table.
+  ({Map<int, String> chapters, bool inserted}) ensureCanonicalNotationTable({
+    required Map<int, String> chapters,
+    required ResearchIr ir,
+    required bool isEnglish,
+  }) {
+    if (chapters.isEmpty || ir.symbols.isEmpty) {
+      return (chapters: chapters, inserted: false);
+    }
+    final sorted = chapters.keys.toList()..sort();
+    final first = sorted.first;
+    final text = chapters[first] ?? '';
+    if (text.trim().isEmpty || _hasNotationTable(text)) {
+      return (chapters: chapters, inserted: false);
+    }
+    final table = ir.notationTable(isEnglish: isEnglish);
+    if (table.trim().isEmpty) return (chapters: chapters, inserted: false);
+    final updated = Map<int, String>.from(chapters)
+      ..[first] = _insertAfterIntroSentence(text, table);
+    return (chapters: updated, inserted: true);
+  }
+
+  static bool _hasNotationTable(String text) {
+    if (_notationHeading.hasMatch(text)) return true;
+    final lines = text.replaceAll('\r\n', '\n').split('\n');
+    for (final line in lines) {
+      final lower = line.toLowerCase();
+      if (!lower.startsWith('|')) continue;
+      final hasSymbol = lower.contains('symbol') || line.contains('الرمز');
+      final hasShape =
+          lower.contains('shape') ||
+          lower.contains('math type') ||
+          line.contains('البعد');
+      if (hasSymbol && hasShape) return true;
+    }
+    return false;
+  }
+
+  static final RegExp _notationIntroSentence = RegExp(
+    r'notat|symbol|dimension|dimensionality|contract|'
+    r'الرموز|الأبعاد|عقد|الترميز',
+    caseSensitive: false,
+    unicode: true,
+  );
+
+  static String _insertAfterIntroSentence(String text, String table) {
+    final lines = text.replaceAll('\r\n', '\n').split('\n');
+    var inFence = false;
+    var firstProseEnd = -1;
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      if (line.trimLeft().startsWith('```')) {
+        inFence = !inFence;
+        continue;
+      }
+      if (inFence) continue;
+      final trimmed = line.trim();
+      if (trimmed.isEmpty) continue;
+      if (trimmed.startsWith('#') || trimmed.startsWith('|')) continue;
+      if (_notationIntroSentence.hasMatch(trimmed)) {
+        return [
+          ...lines.sublist(0, i + 1),
+          '',
+          table,
+          '',
+          ...lines.sublist(i + 1),
+        ].join('\n');
+      }
+      if (firstProseEnd < 0) firstProseEnd = i;
+    }
+    final anchor = firstProseEnd < 0 ? lines.length : firstProseEnd + 1;
+    return [
+      ...lines.sublist(0, anchor),
+      '',
+      table,
+      '',
+      ...lines.sublist(anchor),
+    ].join('\n');
   }
 }

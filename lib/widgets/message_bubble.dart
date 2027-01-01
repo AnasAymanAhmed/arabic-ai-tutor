@@ -1450,7 +1450,9 @@ class MessageBubble extends StatelessWidget {
                   Directionality(
                     textDirection: isEn ? TextDirection.ltr : TextDirection.rtl,
                     child: Text(
-                      abstractText,
+                      ResearchText.stripExecutionDisclaimers(
+                        ResearchText.stripRawLatexEnvironments(abstractText),
+                      ),
                       style: TextStyle(
                         fontFamily: 'Cairo',
                         fontSize: 12.5,
@@ -1466,8 +1468,9 @@ class MessageBubble extends StatelessWidget {
           const SizedBox(height: 14),
           // Primary CTA + Secondary Actions
           FilledButton.icon(
-            onPressed: () =>
-                onResearchAction?.call(hasPrebuiltPdf ? 'share-file' : 'export-pdf'),
+            // Always exports: the export sheet picks the template (standard or
+            // luxury HTML/CSS), so a pre-built file never bypasses the choice.
+            onPressed: () => onResearchAction?.call('export-pdf'),
             icon: const Icon(Icons.picture_as_pdf_rounded, size: 20),
             label: const Text(
               'تحميل / فتح ملف PDF',
@@ -1488,6 +1491,15 @@ class MessageBubble extends StatelessWidget {
             spacing: 8,
             runSpacing: 8,
             children: [
+              if (hasPrebuiltPdf)
+                OutlinedButton.icon(
+                  onPressed: () => onResearchAction?.call('share-file'),
+                  icon: const Icon(Icons.folder_open_rounded, size: 18),
+                  label: const Text(
+                    'فتح الملف المحفوظ',
+                    style: TextStyle(fontFamily: 'Cairo'),
+                  ),
+                ),
               OutlinedButton.icon(
                 onPressed: () => onResearchAction?.call('export-word'),
                 icon: const Icon(Icons.description_outlined, size: 18),

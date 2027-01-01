@@ -392,6 +392,172 @@ class ResearchText {
 
   static bool hasLatin(String text) => _latinScript.hasMatch(text);
 
+  static final RegExp _latexEnvironmentMarker = RegExp(
+    r'\\begin\{(?:aligned|align|alignedat|equation|gather|split|array|cases|'
+    r'[bpvVB]?matrix)\*?\}'
+    r'|\\end\{(?:aligned|align|alignedat|equation|gather|split|array|cases|'
+    r'[bpvVB]?matrix)\*?\}',
+  );
+
+  /// Removes raw LaTeX environment markers (`\begin{aligned}` … `\end{aligned}`),
+  /// alignment ampersands, row separators and stray `$` delimiters from prose
+  /// and table rows. Fenced code is returned byte-for-byte unchanged.
+  static String stripRawLatexEnvironments(String text) {
+    if (!text.contains(r'\') && !text.contains(r'$')) return text;
+    if (_latexEnvironmentMarker.hasMatch(text) || text.contains(r'$')) {
+      final lines = text.replaceAll('\r\n', '\n').split('\n');
+      var inFence = false;
+      var inEnvironment = false;
+      for (var i = 0; i < lines.length; i++) {
+        if (RegExp(r'^\s*```').hasMatch(lines[i])) {
+          inFence = !inFence;
+          continue;
+        }
+        if (inFence) continue;
+        final opensBlock =
+            _latexBlockStart.hasMatch(lines[i]) ||
+            lines[i].trim() == r'$$' && !inEnvironment;
+        if (opensBlock) inEnvironment = true;
+        lines[i] = _stripLatexFromLine(lines[i], stripAlignment: inEnvironment);
+        final closesBlock =
+            _latexBlockEnd.hasMatch(lines[i]) || lines[i].trim() == r'$$';
+        if (closesBlock && !opensBlock) inEnvironment = false;
+      }
+      return lines.join('\n');
+    }
+    return text;
+  }
+
+  static final RegExp _latexBlockStart = RegExp(
+    r'\\begin\{(?:aligned|align|alignedat|equation|gather|split|array|cases|'
+    r'[bpvVB]?matrix)\*?\}',
+  );
+
+  static final RegExp _latexBlockEnd = RegExp(
+    r'\\end\{(?:aligned|align|alignedat|equation|gather|split|array|cases|'
+    r'[bpvVB]?matrix)\*?\}',
+  );
+
+  static String _stripLatexFromLine(String line, {bool stripAlignment = false}) {
+    var out = line
+        .replaceAll(_latexEnvironmentMarker, '')
+        .replaceAll(RegExp(r'\\quad|\\qquad|\\,|\\;|\\!|\\ '), ' ')
+        .replaceAll(RegExp(r'\$+'), '');
+    // Alignment ampersands only exist inside a math environment; a lone ` & `
+    // in ordinary prose is meaningful and must survive.
+    if (stripAlignment && out.contains('&')) {
+      out = out.replaceAll(RegExp(r'\s*&\s*'), ' ');
+    }
+    out = out.replaceAll(RegExp(r'(?<![\w\\])aligned(?![\w])'), '');
+    return out.replaceAll(RegExp(r' {2,}'), ' ');
+  }
+
+  /// Internal execution-status disclaimers that describe the pipeline instead
+  /// of the science. A published paper states its evidence and its limits; it
+  /// never tags its own numbers as synthetic or calls its own protocol
+  /// unexecuted.
+  static final List<RegExp> executionDisclaimerPatterns = [
+    RegExp(
+      r'\b(?:every|all|each)\s+(?:simulation|reported)?\s*'
+      r'(?:numbers?|values?|results?)\s+(?:is|are)\s+synthetic\b',
+      caseSensitive: false,
+    ),
+    RegExp(r'\bsynthetic\s+unless\s+a\s+real\b', caseSensitive: false),
+    RegExp(
+      r'\bunless\s+a\s+real\s+(?:Open-Meteo|World\s+Bank|open-meteo|world\s+bank)\b',
+      caseSensitive: false,
+    ),
+    RegExp(
+      r'\b(?:the\s+)?protocol\s+(?:is|remains)\s+theoretical\b',
+      caseSensitive: false,
+    ),
+    RegExp(
+      r'\btheoretical\s*[—–-]+\s*no\s+empirical\s+results?\b',
+      caseSensitive: false,
+    ),
+    RegExp(
+      r'\bno\s+empirical\s+results?\s+(?:are|is)\s+(?:claimed|reported)\b',
+      caseSensitive: false,
+    ),
+    RegExp(r'\bwithout\s+a\s+real\s+series\s+bound\b', caseSensitive: false),
+    RegExp(
+      r'كل\s+(?:رقم|قيمة|نتيجة)\s+(?:محاكاة\s+)?تركيب[يى]',
+      unicode: true,
+    ),
+    RegExp(
+      r'ما\s+لم\s+تُربط\s+سلسلة\s+حقيقية',
+      unicode: true,
+    ),
+    RegExp(r'البروتوكول\s+نظري', unicode: true),
+    RegExp(
+      r'لا\s+تُدَّعى\s+(?:نتائج\s+)?(?:تجريبية|عملية)',
+      unicode: true,
+    ),
+  ];
+
+  static bool isExecutionDisclaimer(String text) => executionDisclaimerPatterns
+      .any((pattern) => pattern.hasMatch(text));
+
+  /// Drops internal execution-status disclaimers from prose and table cells,
+  /// clause by clause, so a sentence that also carries a real limitation keeps
+  /// its scientific part. Fenced code is untouched.
+  static String stripExecutionDisclaimers(String text) {
+    if (text.trim().isEmpty) return text;
+    if (!executionDisclaimerPatterns.any((p) => p.hasMatch(text))) return text;
+    final lines = text.replaceAll('\r\n', '\n').split('\n');
+    var inFence = false;
+    final out = <String>[];
+    for (final line in lines) {
+      if (RegExp(r'^\s*```').hasMatch(line)) {
+        inFence = !inFence;
+        out.add(line);
+        continue;
+      }
+      if (inFence) {
+        out.add(line);
+        continue;
+      }
+      if (line.trimLeft().startsWith('|')) {
+        out.add(_stripDisclaimerCells(line));
+        continue;
+      }
+      final cleaned = _stripDisclaimerClauses(line);
+      if (cleaned.trim().isEmpty) continue;
+      out.add(cleaned);
+    }
+    return out.join('\n').replaceAll(RegExp(r'\n{3,}'), '\n\n').trim();
+  }
+
+  static String _stripDisclaimerCells(String row) {
+    final cells = row.split('|');
+    final cleaned = [
+      for (final cell in cells)
+        isExecutionDisclaimer(cell) ? ' — ' : cell,
+    ];
+    return cleaned.join('|');
+  }
+
+  static String _stripDisclaimerClauses(String line) {
+    if (!isExecutionDisclaimer(line)) return line;
+    if (isExecutionDisclaimer(line) &&
+        line.trim().split(RegExp(r'[,،;؛]')).length == 1) {
+      return '';
+    }
+    final arabic = hasArabic(line);
+    final trailing = line.trimRight().endsWith('.');
+    final parts = line.split(RegExp(r'\s*(?:,|،|;|؛)\s*'));
+    final kept = <String>[
+      for (final part in parts)
+        if (part.trim().isNotEmpty && !isExecutionDisclaimer(part)) part.trim(),
+    ];
+    if (kept.isEmpty) return '';
+    var joined = kept.join(arabic ? '، ' : ', ');
+    joined = joined.replaceAll(RegExp(r'\.\s*\.'), '.');
+    if (trailing && !joined.endsWith('.')) joined = '$joined.';
+    if (!trailing) joined = joined.replaceFirst(RegExp(r'\.$'), '');
+    return joined;
+  }
+
   /// Latin content words of [text], lower-cased and stripped of filler.
   static List<String> englishKeywords(String text, {int maxWords = 5}) {
     final seen = <String>{};

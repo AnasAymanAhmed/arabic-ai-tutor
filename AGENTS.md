@@ -264,3 +264,32 @@ carries them into the workspace as `[UserDoc-N, Page X]` chunks.
   `io.flutter.embedding.android.EnableImpeller=false`: Impeller/Vulkan blanks the
   surface in HyperOS floating windows, so Skia keeps the `RenderMode.texture`
   path working. `hardwareAccelerated` and `resizeableActivity` stay `true`.
+
+## PDF export: table repair, chapter splitting & template choice
+
+- `ResearchExportService.normalizeTables()` runs **before**
+  `sanitizeTextForPdf()` in `buildDocumentHtml()` (and again inside
+  `_markdownToHtml()`): a pipe that belongs to inline math (`$|\delta| < 0.1$`)
+  is escaped inside its cell (so it never splits the row), a delimiter row with
+  a short column count is rebuilt, rows separated by a blank line are merged,
+  and a fenced block whose body is only a table is un-fenced. Without the first
+  pass the `$` stripping destroyed the math signal and the table degraded to
+  `<p>| …</p>`.
+- `splitChapters()` treats an unnumbered heading as a **body line** once the
+  document numbers its chapters (`# Requirements: pymc>=5.10` was a phantom
+  chapter 11 with a blank page). The document title, appendices, references,
+  TOC and the abstract/executive-summary/preamble headings still split.
+- Sub-headings of an unnumbered-prefix chapter are renumbered `N.1`, `N.2` by
+  `_numberSubheadings()`; `_stripLeadingSectionNumber()` strips every leading
+  number (and bullets) so `1. 1. Problem` becomes `1. Problem` in the TOC.
+- `FoundationsEngine.ensureCanonicalNotationTable()` inserts the locked
+  `ResearchIR.notationTable()` below Section 1's introductory sentence when the
+  writer omitted it; `stripDuplicateNotationTables()` keeps the surviving copy
+  exactly once.
+- `ResearchText.stripRawLatexEnvironments()` drops `\begin{aligned}` blocks,
+  alignment `&` (only inside a math block), spacing macros and stray `$` from
+  prose and table rows — never from fenced code. The message-bubble abstract is
+  also run through it plus `stripExecutionDisclaimers()`.
+- `MessageBubble`'s PDF CTA always emits `export-pdf` so the export sheet picks
+  `ResearchPdfStyle.standard` or `.luxury`; an existing export is reachable
+  through the separate `فتح الملف المحفوظ` action (`share-file`).

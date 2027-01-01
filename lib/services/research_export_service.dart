@@ -215,7 +215,14 @@ class ResearchExportService {
     // Formulation") must never produce "1. 1. ..." in the Table of Contents,
     // so every leading number is stripped, not just the first one.
     var result = title.trim();
-    for (var pass = 0; pass < 3; pass++) {
+    for (var pass = 0; pass < 4; pass++) {
+      final stripped = result
+          .replaceFirst(RegExp(r'^\s*(?:[#*_`>•\-–—]+\s*)+'), '')
+          .trim();
+      if (stripped.isNotEmpty && stripped != result) {
+        result = stripped;
+        continue;
+      }
       final match = _leadingSectionNumber.firstMatch(result);
       if (match == null) break;
       if (_isYearToken(match.group(1) ?? '')) break;
@@ -224,6 +231,43 @@ class ResearchExportService {
       result = rest;
     }
     return result;
+  }
+
+  /// Numbers the sub-headings of one chapter consistently (`4.1`, `4.2`, …)
+  /// instead of leaving the writer's own `1.`, `2.` counters inside chapter 4.
+  static String _numberSubheadings(String body, int chapterNumber) {
+    if (chapterNumber <= 0) return body;
+    final lines = body.replaceAll('\r\n', '\n').split('\n');
+    final mask = _fenceMask(lines);
+    final heading = RegExp(r'^(#{3,5})\s+(.+)$');
+    final prefixed = RegExp('^$chapterNumber\\.(\\d+)(?![\\d])');
+    final dotted = RegExp(r'^(\d{1,2})\.(\d+)(?![\d])\s*[.:\-–—]?\s*(.*)$');
+    final bare = RegExp(r'^(\d{1,2})\s*[.)\-–—:]\s*(.+)$');
+    var sequence = 0;
+    for (var i = 0; i < lines.length; i++) {
+      if (mask[i]) continue;
+      final match = heading.firstMatch(lines[i].trimLeft());
+      if (match == null) continue;
+      final hashes = match.group(1)!;
+      final title = match.group(2)!.trim();
+      final already = prefixed.firstMatch(title);
+      if (already != null) {
+        sequence = int.tryParse(already.group(1)!) ?? sequence;
+        continue;
+      }
+      final dottedMatch = dotted.firstMatch(title);
+      if (dottedMatch != null) {
+        sequence = int.tryParse(dottedMatch.group(2)!) ?? (sequence + 1);
+        lines[i] =
+            '$hashes $chapterNumber.$sequence ${dottedMatch.group(3)!.trim()}';
+        continue;
+      }
+      final bareMatch = bare.firstMatch(title);
+      if (bareMatch == null) continue;
+      sequence++;
+      lines[i] = '$hashes $chapterNumber.$sequence ${bareMatch.group(2)!.trim()}';
+    }
+    return lines.join('\n');
   }
 
   /// Rewrites stale subsection prefixes (`8.1`) and `Section 8` references to
@@ -489,6 +533,9 @@ class ResearchExportService {
     final normalized = markdown.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
     final lines = normalized.split('\n');
     final mask = _fenceMask(lines);
+    _maskPythonCommentHeadings(lines, mask);
+    _maskDependencyHeadings(lines, mask);
+    final numbered = _hasNumberedHeadings(lines, mask);
     final chapters = <({String title, String body})>[];
     String? currentTitle;
     final currentBody = StringBuffer();
@@ -515,11 +562,28 @@ class ResearchExportService {
       }
       final match = headingLine.firstMatch(line.trimLeft());
       if (match != null) {
-        flush();
-        currentTitle = match
+        final rawTitle = match
             .group(1)!
             .replaceAll(RegExp(r'\*\*|__|`'), '')
             .trim();
+        // Once the document numbers its chapters, an unnumbered heading is an
+        // in-chapter artefact (`# Requirements: pymc>=5.10…`), never a new
+        // chapter: appending one produced a phantom chapter 11 and a blank
+        // page. The document title, appendices, references and the TOC keep
+        // their own headings.
+        final isDocumentTitle =
+            chapters.isEmpty && currentTitle == null && currentBody.isEmpty;
+        final structural =
+            !numbered ||
+            isDocumentTitle ||
+            _leadingSectionNumber.hasMatch(rawTitle) ||
+            _isUnnumberedHeading(rawTitle);
+        if (!structural) {
+          currentBody.writeln(line);
+          continue;
+        }
+        flush();
+        currentTitle = rawTitle;
         continue;
       }
       currentBody.writeln(line);
@@ -530,6 +594,64 @@ class ResearchExportService {
       return [(title: fallbackTitle, body: normalized.trim())];
     }
     return chapters;
+  }
+
+  /// True when at least one heading carries a chapter number, Latin or
+  /// Arabic-Indic (`## 4. Results`, `## التاسع`).
+  static bool _hasNumberedHeadings(List<String> lines, List<bool> mask) {
+    final heading = RegExp(r'^#{1,2}\s+(.+)$');
+    for (var i = 0; i < lines.length; i++) {
+      if (mask[i]) continue;
+      final match = heading.firstMatch(lines[i].trimLeft());
+      if (match == null) continue;
+      final title = match.group(1)!.replaceAll(RegExp(r'\*\*|__|`'), '');
+      if (_leadingSectionNumber.hasMatch(title.trim())) return true;
+    }
+    return false;
+  }
+
+  /// A heading that never takes a chapter number but still starts a section.
+  static bool _isUnnumberedHeading(String title) {
+    final clean = title.trim();
+    return _isAppendixTitle(clean) ||
+        _isTocTitle(clean) ||
+        _referencesTitle.hasMatch(clean) ||
+        RegExp(
+          r'^[#*\s]*(?:Appendix|الملحق|ملحق|References|Bibliography|'
+          r'Works\s+Cited|المصادر|المراجع|Abstract|Executive\s+Summary|'
+          r'Keywords|Introduction|Preamble|Foreword|الملخص|المقدمة|تمهيد)\b',
+          caseSensitive: false,
+        ).hasMatch(clean);
+  }
+
+  /// Dependency/installation lines dumped by the writer look like Markdown H1
+  /// headings (`# Requirements: pymc>=5.10`). They are code, never chapters.
+  static final RegExp _dependencyHeading = RegExp(
+    r'^#{1,2}\s*(?:Requirements?|Dependencies|Installation|Setup|'
+    r'Imports?|Outputs?|Environment|Pip|المتطلبات|التثبيت|التبعيات|المخرجات)\b',
+    caseSensitive: false,
+  );
+
+  static final RegExp _dependencySpecifier = RegExp(
+    r'[><=~!]=|\bpip\s+install\b|\bconda\s+install\b|\bpython\s+-m\s+pip\b',
+    caseSensitive: false,
+  );
+
+  static final RegExp _dependencyItem = RegExp(
+    r'^\s*(?:[-*+]|\d+[.)])?\s*[A-Za-z][\w.\-]*\s*(?:[><=~!]=|$)',
+  );
+
+  static void _maskDependencyHeadings(List<String> lines, List<bool> mask) {
+    for (var i = 0; i < lines.length; i++) {
+      if (mask[i] || !_dependencyHeading.hasMatch(lines[i].trimLeft())) {
+        continue;
+      }
+      final next = i + 1 < lines.length ? lines[i + 1] : '';
+      if (_dependencySpecifier.hasMatch(lines[i]) ||
+          _dependencyItem.hasMatch(next)) {
+        mask[i] = true;
+      }
+    }
   }
 
   static const Set<String> _codeBlockLanguages = {
@@ -641,7 +763,11 @@ class ResearchExportService {
   static String _sanitizeProseSegment(String text) {
     // Matrix environments become `[ a, b ; c, d ]` before any delimiter is
     // stripped, so a raw `pmatrix` artifact can never reach the PDF.
-    var out = LatexCanonicalizer.normalizeMatrices(text)
+    var out = LatexCanonicalizer.normalizeMatrices(text);
+    // `\begin{aligned}`/`\end{aligned}` blocks and stray `$` markers are
+    // internal writer artefacts; the rows survive as `… ; …` prose.
+    out = ResearchText.stripRawLatexEnvironments(out);
+    out = ResearchText.stripExecutionDisclaimers(out)
         .replaceAll(_delimiterArtifact, '')
         .replaceAll('&quot;', '"')
         .replaceAll('&amp;', '&')
@@ -1302,7 +1428,12 @@ class ResearchExportService {
     // pollute the Table of Contents.
     final fenced = ResearchText.fenceUnfencedPython(titled);
     final cleanMarkdown = sanitizeTextForPdf(
-      normalizeReferencesSection(_encodeFractions(fenced), isEnglish: isEn),
+      // Tables are repaired before the LaTeX `$` delimiters are stripped, so a
+      // pipe that belongs to inline math (`|\delta|`) is still recognisable and
+      // can be escaped inside its own cell.
+      normalizeTables(
+        normalizeReferencesSection(_encodeFractions(fenced), isEnglish: isEn),
+      ),
     );
     final dir = isEn ? 'ltr' : 'rtl';
     final lang = isEn ? 'en' : 'ar';
@@ -1361,12 +1492,22 @@ class ResearchExportService {
           _leadingSectionNumberOf(chapter.title) ??
           _inferredSectionNumber(chapter.body);
       final cleanTitle = _stripLeadingSectionNumber(chapter.title);
-      final renumberedBody = _renumberChapterBody(
-        chapter.body,
-        newNumber: chapterNumber,
-        oldNumber: oldNumber,
-        numbering: numbering,
-      );
+      final renumberedBody = isUnnumbered
+          ? _renumberChapterBody(
+              chapter.body,
+              newNumber: chapterNumber,
+              oldNumber: oldNumber,
+              numbering: numbering,
+            )
+          : _numberSubheadings(
+              _renumberChapterBody(
+                chapter.body,
+                newNumber: chapterNumber,
+                oldNumber: oldNumber,
+                numbering: numbering,
+              ),
+              chapterNumber,
+            );
       body
         ..writeln('<div class="chapter-break"></div>')
         ..writeln(
@@ -1554,13 +1695,226 @@ $tailScripts
     // the markdown parser escapes them.
     const brToken = 'ZAKERLY_BR_TOKEN';
     final preprocessed = _maskMathTokens(
-      markdown.replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), brToken),
+      normalizeTables(
+        markdown.replaceAll(
+          RegExp(r'<br\s*/?>', caseSensitive: false),
+          brToken,
+        ),
+      ),
     );
     final rawHtml = md.markdownToHtml(
       preprocessed,
       extensionSet: md.ExtensionSet.gitHubFlavored,
     );
     return rawHtml.replaceAll(brToken, '<br/>');
+  }
+
+  static final RegExp _tableDelimiterRow = RegExp(
+    r'^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$',
+  );
+
+  static bool _looksLikeTableRow(String line) {
+    final trimmed = line.trim();
+    return trimmed.length > 1 && trimmed.contains('|');
+  }
+
+  /// Repairs Markdown tables so GFM parses them into real `<table>` markup
+  /// instead of raw pipe text or a code block:
+  ///
+  /// * a delimiter row whose column count differs from the header is rebuilt,
+  ///   otherwise the whole table degrades to a paragraph of pipes;
+  /// * pipes that belong to inline math (`|\delta|`) or escaped pipes are kept
+  ///   inside their cell instead of splitting the row;
+  /// * rows separated by a blank line are merged into one table;
+  /// * a fenced block that only contains a table is un-fenced.
+  static String normalizeTables(String markdown) {
+    if (!markdown.contains('|')) return markdown;
+    final lines = markdown.replaceAll('\r\n', '\n').split('\n');
+    final fences = _fenceMask(lines);
+    final out = <String>[];
+    var i = 0;
+    while (i < lines.length) {
+      if (fences[i]) {
+        if (_fenceStart.hasMatch(lines[i])) {
+          var end = i + 1;
+          while (end < lines.length && !_fenceStart.hasMatch(lines[end])) {
+            end++;
+          }
+          final closed = end < lines.length;
+          final bodyEnd = closed ? end : lines.length;
+          final unwrapped = _unwrapFencedTable(
+            lines.sublist(i + 1, bodyEnd),
+          );
+          if (unwrapped != null) {
+            out.addAll(unwrapped);
+          } else {
+            out.addAll(lines.sublist(i, closed ? end + 1 : lines.length));
+          }
+          i = closed ? end + 1 : lines.length;
+          continue;
+        }
+        out.add(lines[i]);
+        i++;
+        continue;
+      }
+      if (_looksLikeTableRow(lines[i]) &&
+          i + 1 < lines.length &&
+          !fences[i + 1] &&
+          _tableDelimiterRow.hasMatch(lines[i + 1])) {
+        final block = <String>[lines[i], lines[i + 1]];
+        var j = i + 2;
+        while (j < lines.length && !fences[j]) {
+          if (_looksLikeTableRow(lines[j])) {
+            block.add(lines[j]);
+            j++;
+            continue;
+          }
+          if (lines[j].trim().isEmpty &&
+              j + 1 < lines.length &&
+              !fences[j + 1] &&
+              _looksLikeTableRow(lines[j + 1])) {
+            j++;
+            continue;
+          }
+          break;
+        }
+        out.addAll(_rebuildTable(block));
+        i = j;
+        continue;
+      }
+      out.add(lines[i]);
+      i++;
+    }
+    return out.join('\n');
+  }
+
+  /// Rebuilds one table block with a consistent column count.
+  static List<String> _rebuildTable(List<String> block) {
+    if (block.length < 2) return block;
+    final header = _splitTableRow(block[0]);
+    final delimiter = _splitTableRow(block[1]);
+    var columns = header.length > delimiter.length
+        ? header.length
+        : delimiter.length;
+    if (columns < 1) columns = 1;
+    final rows = <String>[
+      _formatTableRow(_fitCells(header, columns)),
+      '| ${[
+        for (var index = 0; index < columns; index++)
+          _formatDelimiterCell(
+            index < delimiter.length ? delimiter[index] : '---',
+          ),
+      ].join(' | ')} |',
+    ];
+    for (final row in block.skip(2)) {
+      if (row.trim().isEmpty) continue;
+      rows.add(_formatTableRow(_fitCells(_splitTableRow(row), columns)));
+    }
+    return rows;
+  }
+
+  static String _formatDelimiterCell(String raw) {
+    final cell = raw.trim();
+    final left = cell.startsWith(':');
+    final right = cell.endsWith(':');
+    if (left && right) return ':---:';
+    if (left) return ':---';
+    if (right) return '---:';
+    return '---';
+  }
+
+  static List<String> _fitCells(List<String> cells, int columns) {
+    final fitted = <String>[
+      for (var index = 0; index < columns; index++)
+        index < cells.length ? cells[index] : '',
+    ];
+    if (cells.length > columns) {
+      // Extra segments came from a pipe we could not attribute to a cell; keep
+      // the text rather than dropping it.
+      final extra = cells.skip(columns).where((c) => c.trim().isNotEmpty);
+      if (extra.isNotEmpty) {
+        fitted[columns - 1] = [
+          fitted[columns - 1],
+          ...extra,
+        ].where((c) => c.trim().isNotEmpty).join(' / ');
+      }
+    }
+    return fitted;
+  }
+
+  static String _formatTableRow(List<String> cells) => '| '
+      '${cells.map((cell) => cell.replaceAll(RegExp(r'(?<!\\)\|'), r'\|')).join(' | ')}'
+      ' |';
+
+  /// Splits one Markdown table row into raw cell contents. A pipe only acts as
+  /// a separator when it is escaped nowhere, sits outside inline math or code
+  /// and is separated by whitespace, so `$|\delta| < 0.1$` stays one cell.
+  static List<String> _splitTableRow(String row) {
+    var text = row.trim();
+    if (text.startsWith('|')) text = text.substring(1);
+    if (text.endsWith('|') && !text.endsWith(r'\|')) {
+      text = text.substring(0, text.length - 1);
+    }
+    final cells = <String>[];
+    final buffer = StringBuffer();
+    var inDollar = false;
+    var inCode = false;
+    var index = 0;
+    while (index < text.length) {
+      final char = text[index];
+      if (char == '\\' && index + 1 < text.length && text[index + 1] == '|') {
+        buffer.write('|');
+        index += 2;
+        continue;
+      }
+      if (char == r'$' && !inCode) {
+        inDollar = !inDollar;
+        buffer.write(char);
+        index++;
+        continue;
+      }
+      if (char == '`' && !inDollar) {
+        inCode = !inCode;
+        buffer.write(char);
+        index++;
+        continue;
+      }
+      if (char == '|') {
+        if (inDollar || inCode) {
+          buffer.write(r'\|');
+          index++;
+          continue;
+        }
+        final cell = buffer.toString();
+        final next = index + 1 < text.length ? text[index + 1] : '';
+        final leftSpace = cell.isEmpty || cell.endsWith(' ');
+        final rightSpace = next.isEmpty || next == ' ';
+        if (leftSpace || rightSpace) {
+          cells.add(cell.trim());
+          buffer.clear();
+          index++;
+          continue;
+        }
+        buffer.write(r'\|');
+        index++;
+        continue;
+      }
+      buffer.write(char);
+      index++;
+    }
+    cells.add(buffer.toString().trim());
+    return cells;
+  }
+
+  static List<String>? _unwrapFencedTable(List<String> body) {
+    final rows = [
+      for (final line in body)
+        if (line.trim().isNotEmpty) line,
+    ];
+    if (rows.length < 2) return null;
+    if (!rows.every(_looksLikeTableRow)) return null;
+    if (!_tableDelimiterRow.hasMatch(rows[1])) return null;
+    return _rebuildTable(rows);
   }
 
   /// Adds `dir="auto"` to text blocks and table cells, forces `<pre>` to
