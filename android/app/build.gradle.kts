@@ -7,6 +7,19 @@ plugins {
 val pinnedNdkVersion: String =
     providers.gradleProperty("android.ndk.version").getOrElse("28.2.13676358")
 
+// `jni` (pulled in by `pdfrx`) builds its native code with `flutter.ndkVersion`,
+// so a newer Flutter SDK silently pulls a second NDK into the build. The CI
+// workflow is free to track the `stable` channel as long as this stays loud.
+val usedNdkVersion = flutter.ndkVersion
+if (usedNdkVersion != pinnedNdkVersion) {
+    logger.warn(
+        "android.ndk.version ($pinnedNdkVersion) does not match this Flutter SDK's " +
+            "ndkVersion ($usedNdkVersion). Plugins that build native code will use " +
+            "their own; bump android.ndk.version in android/gradle.properties to keep " +
+            "one toolchain.",
+    )
+}
+
 android {
     namespace = "com.anas.tutor.arabic_ai_tutor"
     compileSdk = 37
