@@ -1835,7 +1835,17 @@ class ChatController extends ChangeNotifier {
     required String title,
     required ValueChanged<String> showMessage,
     ResearchPdfStyle? style,
+    bool shareAfterExport = false,
   }) async {
+    if (action == 'export-pdf-standard') {
+      action = 'export-pdf';
+      style = ResearchPdfStyle.standard;
+      shareAfterExport = true;
+    } else if (action == 'export-pdf-luxury') {
+      action = 'export-pdf';
+      style = ResearchPdfStyle.luxury;
+      shareAfterExport = true;
+    }
     final sourceMarkdown =
         (message['researchFullMarkdown'] as String?)?.trim().isNotEmpty == true
         ? message['researchFullMarkdown'] as String
@@ -1861,10 +1871,7 @@ class ChatController extends ChangeNotifier {
         final chat = activeChat;
         if (chat != null) await AppStorage.saveSession(chat);
         if (!_disposed) notifyListeners();
-        await Share.shareXFiles(
-          [XFile(file.path)],
-          subject: exportTitle,
-        );
+        await _shareExportFile(file.path, exportTitle);
       } catch (error) {
         showMessage('تعذر إنشاء ملف Word: $error');
       }
@@ -1885,7 +1892,7 @@ class ChatController extends ChangeNotifier {
           final refreshedPath =
               refreshed is Map ? refreshed['path'] as String? : null;
           if (refreshedPath != null && await File(refreshedPath).exists()) {
-            await Share.shareXFiles([XFile(refreshedPath)]);
+            await _shareExportFile(refreshedPath, exportTitle);
             return;
           }
         }
@@ -1893,7 +1900,7 @@ class ChatController extends ChangeNotifier {
         return;
       }
       try {
-        await Share.shareXFiles([XFile(filePath)]);
+        await _shareExportFile(filePath, exportTitle);
       } catch (error) {
         showMessage('تعذرت مشاركة الملف: $error');
       }
@@ -1920,10 +1927,21 @@ class ChatController extends ChangeNotifier {
         final chat = activeChat;
         if (chat != null) await AppStorage.saveSession(chat);
         if (!_disposed) notifyListeners();
+        if (shareAfterExport) await _shareExportFile(file.path, exportTitle);
       } catch (error) {
         showMessage('تعذر إنشاء ملف PDF: $error');
       }
     }
+  }
+
+  /// Test seam for the native share sheet of the exported files.
+  @visibleForTesting
+  static Future<void> Function(String path, String? subject)? shareFileHandler;
+
+  static Future<void> _shareExportFile(String path, String? subject) {
+    final handler = shareFileHandler;
+    if (handler != null) return handler(path, subject);
+    return Share.shareXFiles([XFile(path)], subject: subject);
   }
 
   String _researchTitle(Map<String, dynamic> message, String fallback) {

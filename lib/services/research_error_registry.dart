@@ -29,14 +29,20 @@ class ResearchGuardReport {
   const ResearchGuardReport({
     required this.checkedRuleIds,
     required this.violations,
+    this.healPasses = 0,
   });
 
   const ResearchGuardReport.empty()
     : checkedRuleIds = const [],
-      violations = const [];
+      violations = const [],
+      healPasses = 0;
 
   final List<String> checkedRuleIds;
   final List<ResearchViolation> violations;
+
+  /// How many repair passes the self-healing export gate needed before it
+  /// wrote the file (0 when the document was already clean).
+  final int healPasses;
 
   bool get isClean => violations.isEmpty;
 
@@ -79,6 +85,16 @@ class ResearchErrorRegistry {
     ResearchRule('E6', 'Missing simulation figures', historical: true),
     ResearchRule('E7', 'Internal audit and tag leakage', historical: true),
     ResearchRule(
+      'E8',
+      'Phantom chapters beyond the locked 11-chapter structure',
+      historical: true,
+    ),
+    ResearchRule(
+      'E9',
+      'Orphaned notation contract paragraph without its table',
+      historical: true,
+    ),
+    ResearchRule(
       'P1',
       'Complex math, tensor and stochastic notation overflow',
       historical: false,
@@ -99,7 +115,33 @@ class ResearchErrorRegistry {
       'Chart caption and resolution integrity',
       historical: false,
     ),
+    ResearchRule(
+      'P6',
+      'Empty math parentheses and vanished glyphs',
+      historical: false,
+    ),
+    ResearchRule(
+      'P7',
+      'Figure placement inside the results chapter',
+      historical: false,
+    ),
+    ResearchRule(
+      'P8',
+      'Near-empty orphan pages from forced chapter breaks',
+      historical: false,
+    ),
   ];
+
+  /// The academic report is locked to Chapters 1–11 plus Appendices A/B and
+  /// References; anything the writer adds beyond that is folded back.
+  static const int lockedChapterCount = 11;
+
+  /// Chapter that carries the Engine 4 figures in the locked structure.
+  static const int resultsChapterNumber = 7;
+
+  /// A rendered chapter below this size (plain text, no image) would be an
+  /// orphan page if it started on a forced break.
+  static const int minimumChapterCharacters = 150;
 
   /// Diagnostics of the last document that left the export pipeline.
   static ResearchGuardReport lastReport = const ResearchGuardReport.empty();
@@ -127,8 +169,10 @@ class ResearchErrorRegistry {
     output = _collapseDoubleNumbers(output); // E2
     output = _renumberSubheadings(output); // E2
     output = _dropEmptyChapters(output); // P3
+    output = _dropOrphanChapterBreaks(output); // P8
     output = _collapseBreaks(output); // P3
-    output = _sanitizeTextNodes(output); // E5, E7, P1
+    output = _dropOrphanNotationParagraphs(output); // E9
+    output = _sanitizeTextNodes(output); // E5, E6, E7, P1, P6
     output = _rectifyCitations(output); // P4
     output = _injectGuardStyle(output); // P1, P2, P5
     // The PDF and Word entry points embed the captured figures afterwards, so a
@@ -136,6 +180,48 @@ class ResearchErrorRegistry {
     final report = audit(output, figures: figures, figuresEmbedded: false);
     lastReport = report;
     return (html: output, report: report);
+  }
+
+  /// The mandatory post-render gate every export path (standard PDF, luxury
+  /// HTML/CSS PDF and Word) passes between sanitisation and the file write:
+  /// repair → audit → repair again until the document is clean.
+  ///
+  /// A violation that survives [maxPasses] is a developer signal recorded in
+  /// [lastReport]; it never blocks the export.
+  static ({String html, ResearchGuardReport report}) healUntilClean(
+    String html, {
+    Map<String, String>? figures,
+    int maxPasses = 3,
+  }) {
+    var output = html;
+    var report = audit(output, figures: figures);
+    var passes = 0;
+    while (!report.isClean && passes < maxPasses) {
+      output = enforceDocument(output, figures: figures).html;
+      output = _collapseNestedFigures(_wrapBareFigures(output));
+      report = audit(output, figures: figures);
+      passes++;
+    }
+    lastReport = ResearchGuardReport(
+      checkedRuleIds: report.checkedRuleIds,
+      violations: report.violations,
+      healPasses: passes,
+    );
+    return (html: output, report: lastReport);
+  }
+
+  /// Last automated check before the bytes reach the disk. It asserts the
+  /// publication invariants of the rendered stream — no double numbering
+  /// (`1. 1.`), no empty math parentheses (`( ,`), no blacklisted internal
+  /// phrase and a 1-to-1 citation/bibliography mapping — and records the
+  /// report in [lastReport].
+  static ResearchGuardReport verifyBeforeWrite(
+    String html, {
+    Map<String, String>? figures,
+  }) {
+    final report = audit(html, figures: figures);
+    lastReport = report;
+    return report;
   }
 
   /// Repairs the figure contract of an assembled document: a bare data-URI
@@ -170,12 +256,16 @@ class ResearchErrorRegistry {
         violations.add(ResearchViolation(ruleId, detail));
 
     _auditHeadings(document, fail);
+    _auditChapterLock(document, fail);
     _auditTables(prose, document, fail);
     _auditNotation(document, prose, fail);
     _auditLatexAndLeaks(prose, fail);
+    _auditEmptyMath(prose, fail);
     _auditMathOverflow(prose, html, fail);
     _auditFigures(document, figures, figuresEmbedded, fail);
+    _auditFigurePlacement(document, fail);
     _auditPageBreaks(document, fail);
+    _auditNearEmptyPages(document, fail);
     _auditCitations(prose, fail);
 
     return ResearchGuardReport(
@@ -256,6 +346,44 @@ class ResearchErrorRegistry {
     }
   }
 
+  // ----------------------------------------------------------------------- E8 --
+
+  /// Chapter numbers of the locked body: every numbered `<h2>` that is not an
+  /// appendix, in document order.
+  static List<int> _chapterNumbers(String document) {
+    final numbers = <int>[];
+    for (final match in _headingTag.allMatches(document)) {
+      if ((int.tryParse(match.group(1) ?? '') ?? 0) != 2) continue;
+      if ((match.group(2) ?? '').toLowerCase().contains('appendix-heading')) {
+        continue;
+      }
+      final text = _plainText(match.group(3) ?? '');
+      final leading = RegExp(r'^\s*(\d{1,3})\s*\.').firstMatch(text);
+      if (leading == null) continue;
+      numbers.add(int.parse(leading.group(1)!));
+    }
+    return numbers;
+  }
+
+  static void _auditChapterLock(
+    String document,
+    void Function(String ruleId, String detail) fail,
+  ) {
+    final seen = <int>{};
+    for (final number in _chapterNumbers(document)) {
+      if (number > lockedChapterCount) {
+        fail(
+          'E8',
+          'chapter $number exceeds the locked $lockedChapterCount-chapter '
+          'structure',
+        );
+      }
+      if (!seen.add(number)) {
+        fail('E8', 'chapter number $number appears more than once');
+      }
+    }
+  }
+
   // ----------------------------------------------------------------------- E3 --
 
   static void _auditTables(
@@ -312,6 +440,43 @@ class ResearchErrorRegistry {
     if (mentions && !_hasNotationTable(document)) {
       fail('E4', 'the notation contract is referenced but its table is absent');
     }
+    if (_orphanNotationSpan(document) != null) {
+      fail(
+        'E9',
+        'a notation contract paragraph is not followed by its table',
+      );
+    }
+  }
+
+  /// The first `<p>` that announces the canonical notation contract while the
+  /// very next block is not the locked table. Kept as a span so the repair and
+  /// the audit agree on what an orphan paragraph is.
+  static ({int start, int end})? _orphanNotationSpan(String document) {
+    for (final match in RegExp(
+      r'<p[^>]*>([\s\S]*?)</p>',
+      caseSensitive: false,
+    ).allMatches(document)) {
+      if (!_notationMention.hasMatch(_plainText(match.group(1) ?? ''))) {
+        continue;
+      }
+      final rest = document.substring(match.end).trimLeft().toLowerCase();
+      if (rest.startsWith('<table') ||
+          RegExp(r'^<div[^>]*>\s*<table').hasMatch(rest)) {
+        continue;
+      }
+      return (start: match.start, end: match.end);
+    }
+    return null;
+  }
+
+  static String _dropOrphanNotationParagraphs(String html) {
+    var output = html;
+    for (var pass = 0; pass < 6; pass++) {
+      final span = _orphanNotationSpan(output);
+      if (span == null) break;
+      output = output.substring(0, span.start) + output.substring(span.end);
+    }
+    return output;
   }
 
   // -------------------------------------------------------------------- E5/E7 --
@@ -377,21 +542,38 @@ class ResearchErrorRegistry {
   static final RegExp _corruptedComplexity = RegExp(r'O!\(');
   static final RegExp _standaloneAligned = RegExp(r'(?<![\w\\])aligned(?![\w])');
 
+  /// Internal audit vocabulary that must never reach a reader. Kept in sync
+  /// with `VerificationEditorService.selfReferencePhrases`; the registry removed
+  /// the sentence, not the whole paragraph, so surrounding science survives.
   static const List<String> _leakPhrases = [
     'synthetic unless a real',
     'every simulation number is synthetic',
+    'every reported number comes from executed stdout',
     'all simulation numbers are synthetic',
     'no empirical results are claimed',
     'no empirical results are reported',
+    'the protocol is theoretical',
     'theoretical protocol',
     'not executed',
     '10-pillar',
     '10 pillar',
+    'researchir',
+    'audit log',
+    'rigor signals',
+    'verification engine',
+    'automated pipeline',
+    'pipeline run',
+    'executed stdout',
     'as an AI',
     'language model',
-    'automated pipeline',
+    'insufficient sources',
+    'limited available sources',
+    'synthetic fallback',
+    'could not retrieve the full text',
+    'no live data available',
     'لا توجد مصادر كافية',
     'المصادر المتاحة محدودة',
+    'النص الكامل غير متوفر',
   ];
 
   static void _auditLatexAndLeaks(
@@ -432,6 +614,47 @@ class ResearchErrorRegistry {
     }
   }
 
+  // ----------------------------------------------------------------------- P6 --
+
+  static final RegExp _emptyMathSlotStart = RegExp(r'\(\s*[,;]');
+  static final RegExp _emptyMathSlotEnd = RegExp(r'[,;]\s*\)');
+  static final RegExp _emptyMathSlotOnly = RegExp(r'\(\s*\)');
+
+  /// A vanished argument (`Inv-Gamma( , β₀)`, `I( )`) is either a glyph the
+  /// font could not render or a macro that was stripped with its content. The
+  /// slot is filled with a middle dot so the maths stays readable instead of
+  /// shipping empty parentheses.
+  static String _fillEmptyMathSlots(String text) => text
+      .replaceAllMapped(_emptyMathSlotOnly, (_) => '(·)')
+      .replaceAllMapped(_emptyMathSlotStart, (match) {
+        final separator = match.group(0)!.trim().substring(1).trim();
+        return '(·$separator';
+      })
+      .replaceAllMapped(_emptyMathSlotEnd, (match) {
+        final separator = match.group(0)!.trim().substring(0, 1);
+        return '$separator ·)';
+      });
+
+  static void _auditEmptyMath(
+    String prose,
+    void Function(String ruleId, String detail) fail,
+  ) {
+    final text = _plainText(prose);
+    final start = _emptyMathSlotStart.firstMatch(text);
+    if (start != null) {
+      fail('P6', 'empty math argument before the separator: ${start.group(0)}');
+      return;
+    }
+    final end = _emptyMathSlotEnd.firstMatch(text);
+    if (end != null) {
+      fail('P6', 'empty math argument after the separator: ${end.group(0)}');
+      return;
+    }
+    if (_emptyMathSlotOnly.hasMatch(text)) {
+      fail('P6', 'empty math parentheses survived');
+    }
+  }
+
   // ----------------------------------------------------------------------- P1 --
 
   static final RegExp _structuralMacro = RegExp(
@@ -459,6 +682,61 @@ class ResearchErrorRegistry {
     }
     if (!style.contains('page-break-inside: avoid')) {
       fail('P5', 'the stylesheet may split a figure from its caption');
+    }
+  }
+
+  // ----------------------------------------------------------------------- P7 --
+
+  /// Engine 4 figures belong to the results chapter (Chapter 7 of the locked
+  /// structure) and to the body, never after the bibliography.
+  static void _auditFigurePlacement(
+    String document,
+    void Function(String ruleId, String detail) fail,
+  ) {
+    final figures = _chartFigure.allMatches(document).toList(growable: false);
+    if (figures.isEmpty) return;
+    final references = _referencesHeading.firstMatch(document);
+    if (references != null) {
+      for (final figure in figures) {
+        if (figure.start > references.start) {
+          fail('P7', 'a chart figure was placed after the bibliography');
+          return;
+        }
+      }
+    }
+    final headings = <({int number, int start, int end})>[];
+    for (final match in _headingTag.allMatches(document)) {
+      if ((int.tryParse(match.group(1) ?? '') ?? 0) != 2) continue;
+      if ((match.group(2) ?? '').toLowerCase().contains('appendix-heading')) {
+        continue;
+      }
+      final text = _plainText(match.group(3) ?? '');
+      final leading = RegExp(r'^\s*(\d{1,3})\s*\.').firstMatch(text);
+      if (leading == null) continue;
+      headings.add((
+        number: int.parse(leading.group(1)!),
+        start: match.start,
+        end: match.end,
+      ));
+    }
+    final results = headings.where(
+      (heading) => heading.number == resultsChapterNumber,
+    );
+    if (results.isEmpty) return;
+    final window = results.first;
+    final next = headings.where((heading) => heading.start > window.start);
+    final windowEnd = next.isEmpty
+        ? (references?.start ?? document.length)
+        : next.first.start;
+    for (final figure in figures) {
+      if (figure.start < window.start || figure.start > windowEnd) {
+        fail(
+          'P7',
+          'a chart figure sits outside the results chapter '
+          '($resultsChapterNumber)',
+        );
+        return;
+      }
     }
   }
 
@@ -528,6 +806,63 @@ class ResearchErrorRegistry {
     ).hasMatch(document);
     if (figuresEmbedded && hasBareImage && _chartFigure.allMatches(document).isEmpty) {
       fail('P5', 'a data image was emitted outside a captioned figure');
+    }
+  }
+
+  // ----------------------------------------------------------------------- P8 --
+
+  /// Chapters that start on a forced page break while carrying fewer than
+  /// [minimumChapterCharacters] characters of text and no image. Such a chapter
+  /// renders as a nearly blank page.
+  static List<({int breakStart, int headingStart})> _nearEmptyChapters(
+    String document,
+  ) {
+    final chapters = <({int breakStart, int headingStart})>[];
+    final breakPattern = RegExp(
+      r'<div class="chapter-break"></div>\s*<h2[^>]*>[\s\S]{0,300}?</h2>',
+      caseSensitive: false,
+    );
+    for (final match in breakPattern.allMatches(document)) {
+      final headingEnd = match.end;
+      final rest = document.substring(headingEnd);
+      final nextBreak = rest.indexOf('<div class="chapter-break">');
+      final body = nextBreak < 0 ? rest : rest.substring(0, nextBreak);
+      if (body.contains('<img') || body.contains('<figure')) continue;
+      if (_plainText(body).length >= minimumChapterCharacters) continue;
+      chapters.add((breakStart: match.start, headingStart: match.end));
+    }
+    return chapters;
+  }
+
+  static String _dropOrphanChapterBreaks(String html) {
+    final chapters = _nearEmptyChapters(html);
+    if (chapters.isEmpty) return html;
+    final buffer = StringBuffer();
+    var cursor = 0;
+    for (final chapter in chapters) {
+      if (chapter.breakStart < cursor) continue;
+      buffer.write(html.substring(cursor, chapter.breakStart));
+      cursor = chapter.breakStart;
+      final breakEnd = html.indexOf('<h2', cursor);
+      if (breakEnd < 0) break;
+      cursor = breakEnd;
+    }
+    if (cursor >= html.length) return html;
+    buffer.write(html.substring(cursor));
+    return buffer.toString();
+  }
+
+  static void _auditNearEmptyPages(
+    String document,
+    void Function(String ruleId, String detail) fail,
+  ) {
+    final chapters = _nearEmptyChapters(document);
+    if (chapters.isNotEmpty) {
+      fail(
+        'P8',
+        'a chapter under $minimumChapterCharacters characters starts on a '
+        'forced break and produces an orphan page',
+      );
     }
   }
 
@@ -762,6 +1097,13 @@ class ResearchErrorRegistry {
         );
     output = _dropLeakSentences(output);
     output = _stripLatex(output);
+    // The two repairs below must run even when the text node carries no
+    // backslash or `$`, which is exactly how `O!(T;p;k)` and a stray
+    // `aligned` keyword reach the exporter.
+    output = output
+        .replaceAll(RegExp(r'O!\((.*?)\)'), r'O($1)')
+        .replaceAll(_standaloneAligned, ' ');
+    output = _fillEmptyMathSlots(output);
     return output.replaceAll(RegExp(r'[ \t]{2,}'), ' ');
   }
 

@@ -187,12 +187,20 @@ carries them into the workspace as `[UserDoc-N, Page X]` chunks.
 ## Android / HyperOS floating windows
 
 - `AndroidManifest.xml` keeps `android:hardwareAccelerated="true"` on both
-  `<application>` and `.MainActivity`, `android:resizeableActivity="true"`,
-  `android:supportsPictureInPicture="false"`, `MANAGE_EXTERNAL_STORAGE`, and the
-  full `configChanges` list (`orientation|…|uiMode`).
+  `<application>` and `.MainActivity`, `android:resizeableActivity="true"` and
+  `android:supportsPictureInPicture="true"` on both (a non-resizable activity is
+  torn down and rebuilt — black surface — in a HyperOS Freeform window),
+  `MANAGE_EXTERNAL_STORAGE`, and the full `configChanges` list
+  (`orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|
+  layoutDirection|fontScale|screenLayout|density|uiMode`).
 - `MainActivity.kt` overrides `getRenderMode() = RenderMode.texture` and
   `getTransparencyMode() = TransparencyMode.opaque`: a `SurfaceView` loses its
   buffer when HyperOS recreates the surface during a floating-window resize.
+  `applyOpaqueWindowBackground()` paints `R.color.window_background`
+  (`res/values/colors.xml`, opaque white) on the window and the decor view in
+  `onCreate` and again in `onMultiWindowModeChanged`, and `onPause()` is skipped
+  while `isInMultiWindowMode` so the frame is never frozen behind a black
+  window.
 - `PythonRunnerService.runWithHealing()` mounts the Pyodide `WebViewWidget`
   inside a 1×1 `Opacity(0.0)` `OverlayEntry` for the lifetime of one execution
   only and removes it in `finally`, so the Flutter texture is never blanked.
@@ -290,15 +298,22 @@ carries them into the workspace as `[UserDoc-N, Page X]` chunks.
   alignment `&` (only inside a math block), spacing macros and stray `$` from
   prose and table rows — never from fenced code. The message-bubble abstract is
   also run through it plus `stripExecutionDisclaimers()`.
-- `MessageBubble`'s PDF CTA always emits `export-pdf` so the export sheet picks
-  `ResearchPdfStyle.standard` or `.luxury`; an existing export is reachable
-  through the separate `فتح الملف المحفوظ` action (`share-file`).
+- `MessageBubble`'s document card is a 2×2 export grid: `PDF قياسي`
+  (`export-pdf-standard`), `PDF فاخر` (`export-pdf-luxury`), `تحميل Word (.doc)`
+  (`export-word`) and `عرض المصادر`. There is no `تحميل / فتح ملف PDF` sheet
+  trigger and no `فتح الملف المحفوظ` shortcut any more — each PDF button builds
+  its own template and immediately opens `Share.shareXFiles`. `main.dart` shows
+  `جاري تجهيز ملف PDF...` before the build and a confirmation after it;
+  `ChatController.handleResearchExportAction` maps the two direct actions to
+  `export-pdf` with the frozen style and `shareAfterExport: true`
+  (`ChatController.shareFileHandler` is the test seam for the share sheet).
 
 ## Research error registry (`docs/RESEARCH_ERRORS_AND_PREVENTION.md`)
 
 `docs/RESEARCH_ERRORS_AND_PREVENTION.md` is the specification of every defect
-that reached a published report (`E1`…`E7`, must never recur) and of the
-prevention rules for the upcoming complex reports (`P1`…`P5`).
+that reached a published report (Part 1, `E1`…`E9` — `Report_11`, `Report_13`,
+`Report_14`) and of the prevention rules for the upcoming Spatio-Temporal
+Tensor / Lévy-jump reports (Part 2, `P1`…`P8`).
 `lib/services/research_error_registry.dart` is its executable form: the rule id
 list must stay identical to the document (the test suite parses the headings and
 fails on drift).
@@ -319,6 +334,21 @@ fails on drift).
   (document stage) tolerates a bare payload because `embedFigures` has not run
   yet. `ResearchErrorRegistry.lastReport` keeps the diagnostics of the last
   document — a violation is a developer signal, never reader-facing text.
+- `ResearchExportService.prepareDocumentHtml()` is the single pre-render funnel
+  for both PDF templates (`buildPdfBytes`) and for Word (`buildWordHtml`):
+  sanitiser → `embedFigures` → `ResearchErrorRegistry.healUntilClean()` →
+  `verifyBeforeWrite()`. `healUntilClean()` repairs and re-audits until the
+  document is clean (max three passes) and records `healPasses`; nothing is
+  written to disk before that gate.
+- Chapter geometry is enforced twice: `ResearchExportService._lockChapterStructure()`
+  folds anything past Chapter 11 (`ResearchErrorRegistry.lockedChapterCount`)
+  into the last real chapter (E8), `stripDuplicateNotationTables()` keeps one
+  copy of the notation contract table (E4), `_pinFiguresToResultsChapter()`
+  moves stray `![…](fig_N.png)`/data-URI markers into Chapter 7 (P7), and the
+  registry drops orphan notation paragraphs (E9), fills empty math slots (P6)
+  and removes the forced break in front of a near-empty chapter
+  (`minimumChapterCharacters = 150`, P8).
 - Adding a rule: id + title in the document, same id in `rules`, a check in
   `audit()`, a repair when deterministic, and a case in
-  `test/research_errors_registry_test.dart`.
+  `test/research_errors_registry_test.dart` plus, when it is end-to-end, a case
+  in `test/proactive_pdf_guard_test.dart`.

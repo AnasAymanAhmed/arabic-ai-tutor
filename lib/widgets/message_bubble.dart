@@ -1324,10 +1324,6 @@ class MessageBubble extends StatelessWidget {
     final verifiedCount = sources
         .where((s) => s['uri'] is String && (s['uri'] as String).isNotEmpty)
         .length;
-    final hasPrebuiltPdf =
-        msg['researchExport'] is Map &&
-        (msg['researchExport'] as Map)['format'] == 'pdf' &&
-        (msg['researchExport'] as Map)['path'] is String;
     final isEn = RegExp(r'[A-Za-z]').allMatches(title).length >
         RegExp(r'[\u0600-\u06FF]').allMatches(title).length;
 
@@ -1466,56 +1462,112 @@ class MessageBubble extends StatelessWidget {
             ),
           ],
           const SizedBox(height: 14),
-          // Primary CTA + Secondary Actions
-          FilledButton.icon(
-            // Always exports: the export sheet picks the template (standard or
-            // luxury HTML/CSS), so a pre-built file never bypasses the choice.
-            onPressed: () => onResearchAction?.call('export-pdf'),
-            icon: const Icon(Icons.picture_as_pdf_rounded, size: 20),
-            label: const Text(
-              'تحميل / فتح ملف PDF',
-              style: TextStyle(
-                fontFamily: 'Cairo',
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
+          // Direct export grid: two primary PDF templates, then Word and the
+          // source list. Every PDF button builds its document and opens the
+          // native share/save sheet immediately - no second sheet in between.
+          Row(
             children: [
-              if (hasPrebuiltPdf)
-                OutlinedButton.icon(
-                  onPressed: () => onResearchAction?.call('share-file'),
-                  icon: const Icon(Icons.folder_open_rounded, size: 18),
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: () =>
+                      onResearchAction?.call('export-pdf-standard'),
+                  icon: const Icon(Icons.picture_as_pdf_rounded, size: 18),
                   label: const Text(
-                    'فتح الملف المحفوظ',
-                    style: TextStyle(fontFamily: 'Cairo'),
+                    'PDF قياسي',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: 'Cairo',
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 12,
+                      horizontal: 8,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
                   ),
                 ),
-              OutlinedButton.icon(
-                onPressed: () => onResearchAction?.call('export-word'),
-                icon: const Icon(Icons.description_outlined, size: 18),
-                label: const Text(
-                  'تحميل Word (.doc)',
-                  style: TextStyle(fontFamily: 'Cairo'),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: () =>
+                      onResearchAction?.call('export-pdf-luxury'),
+                  icon: const Icon(Icons.auto_awesome_rounded, size: 18),
+                  label: const Text(
+                    'PDF فاخر',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: 'Cairo',
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 12,
+                      horizontal: 8,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
                 ),
               ),
-              OutlinedButton.icon(
-                onPressed: sources.isEmpty
-                    ? null
-                    : () => _showSourcesSheet(context, sources, colorScheme),
-                icon: const Icon(Icons.library_books_outlined, size: 18),
-                label: const Text(
-                  'عرض المصادر',
-                  style: TextStyle(fontFamily: 'Cairo'),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => onResearchAction?.call('export-word'),
+                  icon: const Icon(Icons.description_outlined, size: 18),
+                  label: const Text(
+                    'تحميل Word (.doc)',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontFamily: 'Cairo', fontSize: 12.5),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 12,
+                      horizontal: 8,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: sources.isEmpty
+                      ? null
+                      : () => _showSourcesSheet(context, sources, colorScheme),
+                  icon: const Icon(Icons.library_books_outlined, size: 18),
+                  label: const Text(
+                    'عرض المصادر',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontFamily: 'Cairo', fontSize: 12.5),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 12,
+                      horizontal: 8,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
                 ),
               ),
             ],

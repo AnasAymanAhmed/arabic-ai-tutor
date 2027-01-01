@@ -579,12 +579,19 @@ class _ChatScreenState extends State<ChatScreen> {
       unawaited(_extendResearchEvidence(message));
       return;
     }
+    final isPdfDirect =
+        action == 'export-pdf-standard' || action == 'export-pdf-luxury';
+    final isPdfExport = isPdfDirect || action == 'export-pdf';
     ResearchPdfStyle? exportStyle;
-    if (action == 'export-pdf') {
+    if (isPdfDirect) {
+      exportStyle = action == 'export-pdf-luxury'
+          ? ResearchPdfStyle.luxury
+          : ResearchPdfStyle.standard;
+    } else if (action == 'export-pdf') {
       exportStyle = await _choosePdfStyle();
       if (exportStyle == null) return;
     }
-    if (action == 'export-pdf' || action == 'export-word') {
+    if (isPdfExport || action == 'export-word') {
       final failures =
           (message['researchIntegrityFailures'] as List?)
               ?.whereType<String>()
@@ -604,18 +611,39 @@ class _ChatScreenState extends State<ChatScreen> {
         if (!approved) return;
       }
     }
+    if (isPdfExport && mounted) {
+      // Immediate feedback: building the document takes a few seconds.
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('جاري تجهيز ملف PDF...')),
+      );
+    }
+    var failed = false;
     await _chatController.handleResearchExportAction(
       action,
       message,
       title: _activeChat?['title'] as String? ?? 'بحث ذاكرلي',
       style: exportStyle,
+      shareAfterExport: isPdfExport,
       showMessage: (message) {
+        failed = true;
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text(message)),
           );
         }
       },
+    );
+    if (!mounted || !isPdfExport || failed) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          exportStyle == ResearchPdfStyle.luxury
+              ? 'تم تجهيز PDF الفاخر وفتح نافذة الحفظ/المشاركة.'
+              : 'تم تجهيز PDF القياسي وفتح نافذة الحفظ/المشاركة.',
+        ),
+      ),
     );
   }
 
