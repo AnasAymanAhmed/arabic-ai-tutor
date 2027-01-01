@@ -4,10 +4,17 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val pinnedNdkVersion: String =
+    providers.gradleProperty("android.ndk.version").getOrElse("28.2.13676358")
+
 android {
     namespace = "com.anas.tutor.arabic_ai_tutor"
     compileSdk = 37
-    ndkVersion = flutter.ndkVersion
+    // Pinned (see android/gradle.properties) instead of `flutter.ndkVersion`:
+    // a floating version turns every CI run into an unguarded ~700 MB NDK
+    // download inside the configuration phase, and one truncated zip fails
+    // assembleRelease before any Dart code is compiled.
+    ndkVersion = pinnedNdkVersion
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21

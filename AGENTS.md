@@ -12,6 +12,17 @@ flutter test             # all tests must stay green
 flutter build apk --release --target-platform android-arm64
 ```
 
+`android/gradle.properties` pins `android.ndk.version=28.2.13676358` (read by
+`android/app/build.gradle.kts`), and `android/build.gradle.kts` installs that NDK
+plus `cmake;3.22.1` itself before the AGP configures `:app` — three attempts, the
+half-unzipped package deleted between them, a warning instead of a hard failure
+when `sdkmanager` is unavailable. The AGP installs `ndkVersion` on its own while
+configuring `:app`, so while the version floated with `flutter.ndkVersion` on the
+unpinned `stable` CI channel, one truncated ~700 MB download failed
+`assembleRelease` with `Error reading Zip content from a SeekableByteChannel`
+before any Dart was compiled — that failure is infrastructure, not a code defect.
+Bump `android.ndk.version` and both the bootstrap and the app follow.
+
 ## Do not touch
 
 1. 19-key rotation logic and key storage in `AiService` / `ResearchService`.
