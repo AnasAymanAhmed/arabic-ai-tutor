@@ -32,6 +32,12 @@ class ResearchExportService {
     String? outputDirectory,
   }) async {
     final html = buildWordHtml(title, markdown);
+    // Word and both PDF templates share the same post-render gate: nothing is
+    // written before the rendered stream passed the audit.
+    ResearchErrorRegistry.verifyBeforeWrite(
+      html,
+      figures: PdfExporter.engineFigures,
+    );
     final resolvedTitle = resolveReportTitle(title, markdown);
     final directory = outputDirectory == null
         ? await getTemporaryDirectory()
@@ -85,28 +91,13 @@ class ResearchExportService {
     ResearchPdfStyle style = ResearchPdfStyle.standard,
     Uint8List? mathFontBytes,
   }) async {
-    final fontBytes = mathFontBytes ?? await loadMathFontBytes();
-    // Engine 4 figures are embedded for both templates: the pipeline below is
-    // style-independent and only the wrapping stylesheet changes.
-    final htmlDocument = ResearchErrorRegistry.enforceFigures(
-      PdfExporter.softWrapReferences(
-        PdfExporter.injectMathFont(
-          PdfExporter.normalizeFigureParagraphs(
-            PdfExporter.embedFigures(
-              buildDocumentHtml(
-                title,
-                markdown,
-                landscapeSlides: landscapeSlides,
-                style: style,
-              ),
-              isEnglish: isEnglishReport(markdown),
-            ),
-          ),
-          fontBytes: fontBytes,
-        ),
-      ),
-      figures: PdfExporter.engineFigures,
-    ).html;
+    final (htmlDocument, _) = await prepareDocumentHtml(
+      title: title,
+      markdown: markdown,
+      landscapeSlides: landscapeSlides,
+      style: style,
+      mathFontBytes: mathFontBytes,
+    );
     final format = landscapeSlides
         ? PdfPageFormat.a4.landscape
         : PdfPageFormat.a4;
@@ -115,6 +106,48 @@ class ResearchExportService {
       return converter(html: htmlDocument, format: format);
     }
     return Printing.convertHtml(html: htmlDocument, format: format);
+  }
+
+  /// The single pre-render pipeline shared by the standard PDF, the luxury
+  /// HTML/CSS PDF and the Word export: publication sanitiser → figure
+  /// embedding → post-render self-healing audit
+  /// ([ResearchErrorRegistry.healUntilClean] + `verifyBeforeWrite`).
+  @visibleForTesting
+  static Future<(String, ResearchGuardReport)> prepareDocumentHtml({
+    required String title,
+    required String markdown,
+    bool landscapeSlides = false,
+    ResearchPdfStyle style = ResearchPdfStyle.standard,
+    Uint8List? mathFontBytes,
+  }) async {
+    final fontBytes = mathFontBytes ?? await loadMathFontBytes();
+    // Engine 4 figures are embedded for both templates: the pipeline below is
+    // style-independent and only the wrapping stylesheet changes.
+    final assembled = PdfExporter.softWrapReferences(
+      PdfExporter.injectMathFont(
+        PdfExporter.normalizeFigureParagraphs(
+          PdfExporter.embedFigures(
+            buildDocumentHtml(
+              title,
+              markdown,
+              landscapeSlides: landscapeSlides,
+              style: style,
+            ),
+            isEnglish: isEnglishReport(markdown),
+          ),
+        ),
+        fontBytes: fontBytes,
+      ),
+    );
+    final healed = ResearchErrorRegistry.healUntilClean(
+      assembled,
+      figures: PdfExporter.engineFigures,
+    ).html;
+    final report = ResearchErrorRegistry.verifyBeforeWrite(
+      healed,
+      figures: PdfExporter.engineFigures,
+    );
+    return (healed, report);
   }
 
   static Uint8List? _cachedMathFont;
@@ -872,6 +905,28 @@ class ResearchExportService {
     return buffer.toString();
   }
 
+  static const List<String> _subscriptDigitsMap = [
+    '₀',
+    '₁',
+    '₂',
+    '₃',
+    '₄',
+    '₅',
+    '₆',
+    '₇',
+    '₈',
+    '₉',
+  ];
+
+  /// `1` → `₁`, so a tensor mode survives as a real subscript.
+  static String _subscriptDigits(String digits) => [
+    for (final rune in digits.runes)
+      if (rune >= 0x30 && rune <= 0x39)
+        _subscriptDigitsMap[rune - 0x30]
+      else
+        String.fromCharCode(rune),
+  ].join();
+
   static int _skipSpaces(String text, int start) {
     var index = start;
     while (index < text.length && (text[index] == ' ' || text[index] == '\t')) {
@@ -980,6 +1035,13 @@ class ResearchExportService {
     // leaving `{`/`}` residue in the PDF.
     out = expandFractionsAndRoots(out);
 
+    // n-mode tensor products (`\times_1 X`, `\times_{2} G`) keep their mode as
+    // a subscript digit instead of degrading to `×_1` or losing the mode.
+    out = out.replaceAllMapped(
+      RegExp(r'\\times_\{?([0-9]+)\}?'),
+      (match) => '×${_subscriptDigits(match.group(1)!)}',
+    );
+
     // Ordered replacement list: longer commands MUST precede shorter prefixes!
     const latexReplacements = <(String, String)>[
       // Greek letters (longer names first)
@@ -1041,6 +1103,7 @@ class ResearchExportService {
       (r'\propto', '∝'),
       (r'\infty', '∞'),
       (r'\otimes', '⊗'),
+      (r'\odot', '⊙'),
       (r'\oplus', '⊕'),
       (r'\partial', '∂'),
       (r'\nabla', '∇'),
@@ -1348,7 +1411,8 @@ class ResearchExportService {
     r'^\s*(?:📚\s*)?'
     r'(?:(?:قائمة\s+)?(?:المصادر\s+والمراجع(?:\s+الموثقة)?|'
     r'المراجع\s+والمصادر|المصادر|المراجع)(?:\s+الموثقة)?'
-    r'|References(?:\s*&\s*Verified\s+Sources)?|Bibliography|Works\s+Cited)'
+    r'|References(?:\s*(?:&|and)?\s*Verified\s+Sources)?|Bibliography|'
+    r'Works\s+Cited)'
     r'\s*$',
     caseSensitive: false,
   );
@@ -1408,10 +1472,175 @@ class ResearchExportService {
   }
 
   static String buildWordHtml(String title, String markdown) =>
-      ResearchErrorRegistry.enforceFigures(
-        buildDocumentHtml(title, markdown, landscapeSlides: false),
+      ResearchErrorRegistry.healUntilClean(
+        ResearchErrorRegistry.enforceFigures(
+          buildDocumentHtml(title, markdown, landscapeSlides: false),
+          figures: PdfExporter.engineFigures,
+        ).html,
         figures: PdfExporter.engineFigures,
       ).html;
+
+  static final RegExp _figureMarkerInProse = RegExp(
+    r'!\[[^\]]*\]\((?:fig_\d[^)\s]*\.png|data:image/[a-z+]+;base64,[^)\s]+)\)',
+    caseSensitive: false,
+  );
+
+  /// The report is locked to Chapters 1–11 plus Appendices A/B and References.
+  /// A phantom chapter produced by a code comment or an over-eager writer is
+  /// folded into the last real chapter instead of becoming Chapter 12 and an
+  /// extra blank page.
+  static void _lockChapterStructure(
+    List<({String title, String body})> chapters,
+  ) {
+    final kept = <({String title, String body})>[];
+    final folded = <String>[];
+    var numbered = 0;
+    for (final chapter in chapters) {
+      if (_isUnnumberedTitle(chapter.title)) {
+        kept.add(chapter);
+        continue;
+      }
+      numbered++;
+      if (numbered <= ResearchErrorRegistry.lockedChapterCount) {
+        kept.add(chapter);
+        continue;
+      }
+      folded.add(
+        '### ${_stripLeadingSectionNumber(chapter.title)}\n\n${chapter.body}',
+      );
+    }
+    if (folded.isEmpty) return;
+    var target = kept.length - 1;
+    while (target >= 0 && _isUnnumberedTitle(kept[target].title)) {
+      target--;
+    }
+    if (target < 0) return;
+    kept[target] = (
+      title: kept[target].title,
+      body: '${kept[target].body.trimRight()}\n\n${folded.join('\n\n')}',
+    );
+    chapters
+      ..clear()
+      ..addAll(kept);
+  }
+
+  /// Engine 4 figures belong to Chapter 7 (results). A marker the writer left
+  /// in the methods or the appendix is moved into the results chapter so the
+  /// chart, its caption and the text that discusses it stay together.
+  static void _pinFiguresToResultsChapter(
+    List<({String title, String body})> chapters,
+  ) {
+    if (chapters.length < ResearchErrorRegistry.resultsChapterNumber) return;
+    var target = -1;
+    final numberedIndexes = <int>[];
+    for (var i = 0; i < chapters.length; i++) {
+      if (_isUnnumberedTitle(chapters[i].title)) continue;
+      numberedIndexes.add(i);
+    }
+    for (final i in numberedIndexes) {
+      final title = _stripLeadingSectionNumber(chapters[i].title).toLowerCase();
+      if (title.contains('result') ||
+          title.contains('experiment') ||
+          title.contains('evaluation') ||
+          title.contains('النتائج') ||
+          title.contains('التجارب') ||
+          title.contains('التقييم')) {
+        target = i;
+        break;
+      }
+    }
+    if (target < 0) {
+      final position = ResearchErrorRegistry.resultsChapterNumber - 1;
+      if (position < numberedIndexes.length) target = numberedIndexes[position];
+    }
+    if (target < 0 || target == 0) return;
+    final moved = <String>[];
+    for (final i in numberedIndexes) {
+      if (i == target) continue;
+      final chapter = chapters[i];
+      final lines = chapter.body.split('\n');
+      final keptLines = <String>[];
+      final removedHere = <String>[];
+      for (final line in lines) {
+        if (_figureMarkerInProse.hasMatch(line)) {
+          removedHere.add(line.trim());
+          continue;
+        }
+        keptLines.add(line);
+      }
+      if (removedHere.isEmpty) continue;
+      moved.addAll(removedHere);
+      chapters[i] = (
+        title: chapter.title,
+        body: keptLines.join('\n').replaceAll(RegExp(r'\n{3,}'), '\n\n').trim(),
+      );
+    }
+    if (moved.isEmpty) return;
+    chapters[target] = (
+      title: chapters[target].title,
+      body: '${chapters[target].body.trimRight()}\n\n${moved.join('\n\n')}',
+    );
+  }
+
+  static final RegExp _notationContractHeading = RegExp(
+    r'^#{2,5}\s*(?:Canonical\s+Notation|Notation\s*(?:&|and)\s*Dimensionality|'
+    r'Symbol\s+Dictionary|عقد\s*الرموز|جدول\s*الرموز)',
+    caseSensitive: false,
+    unicode: true,
+  );
+
+  /// Header test of the locked contract table: a `Symbol`/`الرمز` column plus
+  /// a shape/type column. The heading is optional, so a copy the writer emitted
+  /// without its heading is still recognised as a duplicate.
+  static bool _isNotationHeaderRow(String line) {
+    if (!line.trimLeft().startsWith('|')) return false;
+    final lower = line.toLowerCase();
+    final hasSymbol = lower.contains('symbol') || lower.contains('الرمز');
+    final hasShape =
+        lower.contains('shape') ||
+        lower.contains('dimension') ||
+        lower.contains('math type') ||
+        lower.contains('البعد') ||
+        lower.contains('النوع');
+    return hasSymbol && hasShape;
+  }
+
+  /// Keeps exactly one copy of the locked `ResearchIR` notation table (the
+  /// first one, in Chapter 1) and drops later duplicates together with their
+  /// heading, so the reader never sees the same contract twice.
+  static String stripDuplicateNotationTables(String markdown) {
+    final lines = markdown.replaceAll('\r\n', '\n').split('\n');
+    final mask = _fenceMask(lines);
+    final tables = <int>[
+      for (var i = 0; i < lines.length; i++)
+        if (!mask[i] && _isNotationHeaderRow(lines[i])) i,
+    ];
+    if (tables.length < 2) return markdown;
+    final drop = List<bool>.filled(lines.length, false);
+    for (final start in tables.skip(1)) {
+      var end = start;
+      for (var i = start; i < lines.length; i++) {
+        if (!mask[i] && !lines[i].trimLeft().startsWith('|')) break;
+        end = i;
+      }
+      var from = start;
+      for (var j = start - 1; j >= 0; j--) {
+        final trimmed = lines[j].trim();
+        if (trimmed.isEmpty || _notationContractHeading.hasMatch(trimmed)) {
+          from = j;
+          continue;
+        }
+        break;
+      }
+      for (var i = from; i <= end; i++) {
+        drop[i] = true;
+      }
+    }
+    return [
+      for (var i = 0; i < lines.length; i++)
+        if (!drop[i]) lines[i],
+    ].join('\n');
+  }
 
   /// Unified HTML/CSS template shared by both PDF (`Printing.convertHtml`)
   /// and Word (`.doc`) exports.
@@ -1463,7 +1692,10 @@ class ResearchExportService {
       // pipe that belongs to inline math (`|\delta|`) is still recognisable and
       // can be escaped inside its own cell.
       normalizeTables(
-        normalizeReferencesSection(_encodeFractions(fenced), isEnglish: isEn),
+        normalizeReferencesSection(
+          _encodeFractions(stripDuplicateNotationTables(fenced)),
+          isEnglish: isEn,
+        ),
       ),
     );
     final dir = isEn ? 'ltr' : 'rtl';
@@ -1503,6 +1735,8 @@ class ResearchExportService {
     // model-written one is dropped instead of repeating (and double-numbering)
     // the chapter list inside the body.
     chapters.removeWhere((chapter) => _isTocTitle(chapter.title));
+    _lockChapterStructure(chapters);
+    _pinFiguresToResultsChapter(chapters);
     _pinReferencesLast(chapters);
     final numbering = <int, int>{};
     var chapterNumber = 0;

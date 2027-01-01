@@ -1,107 +1,127 @@
 # Research Errors & Prevention Specification
 
-This file is the single source of truth for the defects that have reached a
-published research report, and for the rules that must hold before a new
-document is exported. It is **not** documentation only: every rule below is
-enforced by `lib/services/research_error_registry.dart` and verified by
-`test/research_errors_registry_test.dart`.
+This file is the permanent, living specification of the research export
+pipeline. **Part 1** records every defect that already reached a published
+report (`Report_11`, `Report_13`, `Report_14`). **Part 2** records the failure
+modes the upcoming Spatio-Temporal Tensor / Lévy-jump reports will hit and the
+guardrail that must already stop them.
+
+The document is not documentation only: every rule below carries a stable id and
+is enforced by `lib/services/research_error_registry.dart`, then verified by
+`test/research_errors_registry_test.dart` and
+`test/proactive_pdf_guard_test.dart`.
 
 ## How the specification is enforced
 
 | Layer | Responsibility |
 | --- | --- |
 | `ResearchExportService.buildDocumentHtml()` | Single funnel for PDF (`Printing.convertHtml`) and Word (`.doc`). Runs `ResearchErrorRegistry.enforceDocument()` before the HTML leaves the service. |
-| `ResearchExportService.buildPdfBytes()` | Embeds the Engine 4 figures, then runs `ResearchErrorRegistry.enforceFigures()` on the final document. |
-| `ResearchExportService.buildWordHtml()` | Runs `ResearchErrorRegistry.enforceFigures()` so Word keeps the same figure contract as the PDF. |
-| `ResearchErrorRegistry` | Repairs what is deterministic, then re-audits the produced document and records the remaining violations in `ResearchErrorRegistry.lastReport`. The export never fails silently: a violation is a run diagnostic, never reader-facing text. |
+| `ResearchExportService.prepareDocumentHtml()` | Runs the publication sanitiser, embeds the Engine 4 figures, then `ResearchErrorRegistry.healUntilClean()` + `verifyBeforeWrite()` — the post-render self-audit — before any byte is produced. |
+| `ResearchExportService.buildPdfBytes()` | Standard **and** luxury PDF bytes: `prepareDocumentHtml()` → `Printing.convertHtml`. |
+| `ResearchExportService.buildWordHtml()` | Runs `ResearchErrorRegistry.enforceFigures()` + `healUntilClean()` so Word obeys the same contract as the PDF. |
+| `ResearchErrorRegistry` | Repairs what is deterministic, re-audits the produced document and records what is left in `ResearchErrorRegistry.lastReport`. |
 
 Machine-readable contract:
 
-* every rule carries a stable id — `E1`…`E7` for historical errors, `P1`…`P5`
-  for the anticipated ones;
+* every rule carries a stable id — `E1`…`E9` for the errors already observed in
+  `Report_11`, `Report_13` and `Report_14`, `P1`…`P8` for the anticipated ones;
 * the id list of this file and `ResearchErrorRegistry.rules` must stay
   identical, otherwise the specification and the code have drifted and CI
   (`flutter test`) fails;
 * `ResearchErrorRegistry.audit()` returns **0 violations** for a document that
-  left the pipeline.
+  left the pipeline, and `healUntilClean()` re-runs the repairs until that is
+  true (at most three passes; a surviving violation is a developer signal, never
+  reader-facing text).
 
 ---
 
-## Section 1 — Historical errors observed in past research reports (must never recur)
+# Part 1 — Historical errors observed in past research reports
+
+Every rule in this part was observed in a real export. `Report_11` produced a
+phantom Chapter 11 and a duplicated Table of Contents; `Report_13` shipped a
+notation contract without its table, a mangled `\theta`/`\gamma` and no
+simulation figures; `Report_14` leaked the internal audit vocabulary and the
+evidence ids into the published PDF.
 
 ### E1 · Chapter splitting by Python comments
 
-* **Observed:** an un-fenced `# Requirements:` line inside the Chapter 10 Python
-  block was read as a Markdown H1, so Chapter 10 was split into a fake
-  Chapter 11 and the document gained blank pages.
+* **Observed (`Report_11`):** an un-fenced `# Requirements:` line inside the
+  Chapter 10 Python block was read as a Markdown H1, so Chapter 10 was split
+  into a fake Chapter 11 and the document gained blank pages.
 * **Root cause:** `splitChapters()` treated every `^#` line as a chapter
   boundary, and code that lost its fence was indistinguishable from a heading.
 * **Prevention:** `ResearchText.fenceUnfencedPython()` re-fences orphan Python
-  before splitting; `splitChapters()` masks fenced blocks and dependency
-  headings; once a document numbers its chapters an unnumbered heading stays in
-  the body. `ResearchErrorRegistry` downgrades any surviving
+  before splitting; `splitChapters()` masks fenced **and** indented code blocks
+  and dependency headings ("Code-Fence Shield"), so no comment, docstring or
+  `# Requirements: pymc>=5.10` line can ever act as a heading again.
+  `ResearchErrorRegistry` downgrades any surviving
   `Requirements`/`Dependencies`/`Imports`/`Setup` heading to a paragraph.
 * **Guard check:** no `<h2>` may carry a code artefact (`#`, `import`,
   `pymc>=5.10`, `Requirements:` …).
 
 ### E2 · Double chapter and section numbering
 
-* **Observed:** the Table of Contents and headings rendered `1. 1. Title`, and
-  the sub-headings of Chapter 4 restarted at `1.` instead of `4.1`.
+* **Observed (`Report_11`):** the Table of Contents and the headings rendered
+  `1. 1. Problem Formulation`, and the sub-headings of Chapter 4 restarted at
+  `1.` instead of `4.1`.
 * **Root cause:** the writer numbered its own headings and the exporter added
   its own counter on top; sub-headings were never re-based on the chapter.
 * **Prevention:** `_stripLeadingSectionNumber()` removes *every* leading number
   before the exporter numbers a title; `_numberSubheadings()` re-bases `h3`
   headings on the chapter (`4.1`, `4.2`, …). The registry collapses a residual
-  `N. N.` prefix and rewrites a mis-based sub-heading prefix to the chapter
-  number.
+  `N. N.` prefix in `<h2>`/`<li>` and rewrites a mis-based sub-heading prefix.
 * **Guard check:** no `N. N.` sequence in `<h2>`/`<li>`; every numbered `<h3>`
   starts with its own chapter number.
 
 ### E3 · Unparsed Markdown tables containing math
 
-* **Observed:** tables with inline LaTeX (`$...$`) or bold cells rendered as raw
-  `| --- |` pipes, or appeared inside a black code block, instead of a real
-  table.
+* **Observed (`Report_13`):** tables with inline LaTeX (`$...$`) or bold cells
+  rendered as raw `| --- |` pipes, or appeared inside a black code block,
+  instead of a real table.
 * **Root cause:** a pipe inside inline math split the row, the delimiter row no
   longer matched the header width, and GFM refused to build a table; a fenced
   table stayed `<pre><code>`.
 * **Prevention:** `ResearchExportService.normalizeTables()` repairs delimiter
   rows, merges blank-line-separated rows, un-fences table-only fences and keeps
-  math/code pipes inside their cell; it runs before the LaTeX `$` stripping.
+  math/code pipes inside their cell; it runs before the LaTeX `$` stripping and
+  again inside `_markdownToHtml()`.
 * **Guard check:** no paragraph may start with `|`, and no `<pre><code>` block
   may contain a table delimiter row.
 
 ### E4 · Missing Chapter 1 notation table
 
-* **Observed:** Chapter 1 referenced the locked Notation & Dimensionality
-  contract but the table itself was absent.
+* **Observed (`Report_13`):** Chapter 1 referenced the locked Notation &
+  Dimensionality contract but the table itself was absent.
 * **Root cause:** the writer was asked for the table but not guaranteed to
   produce it, and nothing re-inserted the compiled contract.
 * **Prevention:** `FoundationsEngine.ensureCanonicalNotationTable()` inserts the
   deterministic `ResearchIR.notationTable()` below Section 1's introductory
-  sentence, and `stripDuplicateNotationTables()` keeps exactly one copy.
+  sentence, `stripDuplicateNotationTables()` keeps exactly one copy, and the
+  exporter re-dedupes the Markdown before the chapters are split.
 * **Guard check:** when the document mentions the notation contract, a table
   whose header carries `Symbol`/`الرمز` must exist.
 
 ### E5 · LaTeX and symbol corruption
 
-* **Observed:** `\frac{1}{2}` collapsed to `12`, Greek letters (`\theta`,
-  `\gamma`) mutated into `0`/`Y`, complexity became `O!(T;p;k)`, and raw
-  `aligned` / `$` tokens leaked into the prose.
+* **Observed (`Report_13`):** `\frac{1}{2}` collapsed to `12`, Greek letters
+  (`\theta`, `\gamma`) mutated into `0`/`Y`, complexity became `O!(T;p;k)`,
+  `MCMC` degraded to `Mcjs`, and raw `aligned` / `$` tokens leaked into prose.
 * **Root cause:** successive regex passes deleted braces and backslashes without
-  a canonical replacement map, and `&`/`\\` alignment markers survived.
+  a canonical replacement map, and `&`, `\\` and environment markers survived.
 * **Prevention:** `LatexCanonicalizer` + `_sanitizeMathSymbols()` replace macros
-  longest-command-first; `ResearchText.stripRawLatexEnvironments()` removes
-  environment markers, alignment ampersands and stray `$` outside code; the
-  registry runs the same canonicalisation on text nodes before export.
+  longest-command-first into Unicode (`\alpha` → α … `\otimes` → ⊗),
+  `ResearchText.stripRawLatexEnvironments()` removes environment markers,
+  alignment ampersands and stray `$` outside code,
+  `PdfExporter.injectMathFont()` embeds
+  `assets/fonts/NotoSansMath-Regular.ttf`, and the registry runs the same
+  canonicalisation on every text node before export.
 * **Guard check:** no LaTeX command, `\begin{`/`\end{`, `aligned`, `O!(` or
   `$…$` pair may survive in prose (code blocks excluded).
 
 ### E6 · Missing simulation figures
 
-* **Observed:** Pyodide-generated PNG charts (`fig_1`, `fig_2`, `fig_3`) were
-  sometimes absent from Chapter 7 in the exported PDF.
+* **Observed (`Report_13`):** the Pyodide PNG charts (`fig_1`, `fig_2`,
+  `fig_3`) were absent from Chapter 7 in the exported PDF.
 * **Root cause:** figure markers were sanitised away when the registry of
   captured PNGs did not reach the exporter, and duplicate payloads were dropped
   silently.
@@ -114,45 +134,85 @@ Machine-readable contract:
 
 ### E7 · Internal audit and tag leakage
 
-* **Observed:** internal evidence ids (`[H17]`, `[H23]`) and pipeline
-  meta-disclaimers (`10-pillar mathematical formalism`, `every simulation number
-  is synthetic`, `theoretical—no empirical results are claimed`) reached the
-  published report.
+* **Observed (`Report_14`):** internal evidence ids (`[H17]`, `[H23]`) and
+  pipeline meta-disclaimers (`10-pillar mathematical formalism`,
+  `Every reported number comes from executed stdout`, `every simulation number
+  is synthetic`, `the protocol is theoretical`, `no empirical results are
+  claimed`, `ResearchIR`) reached the published report.
 * **Root cause:** the audit appendix and the execution-status tags were written
   by the engines into the chapter bodies and no gate removed them.
 * **Prevention:** `VerificationEditorService.sanitizeForPublication()` drops the
   integrity appendix, the execution-status tags and the AI/pipeline
   self-references; `ResearchText.stripExecutionDisclaimers()` removes them from
-  prose and table cells. The registry removes any residual evidence id or leak
-  sentence from text nodes.
-* **Guard check:** no `[H<n>]`, `[Synthetic]`, `10-pillar`, `synthetic unless a
-  real …`, `no empirical results are claimed`, `as an AI` or
+  prose and table cells. The registry deletes the offending **sentence** (never
+  the surrounding science) and any residual evidence id from every text node,
+  using the same blacklist (`ResearchErrorRegistry` holds
+  `every reported number comes from executed stdout`, `researchir`,
+  `the protocol is theoretical`, `every simulation number is synthetic`,
+  `no empirical results are claimed`, …).
+* **Guard check:** no `[H<n>]`, `[Synthetic]`, `10-pillar`, `ResearchIR`,
+  `executed stdout`, `no empirical results are claimed`, `as an AI` or
   `لا توجد مصادر كافية` may remain.
+
+### E8 · Phantom chapters beyond the locked 11-chapter structure
+
+* **Observed (`Report_11`):** a stray dependency comment plus two writer-created
+  "sections" pushed the document to a twelfth and thirteenth chapter; both were
+  one-line phantom chapters that rendered as blank pages and broke the table of
+  contents.
+* **Root cause:** nothing bounded the number of chapters, so any heading that
+  survived the code shield became a full chapter with its own page break.
+* **Prevention:** `ResearchExportService._lockChapterStructure()` keeps Chapters
+  `1`–`11` (`ResearchErrorRegistry.lockedChapterCount`) plus Appendices A/B and
+  the References, and folds anything the writer added beyond Chapter 11 into the
+  last real chapter as a sub-section instead of a new chapter.
+* **Guard check:** no numbered `<h2>` above `11`; no chapter number twice.
+
+### E9 · Orphaned notation contract paragraph without its table
+
+* **Observed (`Report_13`):** the sentence "This paper fixes the Canonical
+  Notation and Dimensionality Contract below" survived while its table was lost,
+  so the report pointed the reader at nothing.
+* **Root cause:** the table and its introduction travelled through separate
+  sanitisers; one could be dropped while the other survived.
+* **Prevention:** `ResearchErrorRegistry._dropOrphanNotationParagraphs()` removes
+  a notation-contract paragraph whose next block is not the table, so the reader
+  never sees a dangling promise.
+* **Guard check:** every paragraph that announces the notation contract is
+  immediately followed by a `<table>` (directly, or inside its wrapper).
 
 ---
 
-## Section 2 — Anticipated future errors & strict prevention rules
+# Part 2 — Anticipated future errors & mandatory guardrails
+
+The next reports (Spatio-Temporal Tensor models, Lévy-jump processes, multi-city
+benchmarks) will push notation, table width and page geometry past what
+`Report_11`–`Report_14` exercised. The following rules must hold **before** the
+first such report ships.
 
 ### P1 · Complex math, tensor and stochastic notation overflow
 
-Multi-index tensors (`\mathcal{X}`, `\times_n`, `\otimes`), jump processes
-(`\Delta L_t`) and long multi-line equations must never be corrupted or clipped,
-in KaTeX (luxury) and in the standard PDF alike.
+Multi-index tensors (`\mathcal{X}`, `\mathcal{G}`, `\times_1`, `\times_2`,
+`\times_3`, `\otimes`, `\odot`), jump processes (`\Delta L_t`, `\nu(dz)`) and
+long multi-line equations must never be corrupted or clipped, in KaTeX (luxury)
+and in the standard PDF alike.
 
-* **Rule:** no raw structural macro (`\mathcal`, `\otimes`, `\times_`, `\sum_`,
-  `\int_`, `\Delta L_`, `\mathbb{`) may reach the document; the stylesheet must
-  allow breaking a long math run (`overflow-wrap: anywhere`).
+* **Rule:** no raw structural macro (`\mathcal`, `\otimes`, `\odot`, `\times_`,
+  `\sum_`, `\int_`, `\Delta L_`, `\mathbb{`, `\nu(dz)`) may reach the document;
+  the stylesheet must allow breaking a long math run (`overflow-wrap: anywhere`)
+  and keep the Unicode operators intact.
 * **Enforcement:** the canonicaliser maps the macros to Unicode
-  (`\mathcal{X}` → `X`, `\otimes` → `⊗`, `\times` → `×`, `\sum` → `∑`,
-  `\int` → `∫`, `\Delta` → `Δ`); the registry injects the overflow guard into
-  the stylesheet and re-audits.
+  (`\mathcal{X}` → `X`, `\otimes` → `⊗`, `\odot` → `⊙`, `\times` → `×`,
+  `\sum` → `∑`, `\int` → `∫`, `\Delta` → `Δ`, `\nu` → `ν`); the registry injects
+  the overflow guard into the stylesheet and re-audits.
 
 ### P2 · Wide multi-column table overflow
 
-Large parameter/benchmark tables must never overflow the page margin.
+Large parameter/tensor benchmark tables must never overflow the page margin.
 
 * **Rule:** the stylesheet must declare `table-layout: fixed`,
-  `word-wrap: break-word` and `overflow-wrap`/`word-break` on `th`/`td`.
+  `word-wrap: break-word` and `overflow-wrap`/`word-break` on `th`/`td`; the
+  standard PDF keeps proportional column widths.
 * **Enforcement:** `ResearchErrorRegistry` injects the fixed-layout table guard
   into every export stylesheet (standard and luxury) when it is missing, so
   cells wrap proportionally instead of pushing the table off the page.
@@ -191,6 +251,42 @@ split across pages.
   caption taken from its `alt` text, folds a nested figure into its parent and
   audits the structure.
 
+### P6 · Empty math parentheses and vanished glyphs
+
+A glyph the font cannot render, or a macro stripped with its argument, leaves an
+empty slot behind: `Inv-Gamma( , \beta_0)`, `I( )`, `( , )`. The upcoming
+tensor/Lévy reports multiply those slots, so the rule is absolute: no empty math
+argument may ever ship.
+
+* **Rule:** no `( ,` / `( ;` / `, )` / `( )` sequence may appear in prose or in a
+  table cell.
+* **Enforcement:** `ResearchErrorRegistry._fillEmptyMathSlots()` fills the slot
+  with a middle dot (`(·, β₀)`), `PdfExporter.injectMathFont()` embeds the Noto
+  Sans Math font so Greek letters and operators keep a glyph, and the audit
+  re-checks the rendered stream.
+
+### P7 · Figure placement inside the results chapter
+
+`Report_13` lost its charts because a marker drifted into the appendix. In the
+locked structure the Engine 4 figures belong to Chapter 7 (results).
+
+* **Rule:** when the document numbers a Chapter 7, every captured figure lives
+  inside that chapter and none appears after the bibliography.
+* **Enforcement:** `ResearchExportService._pinFiguresToResultsChapter()` moves a
+  stray `![…](fig_N.png)` marker into the results chapter before the HTML is
+  built; the registry audits the position of every `chart-figure`.
+
+### P8 · Near-empty orphan pages from forced chapter breaks
+
+A chapter carrying a handful of words starts on a fresh page and leaves most of
+it blank — the classic "orphan page" of long reports.
+
+* **Rule:** a chapter under 150 characters of text (`minimumChapterCharacters`)
+  and without an image must not be preceded by a forced page break.
+* **Enforcement:** `ResearchErrorRegistry._dropOrphanChapterBreaks()` removes the
+  forced break in front of such a chapter (the content stays, the page break
+  does not), and the audit re-checks the rendered document.
+
 ---
 
 ## Enforcement matrix
@@ -200,22 +296,28 @@ split across pages.
 | E1 | `ResearchText.fenceUnfencedPython`, `ResearchExportService.splitChapters`, `_downgradeCodeHeadings` | `an un-fenced dependency line never becomes a phantom chapter` |
 | E2 | `_stripLeadingSectionNumber`, `_numberSubheadings`, `_collapseDoubleNumbers` | `a title with two numbers yields one Table of Contents number` |
 | E3 | `ResearchExportService.normalizeTables`, `_splitTableRow` | `keeps a pipe that belongs to inline math inside its cell` |
-| E4 | `FoundationsEngine.ensureCanonicalNotationTable` | `is inserted right below the introductory sentence` |
+| E4 | `FoundationsEngine.ensureCanonicalNotationTable`, `stripDuplicateNotationTables` | `is inserted right below the introductory sentence` |
 | E5 | `LatexCanonicalizer`, `_sanitizeMathSymbols`, `ResearchText.stripRawLatexEnvironments` | `raw LaTeX environments and dollars are removed from prose` |
 | E6 | `PdfExporter.registerEngineFigures`, `resolveFigureMarkers`, `enforceFigures` | `embeds the captured figures and keeps their captions` |
-| E7 | `VerificationEditorService.sanitizeForPublication`, `ResearchText.stripExecutionDisclaimers` | `the publication gate drops the theoretical-protocol tags` |
+| E7 | `VerificationEditorService.sanitizeForPublication`, `ResearchText.stripExecutionDisclaimers`, `_leakPhrases` | `the publication gate drops the theoretical-protocol tags` |
+| E8 | `ResearchExportService._lockChapterStructure`, `_auditChapterLock` | `a twelfth chapter is folded back into Chapter 11` |
+| E9 | `ResearchErrorRegistry._dropOrphanNotationParagraphs` | `an orphaned notation paragraph is dropped` |
 | P1 | `_sanitizeTextNodes`, guard stylesheet injection | `complex tensor notation never reaches the document raw` |
 | P2 | guard stylesheet injection | `wide benchmark tables carry the fixed-layout guard` |
 | P3 | `_collapseBreaks`, `_dropEmptyChapters` | `blank pages are collapsed` |
 | P4 | `_rectifyCitations` | `orphan citations are stripped and duplicates removed` |
 | P5 | `enforceFigures`, `.chart-figure` CSS | `every figure keeps its caption directly beneath` |
+| P6 | `_fillEmptyMathSlots`, `PdfExporter.injectMathFont` | `an empty math argument is filled instead of shipped` |
+| P7 | `ResearchExportService._pinFiguresToResultsChapter`, `_auditFigurePlacement` | `the captured figure is pinned to the results chapter` |
+| P8 | `_dropOrphanChapterBreaks` | `a near-empty chapter never starts on a forced break` |
 
 ## Change protocol
 
-1. Add the new rule to the matching section above with the next free id
-   (`E8`, `P6`, …) and the *Observed* / *Prevention* / *Guard check* triple.
+1. Add the new rule to the matching part above with the next free id
+   (`E10`, `P9`, …) and the *Observed* / *Prevention* / *Guard check* triple.
 2. Add the id to `ResearchErrorRegistry.rules` with the same title.
 3. Implement the check in `ResearchErrorRegistry.audit()` and, when the fix is
    deterministic, the repair in `enforceDocument()` / `enforceFigures()`.
-4. Add the regression case to `test/research_errors_registry_test.dart`; the
-   suite fails if the document and the registry disagree on the id list.
+4. Add the regression case to `test/research_errors_registry_test.dart` (and to
+   `test/proactive_pdf_guard_test.dart` when the rule is exercised end to end);
+   the suite fails if the document and the registry disagree on the id list.

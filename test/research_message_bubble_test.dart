@@ -238,18 +238,23 @@ void main() {
     expect(find.text('24 صفحة'), findsOneWidget);
     expect(find.text('1 مصدر موثق'), findsOneWidget);
     expect(find.text('Hierarchical Bayesian Forecasting'), findsOneWidget);
-    expect(find.text('تحميل / فتح ملف PDF'), findsOneWidget);
+    expect(find.text('PDF قياسي'), findsOneWidget);
+    expect(find.text('PDF فاخر'), findsOneWidget);
     expect(find.text('تحميل Word (.doc)'), findsOneWidget);
     expect(find.text('عرض المصادر'), findsOneWidget);
-    expect(find.text('فتح الملف المحفوظ'), findsOneWidget);
+    // The old PDF sheet trigger and the "open saved file" shortcut are gone.
+    expect(find.text('تحميل / فتح ملف PDF'), findsNothing);
+    expect(find.text('فتح الملف المحفوظ'), findsNothing);
 
-    // The primary button always goes through the export sheet so the user can
-    // pick the standard or the luxury template, even when a PDF already exists.
-    await tester.tap(find.text('تحميل / فتح ملف PDF'));
-    expect(triggeredAction, 'export-pdf');
+    // Both PDF buttons export their own template directly.
+    await tester.tap(find.text('PDF قياسي'));
+    expect(triggeredAction, 'export-pdf-standard');
 
-    await tester.tap(find.text('فتح الملف المحفوظ'));
-    expect(triggeredAction, 'share-file');
+    await tester.tap(find.text('PDF فاخر'));
+    expect(triggeredAction, 'export-pdf-luxury');
+
+    await tester.tap(find.text('تحميل Word (.doc)'));
+    expect(triggeredAction, 'export-word');
   });
 
   testWidgets('never stops the academic deep path for a manual approval', (

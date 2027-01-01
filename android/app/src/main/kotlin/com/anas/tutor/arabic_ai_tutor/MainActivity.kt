@@ -2,8 +2,10 @@ package com.anas.tutor.arabic_ai_tutor
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.view.View
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.android.RenderMode
 import io.flutter.embedding.android.TransparencyMode
@@ -27,7 +29,43 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyOpaqueWindowBackground()
         requestNotificationPermissionIfNeeded()
+    }
+
+    /**
+     * A transparent window shows uninitialised black while HyperOS Freeform
+     * swaps the Flutter surface during a floating-window resize, move or
+     * focus change. Painting an opaque theme colour underneath keeps the
+     * window readable during the transition instead of flashing black.
+     */
+    private fun applyOpaqueWindowBackground() {
+        window?.setBackgroundDrawableResource(R.color.window_background)
+        window?.decorView?.setBackgroundResource(R.color.window_background)
+    }
+
+    /**
+     * HyperOS freeform/floating windows deliver `onPause` as soon as the
+     * window loses focus. Letting FlutterActivity pause there freezes the last
+     * frame and leaves a black `SurfaceView` behind, so the engine keeps
+     * rendering while the activity lives inside a multi-window container.
+     */
+    override fun onPause() {
+        if (isInMultiWindowMode) return
+        super.onPause()
+    }
+
+    override fun onMultiWindowModeChanged(
+        isInMultiWindowMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        applyOpaqueWindowBackground()
+        if (isInMultiWindowMode) {
+            // The surface was re-created by the window transition: keep the
+            // texture visible without waiting for the next lifecycle event.
+            window?.decorView?.visibility = View.VISIBLE
+        }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {

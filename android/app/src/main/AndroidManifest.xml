@@ -15,11 +15,19 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- HyperOS Freeform / multi-window: the activity must be resizable and
+         keep the Flutter surface alive while the floating window is resized,
+         unfocused or moved between containers. `resizeableActivity` on both
+         <application> and the activity keeps MIUI/HyperOS from recreating the
+         surface, and picture-in-picture support keeps the system from tearing
+         the window down when it is minimized to a floating bubble. -->
     <application
         android:name="${applicationName}"
         android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
         android:label="ذاكرلي"
+        android:resizeableActivity="true"
+        android:supportsPictureInPicture="true"
         android:usesCleartextTraffic="false">
         <meta-data
             android:name="android.allow_multiple_resumed_activities"
@@ -39,7 +47,7 @@
             android:hardwareAccelerated="true"
             android:launchMode="singleTask"
             android:resizeableActivity="true"
-            android:supportsPictureInPicture="false"
+            android:supportsPictureInPicture="true"
             android:taskAffinity=""
             android:theme="@style/LaunchTheme"
             android:windowSoftInputMode="adjustResize">
