@@ -539,7 +539,7 @@ The CRPS of the BSTS baseline stays at 0.42 on the seeded series.
     });
   });
 
-  group('HyperOS floating-window fix', () {
+  group('Android window handling', () {
     final manifest = File(
       'android/app/src/main/AndroidManifest.xml',
     ).readAsStringSync();
@@ -557,7 +557,24 @@ The CRPS of the BSTS baseline stays at 0.42 on the seeded series.
             '            android:value="false"'),
       );
       expect(manifest, contains('android:hardwareAccelerated="true"'));
+    });
+
+    test('the activity stays resizable and keeps the texture render mode', () {
       expect(manifest, contains('android:resizeableActivity="true"'));
+      expect(manifest, contains('android:supportsPictureInPicture="true"'));
+      expect(
+        manifest,
+        contains('android.allow_multiple_resumed_activities'),
+      );
+      final activity = File(
+        'android/app/src/main/kotlin/com/anas/tutor/arabic_ai_tutor/'
+        'MainActivity.kt',
+      ).readAsStringSync();
+      expect(activity, contains('RenderMode.texture'));
+      expect(activity, contains('TransparencyMode.opaque'));
+      expect(activity, contains('setBackgroundDrawableResource'));
+      expect(activity, contains('isInMultiWindowMode'));
+      expect(activity, contains('zakerly/research_foreground'));
     });
 
     test('the research foreground service and its permissions are declared', () {

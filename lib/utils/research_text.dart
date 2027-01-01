@@ -254,6 +254,10 @@ class ResearchText {
     r'\prime': '′',
   };
 
+  /// Shared macro → glyph table. The registry merges it into its own strip
+  /// pass so a Greek letter mapped here can never be dropped there.
+  static Map<String, String> get latexGlyphs => _latexUnicode;
+
   /// Converts a LaTeX fragment into readable Unicode (`R^{T×p}` → `ℝᵀˣᵖ`).
   static String toUnicodeMath(String text) {
     var out = text.replaceAll(r'\≈', '≈');

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -31,13 +32,19 @@ class ResearchExportService {
     String? fileName,
     String? outputDirectory,
   }) async {
-    final html = buildWordHtml(title, markdown);
-    // Word and both PDF templates share the same post-render gate: nothing is
+    // Word and both PDF templates share the same post-render gate, and the
+    // assembly runs in a background isolate so the UI never freezes; nothing is
     // written before the rendered stream passed the audit.
-    ResearchErrorRegistry.verifyBeforeWrite(
-      html,
+    final fontBytes = await loadMathFontBytes();
+    final assembled = await _assembleInBackground(
+      title: title,
+      markdown: markdown,
+      landscapeSlides: false,
+      style: ResearchPdfStyle.standard,
+      fontBytes: fontBytes,
       figures: PdfExporter.engineFigures,
     );
+    final html = assembled.html;
     final resolvedTitle = resolveReportTitle(title, markdown);
     final directory = outputDirectory == null
         ? await getTemporaryDirectory()
@@ -112,6 +119,11 @@ class ResearchExportService {
   /// HTML/CSS PDF and the Word export: publication sanitiser → figure
   /// embedding → post-render self-healing audit
   /// ([ResearchErrorRegistry.healUntilClean] + `verifyBeforeWrite`).
+  ///
+  /// The whole pipeline runs in a background isolate: a ~200 KB, 60-page report
+  /// blocks the UI thread long enough for Android to show its "isn't
+  /// responding" dialog, so the button that starts an export must never wait
+  /// for it on the main isolate.
   @visibleForTesting
   static Future<(String, ResearchGuardReport)> prepareDocumentHtml({
     required String title,
@@ -120,7 +132,32 @@ class ResearchExportService {
     ResearchPdfStyle style = ResearchPdfStyle.standard,
     Uint8List? mathFontBytes,
   }) async {
+    // `rootBundle` is a platform service and only exists on the main isolate.
     final fontBytes = mathFontBytes ?? await loadMathFontBytes();
+    final result = await _assembleInBackground(
+      title: title,
+      markdown: markdown,
+      landscapeSlides: landscapeSlides,
+      style: style,
+      fontBytes: fontBytes,
+      figures: PdfExporter.engineFigures,
+    );
+    return (result.html, result.report);
+  }
+
+  /// Pure, synchronous document assembly. Runs inside the export isolate, so it
+  /// may only touch plain Dart state: the figure registry is re-seeded from the
+  /// [figures] map instead of being read from the main isolate's static field.
+  @visibleForTesting
+  static ({String html, ResearchGuardReport report}) assembleExportDocument({
+    required String title,
+    required String markdown,
+    required bool landscapeSlides,
+    required ResearchPdfStyle style,
+    required Uint8List? fontBytes,
+    required Map<String, String> figures,
+  }) {
+    if (figures.isNotEmpty) PdfExporter.registerEngineFigures(figures);
     // Engine 4 figures are embedded for both templates: the pipeline below is
     // style-independent and only the wrapping stylesheet changes.
     final assembled = PdfExporter.softWrapReferences(
@@ -132,6 +169,7 @@ class ResearchExportService {
               markdown,
               landscapeSlides: landscapeSlides,
               style: style,
+              figures: figures,
             ),
             isEnglish: isEnglishReport(markdown),
           ),
@@ -141,13 +179,70 @@ class ResearchExportService {
     );
     final healed = ResearchErrorRegistry.healUntilClean(
       assembled,
-      figures: PdfExporter.engineFigures,
+      figures: figures,
+    ).html;
+    final wrapped = ResearchErrorRegistry.enforceFigures(
+      healed,
+      figures: figures,
     ).html;
     final report = ResearchErrorRegistry.verifyBeforeWrite(
-      healed,
-      figures: PdfExporter.engineFigures,
+      wrapped,
+      figures: figures,
     );
-    return (healed, report);
+    return (html: wrapped, report: report);
+  }
+
+  /// Runs [assembleExportDocument] off the UI isolate and mirrors the resulting
+  /// diagnostics back into [ResearchErrorRegistry.lastReport], which lives per
+  /// isolate and would otherwise stay empty on the main one.
+  static Future<({String html, ResearchGuardReport report})>
+  _assembleInBackground({
+    required String title,
+    required String markdown,
+    required bool landscapeSlides,
+    required ResearchPdfStyle style,
+    required Uint8List? fontBytes,
+    required Map<String, String> figures,
+  }) async {
+    ({String html, ResearchGuardReport report, String? error}) work() {
+      try {
+        final assembled = assembleExportDocument(
+          title: title,
+          markdown: markdown,
+          landscapeSlides: landscapeSlides,
+          style: style,
+          fontBytes: fontBytes,
+          figures: figures,
+        );
+        return (html: assembled.html, report: assembled.report, error: null);
+      } on Object catch (error) {
+        // A failure inside the isolate would surface as an opaque RemoteError;
+        // the message travels back as data instead.
+        return (
+          html: '',
+          report: const ResearchGuardReport.empty(),
+          error: '$error',
+        );
+      }
+    }
+
+    ({String html, ResearchGuardReport report, String? error})? result;
+    if (kIsWeb) {
+      result = work();
+    } else {
+      try {
+        result = await Isolate.run(work);
+      } on IsolateSpawnException {
+        result = work();
+      }
+    }
+    // `Isolate.run` only rethrows its own spawn failure, which is already
+    // handled; anything else leaves [result] null and is retried inline.
+    final outcome = result ?? work();
+    final error = outcome.error;
+    if (error != null) throw ResearchExportException(error);
+    ResearchErrorRegistry.lastReport = outcome.report;
+    return (html: outcome.html, report: outcome.report);
   }
 
   static Uint8List? _cachedMathFont;
@@ -254,7 +349,10 @@ class ResearchExportService {
     var result = title.trim();
     for (var pass = 0; pass < 4; pass++) {
       final stripped = result
-          .replaceFirst(RegExp(r'^\s*(?:[#*_`>•\-–—]+\s*)+'), '')
+          // A single character class instead of `(?:[…]+\\s*)+`: the nested
+          // quantifier backtracked exponentially on a long bullet/emphasis run
+          // and froze the exporter on large reports.
+          .replaceFirst(RegExp(r'^[\s#*_`>•\-–—]+'), '')
           .trim();
       if (stripped.isNotEmpty && stripped != result) {
         result = stripped;
@@ -268,6 +366,17 @@ class ResearchExportService {
       result = rest;
     }
     return result;
+  }
+
+  /// The single label the Table of Contents and the body heading both print.
+  /// `_stripLeadingSectionNumber` already unwraps `1. 1. Problem`, so the extra
+  /// pass only catches the writers that number as `1 . Problem` or `1- Problem`.
+  static String _tocLabel(String title) {
+    final stripped = _stripLeadingSectionNumber(title);
+    final again = stripped
+        .replaceFirst(RegExp(r'^\s*[0-9٠-٩۰-۹]+\s*[.)\-–—:]\s*'), '')
+        .trim();
+    return again.isEmpty ? stripped : again;
   }
 
   /// Numbers the sub-headings of one chapter consistently (`4.1`, `4.2`, …)
@@ -1756,7 +1865,7 @@ class ResearchExportService {
       final oldNumber =
           _leadingSectionNumberOf(chapter.title) ??
           _inferredSectionNumber(chapter.body);
-      final cleanTitle = _stripLeadingSectionNumber(chapter.title);
+      final cleanTitle = _tocLabel(chapter.title);
       final renumberedBody = isUnnumbered
           ? _renumberChapterBody(
               chapter.body,
@@ -1795,7 +1904,7 @@ class ResearchExportService {
         final isAppendix = _isAppendixTitle(chapter.title);
         final isUnnumbered = _isUnnumberedTitle(chapter.title);
         if (!isUnnumbered) tocNumber++;
-        final cleanTitle = _stripLeadingSectionNumber(chapter.title);
+        final cleanTitle = _tocLabel(chapter.title);
         contents.writeln(
           '<li${isAppendix ? ' class="appendix"' : (isUnnumbered ? ' class="unnumbered"' : '')} dir="auto">'
           '${isUnnumbered ? '' : '$tocNumber. '}${_escapeHtml(cleanTitle)}</li>',
@@ -1983,6 +2092,55 @@ $tailScripts
     return trimmed.length > 1 && trimmed.contains('|');
   }
 
+  /// Rewrites a conditional bar inside inline math (`$KL(\pi_0 | \pi_\delta)$`)
+  /// into `\mid` so the pipe can never be read as a Markdown column separator.
+  /// Fenced code is untouched.
+  static String protectMathPipes(String markdown) {
+    if (!markdown.contains(r'$')) return markdown;
+    final lines = markdown.replaceAll('\r\n', '\n').split('\n');
+    final fences = _fenceMask(lines);
+    for (var i = 0; i < lines.length; i++) {
+      if (fences[i] || !lines[i].contains(r'$')) continue;
+      lines[i] = _protectPipesInLine(lines[i]);
+    }
+    return lines.join('\n');
+  }
+
+  static String _protectPipesInLine(String line) {
+    final buffer = StringBuffer();
+    var inMath = false;
+    var index = 0;
+    while (index < line.length) {
+      final char = line[index];
+      if (char == r'\' && index + 1 < line.length) {
+        final next = line[index + 1];
+        if (inMath && next == '|') {
+          buffer.write(r'\mid');
+          index += 2;
+          continue;
+        }
+        buffer.write(char);
+        buffer.write(next);
+        index += 2;
+        continue;
+      }
+      if (char == r'$') {
+        inMath = !inMath;
+        buffer.write(char);
+        index++;
+        continue;
+      }
+      if (char == '|' && inMath) {
+        buffer.write(r'\mid');
+        index++;
+        continue;
+      }
+      buffer.write(char);
+      index++;
+    }
+    return buffer.toString();
+  }
+
   /// Repairs Markdown tables so GFM parses them into real `<table>` markup
   /// instead of raw pipe text or a code block:
   ///
@@ -1994,7 +2152,11 @@ $tailScripts
   /// * a fenced block that only contains a table is un-fenced.
   static String normalizeTables(String markdown) {
     if (!markdown.contains('|')) return markdown;
-    final lines = markdown.replaceAll('\r\n', '\n').split('\n');
+    // `KL(\pi_0 | \pi_\delta)` must never shift a table's columns: every pipe
+    // inside inline math becomes `\mid` before a row is split.
+    final protected = protectMathPipes(markdown);
+    if (!protected.contains('|')) return protected;
+    final lines = protected.replaceAll('\r\n', '\n').split('\n');
     final fences = _fenceMask(lines);
     final out = <String>[];
     var i = 0;
@@ -2038,6 +2200,11 @@ $tailScripts
               j + 1 < lines.length &&
               !fences[j + 1] &&
               _looksLikeTableRow(lines[j + 1])) {
+            // A blank line followed by a new header + delimiter row starts a
+            // second table; merging it into the first turned the second
+            // delimiter row into a row of `---` cells and swallowed the
+            // notation contract table.
+            if (_startsNewTable(lines, fences, j + 1)) break;
             j++;
             continue;
           }
@@ -2053,9 +2220,26 @@ $tailScripts
     return out.join('\n');
   }
 
+  /// True when the pipe line at [start] opens its own table, i.e. the next pipe
+  /// line is a delimiter row.
+  static bool _startsNewTable(List<String> lines, List<bool> fences, int start) {
+    final next = start + 1;
+    if (next >= lines.length || fences[next]) return false;
+    return _tableDelimiterRow.hasMatch(lines[next]);
+  }
+
   /// Rebuilds one table block with a consistent column count.
   static List<String> _rebuildTable(List<String> block) {
     if (block.length < 2) return block;
+    // A delimiter row can only ever be the second line; anything deeper is a
+    // leaked separator and would render as a row of `---` cells.
+    if (block.length > 2) {
+      block = [
+        block[0],
+        block[1],
+        ...block.skip(2).where((line) => !_tableDelimiterRow.hasMatch(line)),
+      ];
+    }
     final header = _splitTableRow(block[0]);
     final delimiter = _splitTableRow(block[1]);
     var columns = header.length > delimiter.length
@@ -2584,4 +2768,16 @@ $tailScripts
   }
 
   static String _escapeHtml(String value) => const HtmlEscape().convert(value);
+}
+
+/// Failure raised by the export pipeline. The background isolate cannot send
+/// arbitrary exceptions back to the UI isolate, so the message is carried as
+/// data and re-thrown here with a readable `toString()`.
+class ResearchExportException implements Exception {
+  ResearchExportException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
 }

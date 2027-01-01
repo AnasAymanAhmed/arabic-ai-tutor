@@ -16,7 +16,7 @@ is enforced by `lib/services/research_error_registry.dart`, then verified by
 | Layer | Responsibility |
 | --- | --- |
 | `ResearchExportService.buildDocumentHtml()` | Single funnel for PDF (`Printing.convertHtml`) and Word (`.doc`). Runs `ResearchErrorRegistry.enforceDocument()` before the HTML leaves the service. |
-| `ResearchExportService.prepareDocumentHtml()` | Runs the publication sanitiser, embeds the Engine 4 figures, then `ResearchErrorRegistry.healUntilClean()` + `verifyBeforeWrite()` — the post-render self-audit — before any byte is produced. |
+| `ResearchExportService.prepareDocumentHtml()` | Runs the publication sanitiser, embeds the Engine 4 figures, then `ResearchErrorRegistry.healUntilClean()` + `verifyBeforeWrite()` — the post-render self-audit — before any byte is produced. The whole assembly runs in a background isolate (`ResearchExportService.assembleExportDocument`). |
 | `ResearchExportService.buildPdfBytes()` | Standard **and** luxury PDF bytes: `prepareDocumentHtml()` → `Printing.convertHtml`. |
 | `ResearchExportService.buildWordHtml()` | Runs `ResearchErrorRegistry.enforceFigures()` + `healUntilClean()` so Word obeys the same contract as the PDF. |
 | `ResearchErrorRegistry` | Repairs what is deterministic, re-audits the produced document and records what is left in `ResearchErrorRegistry.lastReport`. |
@@ -70,8 +70,14 @@ evidence ids into the published PDF.
   before the exporter numbers a title; `_numberSubheadings()` re-bases `h3`
   headings on the chapter (`4.1`, `4.2`, …). The registry collapses a residual
   `N. N.` prefix in `<h2>`/`<li>` and rewrites a mis-based sub-heading prefix.
-* **Guard check:** no `N. N.` sequence in `<h2>`/`<li>`; every numbered `<h3>`
-  starts with its own chapter number.
+  The Table of Contents and the body heading share one label
+  (`ResearchExportService._tocLabel()`), and both stylesheets plus the injected
+  guard suppress the list marker (`ol.toc { list-style: none }`) because the
+  canonical `N.` prefix is already part of the item text — an automatic marker
+  on top of it is exactly what printed the duplicate number on page 1.
+* **Guard check:** no `N. N.` sequence in `<h2>`/`<li>`/`<style>`; every numbered
+  `<h3>` starts with its own chapter number; a document with an `ol.toc` must
+  carry the marker-suppression rule.
 
 ### E3 · Unparsed Markdown tables containing math
 
@@ -98,8 +104,13 @@ evidence ids into the published PDF.
   deterministic `ResearchIR.notationTable()` below Section 1's introductory
   sentence, `stripDuplicateNotationTables()` keeps exactly one copy, and the
   exporter re-dedupes the Markdown before the chapters are split.
+  `ResearchErrorRegistry._pinNotationTableBelowIntro()` additionally moves the
+  locked table (with its own heading) directly under the introducing paragraph
+  when the writer emitted it pages later, because a sentence that says "the
+  contract table below" must not point three pages ahead.
 * **Guard check:** when the document mentions the notation contract, a table
-  whose header carries `Symbol`/`الرمز` must exist.
+  whose header carries `Symbol`/`الرمز` must exist, and the first paragraph that
+  announces it must be followed by that table.
 
 ### E5 · LaTeX and symbol corruption
 
@@ -115,8 +126,15 @@ evidence ids into the published PDF.
   `PdfExporter.injectMathFont()` embeds
   `assets/fonts/NotoSansMath-Regular.ttf`, and the registry runs the same
   canonicalisation on every text node before export.
+  The registry merges its macro table with `ResearchText.latexGlyphs`, so the
+  uppercase Greek (`\Theta`, `\Gamma`, `\Lambda`), the relations and `\mid`
+  that only existed in one of the two tables can no longer fall through and
+  print as a blank; `\hat{R}` keeps its combining mark (`R̂`) instead of
+  collapsing to `R`.
 * **Guard check:** no LaTeX command, `\begin{`/`\end{`, `aligned`, `O!(` or
-  `$…$` pair may survive in prose (code blocks excluded).
+  `$…$` pair may survive in prose (code blocks excluded), and the `O!(…)` repair
+  uses `replaceAllMapped` — `replaceAll` does not expand `$1` and shipped the
+  literal `O($1)` after a repair.
 
 ### E6 · Missing simulation figures
 
@@ -216,6 +234,12 @@ Large parameter/tensor benchmark tables must never overflow the page margin.
 * **Enforcement:** `ResearchErrorRegistry` injects the fixed-layout table guard
   into every export stylesheet (standard and luxury) when it is missing, so
   cells wrap proportionally instead of pushing the table off the page.
+  `_markWideTables()` tags every table with six or more columns as
+  `class="wide-table"`; the guard (and both templates) give it a smaller font and
+  `word-break: normal`, so a header keeps `Benchmark`/`Complexity` intact instead
+  of being shredded into `Benchmar-k` by the global `overflow-wrap: anywhere`.
+* **Guard check:** a table with six or more columns must carry the
+  `wide-table` class.
 
 ### P3 · Blank / orphan pages and broken page breaks
 
@@ -289,21 +313,49 @@ it blank — the classic "orphan page" of long reports.
 
 ---
 
+## Export threading contract (no ANR on export)
+
+The export pipeline is not a document rule but it is a hard contract: a report
+of ~180 KB (11 chapters, 44 sections, 11 benchmark tables) needs ~1.2 s of pure
+Dart assembly on a desktop CPU and several seconds on the Redmi Note 13, and
+`Printing.convertHtml` adds the native render on top. Running that on the UI
+isolate froze the app long enough for Android to show its "ذاكرلي isn't
+responding" dialog on the first tap of **PDF قياسي** / **PDF فاخر**.
+
+* `ResearchExportService.assembleExportDocument()` is the pure, synchronous
+  funnel (document HTML → figure embedding → `healUntilClean()` →
+  `enforceFigures()` → `verifyBeforeWrite()`).
+* `ResearchExportService.prepareDocumentHtml()` (PDF standard + luxury) and
+  `exportWord()` never call it on the UI isolate: they hand the plain-data
+  payload (title, markdown, style, font bytes, figure map) to `Isolate.run()`.
+  A platform without isolates falls back to the inline call so the export still
+  produces a document.
+* The isolate owns its own statics, so `ResearchErrorRegistry.lastReport` is
+  copied back to the main isolate after the run; the figure registry is re-seeded
+  from the serialised map (`PdfExporter.registerEngineFigures`).
+* The UI shows the modal `جاري تجهيز ملف PDF للمشاركة...` sheet, which is
+  dismissed in `finally`-style code on both success and failure.
+* Regex-hygiene rule: a nested quantifier such as `(?:[…]+\s*)+` backtracks
+  exponentially on a long emphasis run. `_stripLeadingSectionNumber()` uses a
+  single character class instead.
+
+---
+
 ## Enforcement matrix
 
 | Rule | Code | Test |
 | --- | --- | --- |
 | E1 | `ResearchText.fenceUnfencedPython`, `ResearchExportService.splitChapters`, `_downgradeCodeHeadings` | `an un-fenced dependency line never becomes a phantom chapter` |
-| E2 | `_stripLeadingSectionNumber`, `_numberSubheadings`, `_collapseDoubleNumbers` | `a title with two numbers yields one Table of Contents number` |
+| E2 | `_stripLeadingSectionNumber`, `_tocLabel`, `_numberSubheadings`, `_collapseDoubleNumbers`, `ol.toc` marker suppression | `a title with two numbers yields one Table of Contents number` |
 | E3 | `ResearchExportService.normalizeTables`, `_splitTableRow` | `keeps a pipe that belongs to inline math inside its cell` |
-| E4 | `FoundationsEngine.ensureCanonicalNotationTable`, `stripDuplicateNotationTables` | `is inserted right below the introductory sentence` |
+| E4 | `FoundationsEngine.ensureCanonicalNotationTable`, `stripDuplicateNotationTables`, `_pinNotationTableBelowIntro` | `is inserted right below the introductory sentence` |
 | E5 | `LatexCanonicalizer`, `_sanitizeMathSymbols`, `ResearchText.stripRawLatexEnvironments` | `raw LaTeX environments and dollars are removed from prose` |
 | E6 | `PdfExporter.registerEngineFigures`, `resolveFigureMarkers`, `enforceFigures` | `embeds the captured figures and keeps their captions` |
 | E7 | `VerificationEditorService.sanitizeForPublication`, `ResearchText.stripExecutionDisclaimers`, `_leakPhrases` | `the publication gate drops the theoretical-protocol tags` |
 | E8 | `ResearchExportService._lockChapterStructure`, `_auditChapterLock` | `a twelfth chapter is folded back into Chapter 11` |
 | E9 | `ResearchErrorRegistry._dropOrphanNotationParagraphs` | `an orphaned notation paragraph is dropped` |
 | P1 | `_sanitizeTextNodes`, guard stylesheet injection | `complex tensor notation never reaches the document raw` |
-| P2 | guard stylesheet injection | `wide benchmark tables carry the fixed-layout guard` |
+| P2 | guard stylesheet injection, `_markWideTables` (six-column threshold) | `wide benchmark tables carry the fixed-layout guard` |
 | P3 | `_collapseBreaks`, `_dropEmptyChapters` | `blank pages are collapsed` |
 | P4 | `_rectifyCitations` | `orphan citations are stripped and duplicates removed` |
 | P5 | `enforceFigures`, `.chart-figure` CSS | `every figure keeps its caption directly beneath` |

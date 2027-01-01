@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -500,6 +501,182 @@ void main() {
         '</body></html>',
       );
       expect(report.failedRuleIds, contains('P8'));
+    });
+  });
+
+  group('Five reported PDF formatting glitches', () {
+    const glitchManuscript = r'''
+# Spatio-Temporal Tensor Forecasting under Levy Jumps
+
+## 1. 1. Problem Formulation
+
+We model the latent field. The symbols, dimensions and domains are locked in the
+contract table below.
+
+The prior is $\text{Inv-Gamma}(\alpha, \beta_0)$ with $\Theta_{step}$ fixed and
+the posterior is KL(\pi_0 | \pi_\delta) with $\hat{R}$ and $\epsilon_{t}$.
+
+Every reported number comes from executed stdout. The pre-flight linter accepted
+every pillar before execution. Falsification rules from ResearchIR fix the
+baselines.
+
+## 4. Methodology
+
+| Benchmark | diagnostic | Complexity | RMSE | Time (s) | Notes |
+| --- | --- | --- | --- | --- | --- |
+| BSTS | $|\delta| < 0.1$ | $O(T p^2)$ | 0.41 | 12.5 | stable |
+| SARIMA | ok | $O(T)$ | 0.55 | 3.1 | baseline |
+
+| Symbol | Type | Shape | Unit / Domain |
+| --- | --- | --- | --- |
+| $\Theta_{step}$ | vector | $p$ | $R^p$ |
+
+## 7. Implementation
+
+The cost is $O!(T;p;k)$ and the environment is
+\begin{aligned} a &= b \end{aligned}.
+
+## 11. Conclusion
+
+We close the report.
+''';
+
+    test('one Table of Contents number and no list marker', () {
+      final html = ResearchExportService.buildWordHtml(
+        'Paper',
+        glitchManuscript,
+      );
+      final toc = RegExp(
+        r'<ol class="toc">([\s\S]*?)</ol>',
+      ).firstMatch(html)!.group(1)!;
+      expect(toc, contains('1. Problem Formulation'));
+      expect(toc, isNot(contains('1. 1.')));
+      expect(html, isNot(contains('1. 1. ')));
+      // The canonical number is in the item text, so the marker must be off.
+      expect(
+        RegExp(
+          r'ol\.toc\s*\{\s*list-style:\s*none',
+        ).hasMatch(html),
+        isTrue,
+      );
+    });
+
+    test('the notation table is pinned directly below its introduction', () {
+      final html = ResearchExportService.buildWordHtml(
+        'Paper',
+        glitchManuscript,
+      );
+      final intro = html.indexOf('locked in the');
+      final after = html.substring(intro);
+      final table = after.indexOf('<table');
+      final nextParagraph = after.indexOf('<p ', table == -1 ? 0 : table);
+      expect(table, greaterThan(-1));
+      expect(
+        nextParagraph == -1 || nextParagraph > table,
+        isTrue,
+        reason: 'the locked table must follow the paragraph that announces it',
+      );
+      expect(after.substring(0, table), isNot(contains('</table>')));
+    });
+
+    test('math pipes never shift a table column', () {
+      final html = ResearchExportService.buildWordHtml(
+        'Paper',
+        glitchManuscript,
+      );
+      // Each `<tr>` segment runs up to the next `<tr>` (the renderer emits no
+      // closing tag), so the row that carries BSTS is the whole benchmark row.
+      final row = html.split('<tr>').firstWhere((part) => part.contains('BSTS'));
+      expect(RegExp(r'<td\b').allMatches(row).length, 6);
+      expect(row, contains('∣δ∣'));
+      expect(row, isNot(contains(r'$')));
+      expect(row, isNot(contains(r'\mid')));
+    });
+
+    test('uppercase Greek, conditional bars and complexity survive', () {
+      final html = ResearchExportService.buildWordHtml(
+        'Paper',
+        glitchManuscript,
+      );
+      expect(html, contains('Θ'));
+      expect(html, contains('Inv-Gamma('));
+      expect(html, contains('π<sub>0</sub>'));
+      expect(html, contains('R̂'));
+      expect(html, contains('O(T;p;k)'));
+      expect(html, isNot(contains(r'O!(')));
+      expect(html, isNot(contains(r'$1')));
+      expect(html, isNot(contains('aligned')));
+      expect(html, isNot(contains(r'\Theta')));
+    });
+
+    test('internal audit sentences never reach the reader', () {
+      final html = ResearchExportService.buildWordHtml(
+        'Paper',
+        glitchManuscript,
+      );
+      expect(html, isNot(contains('executed stdout')));
+      expect(html, isNot(contains('pre-flight linter')));
+      expect(html, isNot(contains('ResearchIR')));
+      expect(html, isNot(contains('10-pillar')));
+    });
+
+    test('six-column tables are protected as wide tables', () {
+      final html = ResearchExportService.buildWordHtml(
+        'Paper',
+        glitchManuscript,
+      );
+      expect(html, contains('class="wide-table"'));
+      expect(html, contains('table.wide-table'));
+      expect(ResearchErrorRegistry.lastReport.isClean, isTrue);
+    });
+  });
+
+  group('Export never blocks the UI isolate', () {
+    test('the PDF assembly runs while the main isolate keeps ticking', () async {
+      final manuscript = StringBuffer('# Large Report\n\n');
+      for (var chapter = 1; chapter <= 11; chapter++) {
+        manuscript.writeln('## $chapter. Chapter $chapter\n');
+        for (var section = 1; section <= 4; section++) {
+          manuscript.writeln('### $chapter.$section Section\n');
+          for (var paragraph = 0; paragraph < 6; paragraph++) {
+            manuscript.writeln(
+              'The latent field \$\\mathcal{X}_{t}\$ follows a Lévy process '
+              'with \$\\nu(dz)\$ and KL(\\pi_0 | \\pi_\\delta) drift; the cost '
+              'is \$O!(T;p;k)\$ with \$\\Theta_{step}\$ fixed. ' * 3,
+            );
+            manuscript.writeln();
+          }
+        }
+      }
+      String? captured;
+      ResearchExportService.htmlToPdfConverter = ({
+        required String html,
+        required PdfPageFormat format,
+      }) async {
+        captured = html;
+        return Uint8List.fromList(utf8.encode('%PDF-1.7\nFAKE'));
+      };
+
+      var ticks = 0;
+      final timer = Timer.periodic(
+        const Duration(milliseconds: 10),
+        (_) => ticks++,
+      );
+      final bytes = await ResearchExportService.buildPdfBytes(
+        title: 'Large Report',
+        markdown: manuscript.toString(),
+        mathFontBytes: Uint8List.fromList([1, 2, 3, 4]),
+      );
+      timer.cancel();
+
+      expect(bytes, isNotEmpty);
+      expect(captured, isNotNull);
+      expect(
+        ticks,
+        greaterThan(3),
+        reason: 'the UI isolate must keep running during the assembly',
+      );
+      expect(ResearchErrorRegistry.lastReport.isClean, isTrue);
     });
   });
 }
