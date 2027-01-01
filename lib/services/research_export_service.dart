@@ -13,6 +13,7 @@ import '../models/research_pdf_style.dart';
 import '../utils/research_text.dart';
 import 'math_formalism_validator.dart';
 import 'pdf_exporter.dart';
+import 'research_error_registry.dart';
 import 'research_pdf_template.dart';
 
 class ResearchExportService {
@@ -87,22 +88,25 @@ class ResearchExportService {
     final fontBytes = mathFontBytes ?? await loadMathFontBytes();
     // Engine 4 figures are embedded for both templates: the pipeline below is
     // style-independent and only the wrapping stylesheet changes.
-    final htmlDocument = PdfExporter.softWrapReferences(
-      PdfExporter.injectMathFont(
-        PdfExporter.normalizeFigureParagraphs(
-          PdfExporter.embedFigures(
-            buildDocumentHtml(
-              title,
-              markdown,
-              landscapeSlides: landscapeSlides,
-              style: style,
+    final htmlDocument = ResearchErrorRegistry.enforceFigures(
+      PdfExporter.softWrapReferences(
+        PdfExporter.injectMathFont(
+          PdfExporter.normalizeFigureParagraphs(
+            PdfExporter.embedFigures(
+              buildDocumentHtml(
+                title,
+                markdown,
+                landscapeSlides: landscapeSlides,
+                style: style,
+              ),
+              isEnglish: isEnglishReport(markdown),
             ),
-            isEnglish: isEnglishReport(markdown),
           ),
+          fontBytes: fontBytes,
         ),
-        fontBytes: fontBytes,
       ),
-    );
+      figures: PdfExporter.engineFigures,
+    ).html;
     final format = landscapeSlides
         ? PdfPageFormat.a4.landscape
         : PdfPageFormat.a4;
@@ -1404,11 +1408,38 @@ class ResearchExportService {
   }
 
   static String buildWordHtml(String title, String markdown) =>
-      buildDocumentHtml(title, markdown, landscapeSlides: false);
+      ResearchErrorRegistry.enforceFigures(
+        buildDocumentHtml(title, markdown, landscapeSlides: false),
+        figures: PdfExporter.engineFigures,
+      ).html;
 
   /// Unified HTML/CSS template shared by both PDF (`Printing.convertHtml`)
   /// and Word (`.doc`) exports.
+  ///
+  /// Every document passes through
+  /// [ResearchErrorRegistry.enforceDocument], the automated enforcement of
+  /// `docs/RESEARCH_ERRORS_AND_PREVENTION.md`, before it can become a file.
   static String buildDocumentHtml(
+    String title,
+    String markdown, {
+    bool landscapeSlides = false,
+    ResearchPdfStyle style = ResearchPdfStyle.standard,
+    Map<String, String>? figures,
+  }) {
+    final html = _buildDocumentHtml(
+      title,
+      markdown,
+      landscapeSlides: landscapeSlides,
+      style: style,
+      figures: figures,
+    );
+    return ResearchErrorRegistry.enforceDocument(
+      html,
+      figures: {...PdfExporter.engineFigures, ...?figures},
+    ).html;
+  }
+
+  static String _buildDocumentHtml(
     String title,
     String markdown, {
     bool landscapeSlides = false,

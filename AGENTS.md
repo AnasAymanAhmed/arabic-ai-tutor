@@ -293,3 +293,32 @@ carries them into the workspace as `[UserDoc-N, Page X]` chunks.
 - `MessageBubble`'s PDF CTA always emits `export-pdf` so the export sheet picks
   `ResearchPdfStyle.standard` or `.luxury`; an existing export is reachable
   through the separate `فتح الملف المحفوظ` action (`share-file`).
+
+## Research error registry (`docs/RESEARCH_ERRORS_AND_PREVENTION.md`)
+
+`docs/RESEARCH_ERRORS_AND_PREVENTION.md` is the specification of every defect
+that reached a published report (`E1`…`E7`, must never recur) and of the
+prevention rules for the upcoming complex reports (`P1`…`P5`).
+`lib/services/research_error_registry.dart` is its executable form: the rule id
+list must stay identical to the document (the test suite parses the headings and
+fails on drift).
+
+- `ResearchErrorRegistry.enforceDocument()` runs inside
+  `ResearchExportService.buildDocumentHtml()` (the shared PDF + Word funnel) and
+  repairs E1 (code heading → paragraph), E2 (`N. N.` collapse, `h3` re-based on
+  its chapter), E7/E5/P1 (text-node canonicalisation, never inside `<pre>`/
+  `<code>`/`<style>`), P4 (orphan in-text citations removed, duplicate
+  bibliography entries collapsed) and P3 (repeated / leading / trailing
+  `chapter-break` and heading-only chapters dropped); it injects the
+  `table-layout: fixed`, `word-wrap: break-word`, `overflow-wrap: anywhere` and
+  `.chart-figure { page-break-inside: avoid }` guard (P1/P2/P5).
+- `ResearchErrorRegistry.enforceFigures()` runs in `buildPdfBytes()` after
+  `embedFigures()` and in `buildWordHtml()`: it wraps a bare data-URI image in a
+  captioned `<figure class="chart-figure">` and folds nested figures (E6/P5).
+- `audit()` is called twice with the same rule ids; `figuresEmbedded: false`
+  (document stage) tolerates a bare payload because `embedFigures` has not run
+  yet. `ResearchErrorRegistry.lastReport` keeps the diagnostics of the last
+  document — a violation is a developer signal, never reader-facing text.
+- Adding a rule: id + title in the document, same id in `rules`, a check in
+  `audit()`, a repair when deterministic, and a case in
+  `test/research_errors_registry_test.dart`.
