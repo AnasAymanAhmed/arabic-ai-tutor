@@ -23,6 +23,7 @@ class ResearchProgressTracker extends StatefulWidget {
   final String phase;
   final List<Map<String, dynamic>> trace;
   final VoidCallback? onRetryRemaining;
+  final ValueChanged<int>? onRetryChapter;
   final VoidCallback? onStop;
   final List<int> missingChapters;
 
@@ -39,6 +40,7 @@ class ResearchProgressTracker extends StatefulWidget {
     this.phase = '',
     this.trace = const [],
     this.onRetryRemaining,
+    this.onRetryChapter,
     this.onStop,
     this.missingChapters = const [],
   });
@@ -1119,6 +1121,25 @@ class _ResearchProgressTrackerState extends State<ResearchProgressTracker>
                         fontFamily: 'Cairo',
                         fontSize: 10,
                         color: cs.primary,
+                      ),
+                    ),
+                  ),
+                if (!widget.isRunning &&
+                    status != 'done' &&
+                    widget.onRetryChapter != null)
+                  Tooltip(
+                    message: 'إعادة كتابة هذا الفصل',
+                    child: InkWell(
+                      key: ValueKey<String>('retry-chapter-$number'),
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () => widget.onRetryChapter?.call(number),
+                      child: Padding(
+                        padding: const EdgeInsets.all(2),
+                        child: Icon(
+                          Icons.refresh_rounded,
+                          size: 15,
+                          color: cs.primary,
+                        ),
                       ),
                     ),
                   ),

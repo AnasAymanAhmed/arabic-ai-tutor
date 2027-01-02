@@ -494,3 +494,40 @@ forbidden.
   `test/export_font_embedding_test.dart` (base64 `@font-face` in both sheets,
   no network resource, embedded family first) and the end-to-end Q1/Q6/Q21/Q31
   case in `test/proactive_pdf_guard_test.dart`.
+
+## Live-run signal, interrupted runs and the per-chapter retry (task 3)
+
+- `researchIsRunning` (bool on the message map) is the **only** live-run signal
+  the UI trusts; `researchStatus` is a display label and may be stale after a
+  restart. A message without the flag counts as stopped. It is set `true` in
+  every start path (`sendMessage`'s research message, `executeResearchPlan`,
+  `resumeMissingChapters`, `retrySingleChapter`, `extendResearchEvidence`) and
+  `false` in every terminal path — success, partial, failure and the recovery
+  path all run through `_endBackgroundResearch(message)`, which clears the flag
+  in its `finally`; `cancelResearch` and `stopResearch` clear it explicitly.
+- `ChatController.normaliseInterruptedRuns()` runs at the end of `initialize()`
+  and again from `setActiveChat()`, i.e. once the sessions and the active chat
+  are loaded and before the first research card renders. For every research
+  message still flagged running that no live run owns (`_isLiveResearch`: the
+  controller is generating, or `ResearchBackgroundService.activeRun` matches the
+  `researchRunId`) it sets the flag false, clears `researchStatus`, turns
+  `researchPhase: writing` into `interrupted`, stamps `researchFinishedAt` when
+  missing and rewrites `researchRecovery.missingChapters` from the chapter
+  states (`_unfinishedChapterNumbers`: neither `done` nor `review`). It is
+  idempotent and persists each touched session once through the best-effort
+  `_persistChat()`.
+- `message_bubble._researchRunning` reads the flag only; `_recoveryMissingChapters()`
+  no longer bails on a status string and returns `researchRecovery.missingChapters`
+  when non-empty, else the chapters whose status is neither done nor review
+  (statuses: done, queued, missing, failed).
+- Per-chapter retry: `ResearchProgressTracker` renders a refresh icon
+  (`ValueKey('retry-chapter-<n>')`) on every chapter row that is not `done` and
+  only while the run is not live; it emits `retry-chapter:<n>` via
+  `onRetryChapter` → `onResearchAction` (`ResearchExportAction.retryChapter`).
+  `main.dart` parses it (`retryChapterNumber`), confirms with
+  «إعادة كتابة الفصل N؟» and calls
+  `ChatController.retrySingleChapter(message, n)`, which reuses
+  `ResearchService.resumeMissingChapters(onlyChapterIndices: {n - 1},
+  completedChapters: recovery.completedChapters)`, keeps every other chapter
+  untouched, then re-runs the editor and the PDF export. There is still exactly
+  one engine card and one engine strip.

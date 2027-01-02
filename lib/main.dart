@@ -544,6 +544,42 @@ class _ChatScreenState extends State<ChatScreen> {
         },
       );
 
+  Future<void> _retrySingleChapter(
+    Map<String, dynamic> message,
+    int chapterNumber,
+  ) async {
+    if (!mounted) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('إعادة كتابة الفصل $chapterNumber؟'),
+        content: const Text(
+          'سيُعاد توليد هذا الفصل وحده، وتبقى بقية الفصول كما هي تماماً. '
+          'بعد الانتهاء يُحدَّث التقرير ويُصدَّر ملف PDF جديد.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('إعادة الكتابة'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await _chatController.retrySingleChapter(
+      message,
+      chapterNumber,
+      showMessage: (text) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+      },
+    );
+  }
+
   Future<void> _resumeMissingChapters(Map<String, dynamic> message) =>
       _chatController.resumeMissingChapters(
         message,
@@ -560,6 +596,11 @@ class _ChatScreenState extends State<ChatScreen> {
     String action,
     Map<String, dynamic> message,
   ) async {
+    final retryChapter = ResearchExportAction.retryChapterNumber(action);
+    if (retryChapter != null) {
+      unawaited(_retrySingleChapter(message, retryChapter));
+      return;
+    }
     if (action == ResearchExportAction.editPlan) {
       unawaited(_editResearchPlan(message));
       return;

@@ -334,7 +334,7 @@ class MessageBubble extends StatelessWidget {
                 ),
               )
             else if (isResearchResponse &&
-                msg['researchStatus'] is String &&
+                _researchRunning &&
                 msg['researchPlanPending'] != true &&
                 msg['researchPhase'] == 'writing')
               const SizedBox.shrink()
@@ -386,7 +386,7 @@ class MessageBubble extends StatelessWidget {
                 );
               }(),
             if (isResearchResponse &&
-                (msg['researchStatus'] is String ||
+                (_researchRunning ||
                     (msg['researchChapters'] is List &&
                         (msg['researchChapters'] as List).isNotEmpty) ||
                     _recoveryMissingChapters().isNotEmpty))
@@ -401,7 +401,7 @@ class MessageBubble extends StatelessWidget {
               _buildResearchApprovalGate(context, msg, colorScheme),
             if (isResearchResponse &&
                 msg['researchPackage'] is Map &&
-                !(msg['researchStatus'] is String &&
+                !(_researchRunning &&
                     msg['researchPlanPending'] != true &&
                     msg['researchPhase'] == 'writing'))
               _buildResearchPackage(context, msg, colorScheme),
@@ -1223,8 +1223,7 @@ class MessageBubble extends StatelessWidget {
     if (msg['isError'] == true) return false;
     final modelId = msg['modelId'];
     if (modelId == 'research-mode') {
-      return msg['researchPlanPending'] != true &&
-          msg['researchStatus'] == null;
+      return msg['researchPlanPending'] != true && !_researchRunning;
     }
     return modelId == 'general-mode' ||
         modelId == 'curriculum-mode' ||
@@ -1670,8 +1669,13 @@ class MessageBubble extends StatelessWidget {
     );
   }
 
+  /// `researchIsRunning` is the only live-run signal; `researchStatus` is a
+  /// label and may be stale after a restart. A message without the flag counts
+  /// as stopped.
+  bool get _researchRunning => msg['researchIsRunning'] == true;
+
   Widget _buildResearchLiveCanvas(Map msg, ColorScheme colorScheme) {
-    final isRunning = msg['researchStatus'] is String;
+    final isRunning = _researchRunning;
     final status = msg['researchStatus'] as String? ?? '';
     final rawLog = msg['researchLog'];
     final log = rawLog is List
@@ -1718,6 +1722,11 @@ class MessageBubble extends StatelessWidget {
           // holds a finished chapter — a retry never restarts from Chapter 1.
           ? () => onResearchAction?.call(ResearchExportAction.resumeMissing)
           : null,
+      onRetryChapter: onResearchAction == null
+          ? null
+          : (number) => onResearchAction?.call(
+              ResearchExportAction.retryChapter(number),
+            ),
     );
   }
 
@@ -1739,7 +1748,6 @@ class MessageBubble extends StatelessWidget {
     // Runs persisted before the recovery state existed only know which chapter
     // states are unfinished; the controller rebuilds their recovery state from
     // the engine checkpoint before it decides how to continue.
-    if (msg['researchStatus'] is String) return const [];
     final rawChapters = msg['researchChapters'];
     if (rawChapters is! List) return const [];
     return [
@@ -1756,7 +1764,7 @@ class MessageBubble extends StatelessWidget {
     Map msg,
     ColorScheme colorScheme,
   ) {
-    final busy = msg['researchStatus'] is String;
+    final busy = _researchRunning;
     final package = msg['researchPackage'] is Map
         ? msg['researchPackage'] as Map
         : null;

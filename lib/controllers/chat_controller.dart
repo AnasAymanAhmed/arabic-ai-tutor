@@ -57,7 +57,10 @@ class ChatController extends ChangeNotifier {
   int _researchGeneration = 0;
   ResearchCancellation? _researchCancellation;
   Timer? _researchPersistTimer;
-  final ResearchService _researchService = ResearchService();
+  ChatController({ResearchService? researchService})
+    : _researchService = researchService ?? ResearchService();
+
+  final ResearchService _researchService;
 
   List<ChatSession> get sessions => List.unmodifiable(_sessions);
 
@@ -91,6 +94,8 @@ class ChatController extends ChangeNotifier {
     pinnedSkills = loadedPinnedSkills;
     allSkills = loadedSkills;
     activeSession = ChatSession(_newEmptyChat());
+    await normaliseInterruptedRuns();
+    if (_disposed) return draft;
     notifyListeners();
     return draft;
   }
@@ -116,6 +121,8 @@ class ChatController extends ChangeNotifier {
 
   void setActiveChat(Map<String, dynamic>? chat) {
     activeSession = chat == null ? null : ChatSession(chat);
+    // A chat opened after startup may still carry a stale running flag.
+    unawaited(normaliseInterruptedRuns());
   }
 
   void addSession(Map<String, dynamic> session) {
@@ -635,6 +642,7 @@ class ChatController extends ChangeNotifier {
           ? 'جاري البحث وصياغة الرد...'
           : 'جاري جمع المصادر وإعداد الخطة...',
       'researchStartedAt': DateTime.now().millisecondsSinceEpoch,
+      'researchIsRunning': true,
       'researchTrace': const <Map<String, dynamic>>[],
       'researchChapters': const <Map<String, dynamic>>[],
     };
@@ -762,7 +770,7 @@ class ChatController extends ChangeNotifier {
       notifyListeners();
       await AppStorage.saveSession(chat);
     } finally {
-      await _endBackgroundResearch();
+      await _endBackgroundResearch(aiMessage);
     }
   }
 
@@ -830,8 +838,26 @@ class ChatController extends ChangeNotifier {
     );
   }
 
-  Future<void> _endBackgroundResearch() =>
-      ResearchBackgroundService.instance.endRun();
+  Future<void> _endBackgroundResearch([Map<String, dynamic>? message]) async {
+    if (message != null) _markResearchRunning(message, false);
+    await ResearchBackgroundService.instance.endRun();
+  }
+
+  /// `researchIsRunning` is the only live-run signal the UI trusts; the
+  /// `researchStatus` string is a display label and may be stale.
+  void _markResearchRunning(Map<String, dynamic> message, bool running) {
+    message['researchIsRunning'] = running;
+  }
+
+  /// Best-effort persistence: a failed write must never abort a repair or a
+  /// chapter retry that already reached a consistent in-memory state.
+  Future<void> _persistChat(Map<String, dynamic> chat) async {
+    try {
+      await AppStorage.saveSession(chat);
+    } on Object catch (error) {
+      debugPrint('تعذر حفظ المحادثة: $error');
+    }
+  }
 
   void _setResearchStage(
     Map<String, dynamic> message,
@@ -945,7 +971,9 @@ class ChatController extends ChangeNotifier {
     _researchPersistTimer = Timer(const Duration(milliseconds: 700), () {
       final target = chat ?? activeChat;
       if (_disposed || target == null) return;
-      unawaited(AppStorage.saveSession(target));
+      unawaited(
+        _persistChat(target),
+      );
     });
   }
 
@@ -988,6 +1016,7 @@ class ChatController extends ChangeNotifier {
     final last = messages.isNotEmpty ? messages.last : null;
     if (last is Map && last['modelId'] == 'research-mode') {
       last['researchStatus'] = null;
+      last['researchIsRunning'] = false;
       last['researchFinishedAt'] =
           DateTime.now().millisecondsSinceEpoch;
       final response = last['text'] as String? ?? '';
@@ -1006,6 +1035,7 @@ class ChatController extends ChangeNotifier {
     await _endBackgroundResearch();
     message
       ..['researchStopRequested'] = true
+      ..['researchIsRunning'] = false
       ..['researchStatus'] = '⏹️ جاري إيقاف البحث بأمان...';
     if (!_disposed) notifyListeners();
     final chat = activeChat;
@@ -1069,6 +1099,7 @@ class ChatController extends ChangeNotifier {
       ..['researchPlanPending'] = false
       ..['researchPhase'] = 'writing'
       ..['researchStartedAt'] = DateTime.now().millisecondsSinceEpoch
+      ..['researchIsRunning'] = true
       ..remove('researchFinishedAt')
       ..remove('researchStopRequested')
       ..['researchTrace'] = const <Map<String, dynamic>>[]
@@ -1163,7 +1194,7 @@ class ChatController extends ChangeNotifier {
       await AppStorage.saveSession(chat);
       showMessage('تعذر تنفيذ خطة البحث: $safeError');
     } finally {
-      await _endBackgroundResearch();
+      await _endBackgroundResearch(message);
     }
   }
 
@@ -1458,6 +1489,78 @@ class ChatController extends ChangeNotifier {
     return message['researchPhase'] == 'partial';
   }
 
+  /// Repairs every persisted research message that a crash, a force stop or a
+  /// process kill left marked as running. It is idempotent, it never touches
+  /// the run this controller is driving, and it persists each touched session
+  /// exactly once.
+  Future<void> normaliseInterruptedRuns() async {
+    if (_disposed) return;
+    final seen = <String>{};
+    final chats = <Map<String, dynamic>>[];
+    for (final session in _sessions) {
+      if (seen.add(session.id)) chats.add(session.data);
+    }
+    final current = activeChat;
+    if (current != null && seen.add(current['id'].toString())) chats.add(current);
+    var normalised = false;
+    for (final chat in chats) {
+      final messages = chat['messages'];
+      if (messages is! List) continue;
+      var touched = false;
+      for (final raw in messages) {
+        if (raw is! Map) continue;
+        final message = raw is Map<String, dynamic>
+            ? raw
+            : Map<String, dynamic>.from(raw);
+        if (message['modelId'] != 'research-mode') continue;
+        if (message['researchIsRunning'] != true) continue;
+        if (_isLiveResearch(message)) continue;
+        message['researchIsRunning'] = false;
+        message['researchStatus'] = null;
+        if (message['researchPhase'] == 'writing') {
+          message['researchPhase'] = 'interrupted';
+        }
+        message['researchFinishedAt'] ??=
+            DateTime.now().millisecondsSinceEpoch;
+        final missing = _unfinishedChapterNumbers(message);
+        final rawRecovery = message['researchRecovery'];
+        final recovery = rawRecovery is Map
+            ? Map<String, dynamic>.from(rawRecovery)
+            : <String, dynamic>{};
+        recovery['missingChapters'] = missing;
+        message['researchRecovery'] = recovery;
+        touched = true;
+      }
+      if (!touched) continue;
+      normalised = true;
+      await _persistChat(chat);
+    }
+    if (normalised && !_disposed) notifyListeners();
+  }
+
+  /// A run this process is actually driving: the background service holds it,
+  /// or the controller is inside a generation loop for that message.
+  bool _isLiveResearch(Map<String, dynamic> message) {
+    if (isLoading) return true;
+    final run = ResearchBackgroundService.instance.activeRun;
+    if (run == null) return false;
+    return message['researchRunId'] == null ||
+        run.runId == message['researchRunId']?.toString();
+  }
+
+  /// Chapter numbers (1-based) whose card is neither `done` nor `review`.
+  List<int> _unfinishedChapterNumbers(Map<String, dynamic> message) {
+    final rawChapters = message['researchChapters'];
+    if (rawChapters is! List) return const [];
+    return [
+      for (final chapter in rawChapters.whereType<Map>())
+        if (chapter['status'] != 'done' &&
+            chapter['status'] != 'review' &&
+            chapter['index'] is num)
+          (chapter['index'] as num).toInt() + 1,
+    ];
+  }
+
   /// True resume for a partially written Academic HIGH run: regenerates only
   /// the missing chapters from the locked plan/sources, keeps every completed
   /// chapter verbatim, rebuilds the integrity report and re-exports the PDF.
@@ -1510,6 +1613,7 @@ class ChatController extends ChangeNotifier {
     isLoading = true;
     message
       ..['researchPhase'] = 'writing'
+      ..['researchIsRunning'] = true
       ..['researchStartedAt'] ??= DateTime.now().millisecondsSinceEpoch
       ..remove('researchFinishedAt')
       ..remove('researchStopRequested')
@@ -1596,7 +1700,134 @@ class ChatController extends ChangeNotifier {
       await AppStorage.saveSession(chat);
       showMessage('تعذر استكمال الفصول الناقصة: $safeError');
     } finally {
-      await _endBackgroundResearch();
+      await _endBackgroundResearch(message);
+    }
+  }
+
+  /// Rewrites exactly one chapter of a stopped or partial run and leaves every
+  /// other chapter untouched: `resumeMissingChapters` is reused with a single
+  /// index, then the editor and the PDF export run again.
+  Future<void> retrySingleChapter(
+    Map<String, dynamic> message,
+    int chapterNumber, {
+    required ValueChanged<String> showMessage,
+  }) async {
+    if (activeChat == null) return;
+    if (isLoading || message['researchIsRunning'] == true) {
+      showMessage('لا يمكن إعادة كتابة فصل أثناء تشغيل البحث.');
+      return;
+    }
+    if (chapterNumber < 1) return;
+    final recovery = await researchRecoveryFor(message);
+    final prompt = (message['researchPrompt'] as String? ?? '').trim();
+    final plan = recovery.lockedPlan.trim().isNotEmpty
+        ? recovery.lockedPlan
+        : message['researchPlan'] as String? ?? message['text'] as String? ?? '';
+    if (prompt.isEmpty || plan.trim().isEmpty) {
+      showMessage('تعذر إعادة كتابة الفصل لأن الخطة المحفوظة غير متوفرة.');
+      return;
+    }
+    final chat = activeChat!;
+    final path = message['researchPath'] == ResearchPath.academic.name
+        ? ResearchPath.academic
+        : ResearchPath.school;
+    final depth = switch (message['researchDepth']) {
+      'high' => ResearchDepth.high,
+      'medium' => ResearchDepth.medium,
+      _ => ResearchDepth.medium,
+    };
+    final lockedSources = recovery.lockedSources.isNotEmpty
+        ? recovery.lockedSources
+        : [
+            for (final raw in (message['researchSources'] as List?) ?? const [])
+              if (raw is Map) ResearchSource.fromJson(raw),
+          ];
+    final package = await _packageForMessage(message);
+    final completed = Map<int, String>.from(recovery.completedChapters);
+    final generation = ++_researchGeneration;
+    final cancellation = ResearchCancellation();
+    _researchCancellation = cancellation;
+    await _beginBackgroundResearch(chat, message);
+    isLoading = true;
+    message
+      ..['researchIsRunning'] = true
+      ..['researchPhase'] = 'writing'
+      ..['researchStartedAt'] ??= DateTime.now().millisecondsSinceEpoch
+      ..remove('researchFinishedAt')
+      ..remove('researchStopRequested')
+      ..['researchTrace'] ??= const <Map<String, dynamic>>[];
+    _setResearchStage(
+      message,
+      '♻️ إعادة كتابة الفصل $chapterNumber فقط مع الحفاظ على بقية الفصول...',
+      generation,
+    );
+    notifyListeners();
+    try {
+      final result = await _researchService.resumeMissingChapters(
+        prompt: prompt,
+        plan: plan,
+        path: path,
+        depth: depth,
+        keys: ResearchKeys.fromSettings(settings),
+        lockedSources: lockedSources,
+        completedChapters: completed,
+        missingChapters: [chapterNumber],
+        onlyChapterIndices: {chapterNumber - 1},
+        evidence: message['researchEvidence'] as String?,
+        evidenceCards: package?.cards ?? const [],
+        package: package,
+        cancellation: cancellation,
+        runId: message['researchRunId']?.toString(),
+        onProgress: (stage) => _setResearchStage(message, stage, generation),
+        onTrace: (event) => _recordTrace(message, event, generation),
+        onChaptersUpdate: (chapters) {
+          if (!_isCurrentResearch(chat, message, generation)) return;
+          message['researchChapters'] = chapters;
+          notifyListeners();
+          _scheduleResearchPersist();
+        },
+      );
+      if (!_isCurrentResearch(chat, message, generation)) return;
+      final updated = result.recovery;
+      final stillMissing = updated?.hasMissingChapters ?? false;
+      message.addAll(result.toMetadata());
+      message['researchFullMarkdown'] = result.text;
+      message['researchRecovery'] = updated?.toJson();
+      message
+        ..['researchDirectPdf'] = false
+        ..['text'] = result.text
+        ..['researchStatus'] = null
+        ..['researchPlanPending'] = false
+        ..['researchPhase'] = stillMissing ? 'partial' : 'completed';
+      if (!stillMissing) {
+        await _finalizeAcademicHighExport(
+          chat: chat,
+          message: message,
+          prompt: prompt,
+          result: result,
+          generation: generation,
+        );
+        if (!_isCurrentResearch(chat, message, generation)) return;
+      }
+      message['researchFinishedAt'] = DateTime.now().millisecondsSinceEpoch;
+      isLoading = false;
+      notifyListeners();
+      await _persistChat(chat);
+      await _saveResearchRun(chat, message, 'completed');
+      showMessage('تمت إعادة كتابة الفصل $chapterNumber مع الحفاظ على بقية الفصول.');
+    } catch (error) {
+      if (!_isCurrentResearch(chat, message, generation)) return;
+      final safeError = ResearchService.sanitizeErrorMessage(error);
+      message
+        ..['researchStatus'] = null
+        ..['researchPhase'] = 'partial'
+        ..['researchFinishedAt'] = DateTime.now().millisecondsSinceEpoch;
+      isLoading = false;
+      notifyListeners();
+      await _persistChat(chat);
+      showMessage('تعذر إعادة كتابة الفصل $chapterNumber: $safeError');
+    } finally {
+      await _endBackgroundResearch(message);
     }
   }
 
@@ -1638,6 +1869,7 @@ class ChatController extends ChangeNotifier {
     final generation = ++_researchGeneration;
     isLoading = true;
     message['researchPlanPending'] = true;
+    _markResearchRunning(message, true);
     _setResearchStage(message, '🧭 استكمال البحث لسد النواقص...', generation);
     notifyListeners();
     try {
@@ -1662,6 +1894,7 @@ class ChatController extends ChangeNotifier {
         ..['text'] = planText
         ..['researchPlan'] = planText
         ..['researchStatus'] = null
+        ..['researchIsRunning'] = false
         ..['researchPlanPending'] = true
         ..['researchPhase'] = 'awaiting_approval';
       await _saveResearchRun(chat, message, 'awaiting_approval');
@@ -1672,6 +1905,7 @@ class ChatController extends ChangeNotifier {
       if (!_isCurrentResearch(chat, message, generation)) return;
       message
         ..['researchStatus'] = null
+        ..['researchIsRunning'] = false
         ..['researchPlanPending'] = true
         ..['researchPhase'] = 'awaiting_approval';
       isLoading = false;

@@ -3479,10 +3479,13 @@ class ResearchService {
     void Function(ResearchTraceEvent event)? onTrace,
     ResearchCancellation? cancellation,
     String? runId,
+    Set<int>? onlyChapterIndices,
   }) async {
     final missing = <int>{
-      for (final chapter in missingChapters)
-        if (chapter > 0) chapter - 1,
+      if (onlyChapterIndices != null) ...onlyChapterIndices,
+      if (onlyChapterIndices == null)
+        for (final chapter in missingChapters)
+          if (chapter > 0) chapter - 1,
     };
     if (missing.isEmpty) {
       throw StateError('لا توجد فصول ناقصة لاستكمالها.');
