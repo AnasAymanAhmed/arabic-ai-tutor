@@ -725,3 +725,122 @@ Appendix C.
   `AppLog`, never to the document.
 
 `test/scientific_integrity_gates_test.dart` holds one focused case per gate.
+
+## Report regression gates (G1–G8)
+
+A real 47-page luxury report was audited after F1–F8 shipped and proved eight
+further defects. They are fixed by the gates below, every one of them
+deterministic (no gate asks a model anything), and each one has exactly one
+focused test file.
+
+- **One topic gate (G1)** — `lib/services/topic_alignment.dart`
+  (`TopicAlignment`). The F1 ontology, aliases and macro-economic deny-list live
+  once; `DatasetAlignmentAuditor` delegates to it and
+  `SemanticCitationAuditor.audit(..., topic: …)` gates every reference on title +
+  venue + snippet *before* reading a score. A refused reference is `OFF_TOPIC`
+  (`CitationRejection.offTopic`), all of its markers leave the document, it
+  leaves the bibliography and the violation records the score with both term
+  sets. The gate is active whenever the research topic is inside the catalogue:
+  `TopicAlignment.classify()` scores nine built-in lexicons and the research
+  domain comes from the locked topic first, the plan second. Test:
+  `test/topic_alignment_gate_test.dart`, `test/multi_domain_lexicon_test.dart`.
+- **Sentence repair after a marker removal (G2)** —
+  `lib/services/citation_sentence_repair.dart` (`CitationSentenceRepair`).
+  Removing a marker is a text edit and owns the grammar: (a) a surviving marker
+  → only the marker goes; (b) a surviving aligned reference supports the
+  sentence → re-attribute as `Author (Year) [n]`; (c) the marker sat in a
+  subordinate clause → delete the clause; (d) the sentence existed only to
+  describe the refused reference → delete it. A cross-domain justification of a
+  refused source is always deleted. `CitationSentenceRepair.audit()` is the
+  global BLOCK: no sentence may open with Whereas/While/And/But/As/In contrast
+  (or بينما/كما/أو), keep a dangling connector clause (`while offers`) or end on a
+  bare comma; `CitationAuditReport.proseFindings` carries the survivors. Test:
+  `test/citation_sentence_repair_test.dart`.
+- **Claim binding (G3)** — the ledger receives `survivingNumbers` (topic gate ∧
+  support score, recomputed after the citation pass) plus `rejectedCitations`, so
+  a marker pointing at a refused entry binds nothing: the claim stays unbound,
+  is recorded as `rejected [n]` and gets the deterministic marker of its
+  certificate level. Test: `test/claim_binding_gate_test.dart`.
+- **Evidence reason codes (G4)** — `EvidenceReasonCode` in
+  `lib/models/evidence_level.dart`: `NOT_REQUESTED`, `PYODIDE_UNAVAILABLE`,
+  `WEBVIEW_UNAVAILABLE`, `TIMEOUT`, `HEAL_EXHAUSTED`, `LINT_BLOCKED`,
+  `NO_ALIGNED_DATA`, `SCRIPT_MISSING` (English + Arabic definition each).
+  `EvidenceCertificate.reasonFromFacts()` derives it from the facts
+  `ExperimentRun` records and the certificate prints
+  `Evidence level: Theoretical (no executed run) — reason: NO_ALIGNED_DATA`
+  (`مستوى الدليل: … — السبب: …`). Test: `test/evidence_reason_code_test.dart`.
+- **Summary ↔ bibliography (G5/G6)** — `lib/services/report_consistency_gate.dart`
+  (`ReportConsistencyGate`). Runs after the bibliography is pinned: the summary
+  count sentence becomes `N sections · M accepted sources · K cited · evidence
+  level: L`, a theoretical report opens it with the protocol statement, a
+  surviving "N verified sources" claim is a blocking finding, an uncited
+  bibliography entry leaves the list, and fewer than
+  `minimumEvidenceBase = 8` cited sources appends the limited-base sentence to
+  the summary and the limitations. Tests:
+  `test/report_summary_consistency_test.dart`,
+  `test/evidence_base_minimum_test.dart`.
+- **Integrity status page (G7)** — `lib/services/scientific_integrity_gate.dart`
+  (`ScientificIntegrityGate`). **The export is never refused**: a run that waited
+  ten minutes for a 47-page report always gets its file. The gate audits the
+  assembled HTML against the verified set the pipeline registered
+  (`registerReport`, plain data so it crosses the export isolate) and appends one
+  `<section class="integrity-status">` before the References section — in the
+  standard PDF, the luxury PDF and the Word export, because it runs inside
+  `ResearchExportService.assembleExportDocument()` after `verifyBeforeWrite()` —
+  titled `Integrity status` / `حالة السلامة العلمية` with six deterministic lines:
+  `Evidence level: <level> (reason: <CODE>)`, `Sources: harvested N · accepted M ·
+  cited K`, `Citations rejected as off-topic: X`, `Citations with weak support:
+  Y`, `Numeric claims without evidence: Z`, `Sentences removed or rewritten for
+  broken prose: W`. Rules `G1`/`G2`/`G3` are BLOCK-level registry rules: the
+  finding is recorded in `ResearchErrorRegistry.lastReport` (never in the
+  document) and counted on the page. A document exported outside the research
+  pipeline carries no certificate and gets no page. Test:
+  `test/integrity_status_page_test.dart`.
+- **Publication sanitiser** — `VerificationEditorService.selfReferencePhrases`
+  also drops completion claims (`nothing failed in this run`, `all verification
+  checks passed`, `the companion code station passed`, Arabic mirrors), and
+  `shieldClaimMarkers()`/`restoreClaimMarkers()` protect the ledger markers from
+  every sanitising pass (the execution-status rule that removes "not executed"
+  used to delete the whole sentence, marker included).
+- **Regression fixture (G8)** — `test/report_regression_test.dart` holds the
+  audited report's own text: the "Whereas demonstrates … while offers …"
+  paragraph, the three off-topic references (cited drops to 2), the "36 verified
+  sources" summary, the percentage claims and the "nothing failed in this run"
+  verdict.
+- **Multi-domain lexicon (G1 follow-up)** — `TopicAlignment` carries one
+  `DomainLexicon` per discipline in `domainOrder`: `energy_power`, `physics`,
+  `economics_finance`, `medicine_health`, `computer_science`, `education`,
+  `environment`, `social_sciences`, `life_sciences`. `classify(text)` returns
+  `DomainClassification(domain, score, terms)` — every lexicon is matched with
+  word boundaries over the canonical terms and their aliases, the domain with the
+  most distinct hits wins, `score` is its share of the hits and `domainOrder`
+  breaks a tie, so the result never depends on map iteration.
+  `researchDomain(topic, plan)` lets the locked topic decide and falls back to
+  the plan only. `evaluate()` judges a dataset or a reference against the
+  research domain (same domain ⇒ on topic even with different wording; another
+  domain ⇒ off-topic), and the macro-economic deny-list still overrides
+  alignment — scoped to `physicalDomains` (`energy_power`, `environment`) so an
+  economics study can research GDP without refusing its own sources. Test:
+  `test/multi_domain_lexicon_test.dart`.
+- **Export file name from the topic** — `ResearchExportService.exportFileName()`
+  builds `<Stem>_Standard.pdf` / `_Luxury.pdf` / `<Stem>.doc` from the locked
+  topic, never from a counter and never `Academic_Research_Report` while the
+  topic has a usable word. `significantWords()` strips fenced code, HTML and
+  entities, display/inline math, LaTeX commands, markdown links/emphasis and
+  Arabic diacritics; drops `fileNameStopWords` (English + Arabic function words
+  and the academic filler `research/report/paper/study`); keeps the first
+  `maxFileWords = 8`; Title_Cases Latin while acronyms (`MCMC`, `GDP`), mixed
+  case (`PyMC`) and numerals keep their shape, and Arabic is untouched.
+  `_fitSlug()` joins with one `_`, caps at `maxFileNameSlug = 65` on a word
+  boundary (a single longer word is cut at a rune boundary), `_tidyName()`
+  collapses separators, drops the Android/Windows illegal characters and escapes
+  the reserved device names. Fewer than two usable words gives
+  `<Domain>_<Year>`, none gives `Research_Report_<yyyyMMdd_HHmmss>`. A fresh
+  export is never numbered: `exportPdf`/`exportWord` pass an `exists` predicate
+  and only a real collision adds `_<yyyyMMdd_HHmm>`. Test:
+  `test/export_file_name_from_topic_test.dart`.
+
+Developer diagnostics (violations, scores, ledger rows, audit findings) go to
+the progress line, the run metadata (`integrity`), the in-app audit log
+(`AppLog`) and the integrity status page counts. They never enter the
+reader-facing prose, and none of these gates restores Appendix C.

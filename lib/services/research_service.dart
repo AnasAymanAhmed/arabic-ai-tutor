@@ -16,6 +16,8 @@ import '../utils/app_log.dart';
 import '../utils/research_text.dart';
 import 'academic_high_pipeline.dart';
 import 'claim_evidence_ledger.dart';
+import 'report_consistency_gate.dart';
+import 'scientific_integrity_gate.dart';
 import 'curriculum_context_service.dart';
 import 'dataset_alignment_auditor.dart';
 import 'doi_resolver.dart';
@@ -3479,12 +3481,16 @@ class ResearchService {
     if (isAcademicHigh && cards.isNotEmpty) {
       final citation = const SemanticCitationAuditor().audit(
         text,
+        topic: prompt,
         references: [
           for (final card in cards)
             CitationReference(
               number: card.number,
               title: card.title,
+              venue: card.venue ?? '',
               snippet: card.excerpt ?? card.abstractText ?? '',
+              author: card.authors.isEmpty ? '' : card.authors.first,
+              year: card.year,
             ),
         ],
       );
@@ -3506,9 +3512,16 @@ class ResearchService {
     // bibliography lists exactly the cited accepted entries, numbered 1..k. An
     // assembly that cannot be reconciled is refused.
     final acceptedNumbers = {for (final card in cards) card.number};
+    // A reference the citation gate refused never enters the bibliography: its
+    // markers are gone from the prose, so it is counted as uncited (G1).
+    final rejectedNumbers = {
+      for (final hit in citationAudit.unsupported) hit.reference,
+    };
     final citedNumbers = ResearchEvidenceDrawer.citedNumbersIn(
       text,
-    ).where(acceptedNumbers.contains).toSet();
+    ).where(acceptedNumbers.contains).where(
+      (number) => !rejectedNumbers.contains(number),
+    ).toSet();
     final bibliographyNumbers = citedNumbers.isEmpty
         ? acceptedNumbers
         : citedNumbers;
@@ -3549,7 +3562,10 @@ class ResearchService {
       text,
       isEnglish: isEnglishReport,
       theoretical: certificate.level == EvidenceLevel.theoretical,
-      verifiedCitations: citationAudit.supportedNumbers.toSet(),
+      // G3 — a claim is bound to literature only through a citation that passed
+      // both the topic gate and the support score, recomputed after the pass.
+      verifiedCitations: citationAudit.survivingNumbers.toSet(),
+      rejectedCitations: rejectedNumbers,
       runtimeNumbers: ClaimEvidenceLedger.payloadNumbers(protocolMetrics),
       appendixText: appendixText,
     );
@@ -3586,6 +3602,64 @@ class ResearchService {
         integrity = {...integrity, 'doiAudit': doiAudit.toJson()};
       }
     }
+    // G5/G6 — the executive summary must match the bibliography that was just
+    // pinned: the three real counts, the evidence level and, when the base is
+    // short, the limited-base sentence. An uncited entry leaves the list.
+    final citedCount = bibliographyNumbers.length - doiAudit.dropped.length;
+    final consistency = ReportConsistencyGate.apply(
+      text,
+      sections: chapterCount,
+      accepted: cards.length,
+      cited: citedCount < 0 ? 0 : citedCount,
+      level: certificate.level,
+      isEnglish: isEnglishReport,
+      citedNumbers: citedNumbers,
+    );
+    text = consistency.text;
+    final consistencyReport = consistency.report;
+    if (consistencyReport.violations.isNotEmpty) {
+      progress(consistencyReport.summary(isEnglish: isEnglishReport));
+      for (final violation in consistencyReport.violations) {
+        AppLog.info('consistency', violation);
+      }
+    }
+    integrity = {...integrity, 'reportConsistency': consistencyReport.toJson()};
+
+    // G7 — register the verified set and the six counts of this report, so the
+    // export can print the integrity status page from the same numbers. The
+    // export itself is never refused.
+    ScientificIntegrityGate.registerReport(
+      IntegrityContext(
+        armed: true,
+        isEnglish: isEnglishReport,
+        topic: prompt,
+        level: certificate.level.label,
+        levelArabic: certificate.level.arabicLabel,
+        reasonCode: certificate.reasonCode?.code,
+        theoretical: certificate.level == EvidenceLevel.theoretical,
+        harvested: reconciliation.harvested,
+        accepted: reconciliation.accepted,
+        cited: consistencyReport.cited,
+        offTopicNumbers: [
+          for (final number in {
+            for (final hit in citationAudit.offTopic) hit.reference,
+          })
+            number,
+        ]..sort(),
+        weakSupportNumbers: [
+          for (final number in {
+            for (final hit in citationAudit.weakSupport) hit.reference,
+          })
+            number,
+        ]..sort(),
+        unboundClaims: claimLedger.unboundNumeric,
+        brokenSentences: citationAudit.repairedSentences,
+        runtimeNumbers: ClaimEvidenceLedger.payloadNumbers(
+          protocolMetrics,
+        ).toList(),
+      ),
+    );
+
     // Station 4 — the zero-LLM deterministic compiler runs last, after writing
     // and right before export: it repairs citation markers, unifies the section
     // numbering/TOC/appendix labels and cleans any LaTeX residue.

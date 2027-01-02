@@ -9,6 +9,7 @@
 library;
 
 import 'research_fulltext_harvester.dart';
+import 'topic_alignment.dart';
 
 /// Why one harvested data document was refused as an experimental dataset.
 class DatasetAlignmentViolation {
@@ -72,86 +73,17 @@ class DatasetAlignment {
 }
 
 abstract final class DatasetAlignmentAuditor {
-  /// The energy/power ontology a dataset must be about to become Engine 4's
-  /// empirical series.
-  static const List<String> topicOntology = [
-    'energy',
-    'power',
-    'solar',
-    'pv',
-    'irradiance',
-    'wind',
-    'load',
-    'demand',
-    'microgrid',
-    'grid',
-    'forecast',
-    'consumption',
-    'generation',
-    'capacity',
-    'mw',
-    'kwh',
-    'temperature',
-  ];
+  /// The shared energy/power ontology (see [TopicAlignment.ontology]).
+  static const List<String> topicOntology = TopicAlignment.ontology;
 
   /// Indicators that can never be the dataset of a physical/energy study.
-  static const List<String> macroEconomicDenyList = [
-    'gdp',
-    'gross domestic product',
-    'inflation',
-    'population',
-    'unemployment',
-    'gni',
-    'ppp',
-    'exchange rate',
-    'life expectancy',
-    'literacy',
-  ];
-
-  /// Surface forms each ontology term accepts. The Open-Meteo reanalysis names
-  /// its variables the way ERA5 does (`shortwave radiation`, `mean T`), so the
-  /// aliases carry the scientific vocabulary the writer uses.
-  static const Map<String, List<String>> _aliases = {
-    'energy': ['energy'],
-    'power': ['power'],
-    'solar': ['solar', 'photovoltaic', 'shortwave radiation', 'irradiance'],
-    'pv': ['pv', 'photovoltaic'],
-    'irradiance': ['irradiance', 'shortwave radiation', 'solar radiation'],
-    'wind': ['wind'],
-    'load': ['load'],
-    'demand': ['demand'],
-    'microgrid': ['microgrid', 'micro-grid'],
-    'grid': ['grid'],
-    'forecast': ['forecast', 'forecasting', 'forecasted'],
-    'consumption': ['consumption'],
-    'generation': ['generation', 'generating'],
-    'capacity': ['capacity'],
-    'mw': ['mw', 'megawatt'],
-    'kwh': ['kwh', 'kilowatt hour', 'kilowatt-hour'],
-    'temperature': ['temperature', 'mean t', 'air temp'],
-  };
+  static const List<String> macroEconomicDenyList = TopicAlignment.denyList;
 
   /// The ontology terms [text] carries, in catalogue order.
-  static List<String> termsIn(String text) {
-    final lower = text.toLowerCase();
-    return [
-      for (final term in topicOntology)
-        if ((_aliases[term] ?? [term]).any((alias) => _hit(lower, alias))) term,
-    ];
-  }
+  static List<String> termsIn(String text) => TopicAlignment.terms(text);
 
   /// The macro-economic deny-list entry [text] carries, if any.
-  static String? deniedTermIn(String text) {
-    final lower = text.toLowerCase();
-    for (final term in macroEconomicDenyList) {
-      if (_hit(lower, term)) return term;
-    }
-    return null;
-  }
-
-  static bool _hit(String lowerText, String alias) => RegExp(
-    '(?<![a-z0-9])${RegExp.escape(alias)}(?![a-z0-9])',
-  ).hasMatch(lowerText);
+  static String? deniedTermIn(String text) => TopicAlignment.deniedTerm(text);
 
   /// The indicator (World Bank) or variable list (Open-Meteo) of a harvested
   /// data document.
@@ -170,12 +102,12 @@ abstract final class DatasetAlignmentAuditor {
       return document.title.trim();
     }
     if (document.channel == 'open-meteo') {
+      final lower = text.toLowerCase();
       final variables = <String>[
-        if (_hit(text.toLowerCase(), 'mean t')) 'mean T',
-        if (_hit(text.toLowerCase(), 'shortwave radiation'))
-          'shortwave radiation',
-        if (_hit(text.toLowerCase(), 'mean wind')) 'mean wind',
-        if (_hit(text.toLowerCase(), 'precipitation')) 'precipitation',
+        if (lower.contains('mean t')) 'mean T',
+        if (lower.contains('shortwave radiation')) 'shortwave radiation',
+        if (lower.contains('mean wind')) 'mean wind',
+        if (lower.contains('precipitation')) 'precipitation',
       ];
       if (variables.isNotEmpty) return variables.join(', ');
       return document.title.trim();
@@ -190,17 +122,14 @@ abstract final class DatasetAlignmentAuditor {
     required String topic,
     required HarvestedDocument document,
   }) {
-    final topicTerms = termsIn(topic);
     final indicator = indicatorFor(document);
-    final indicatorTerms = termsIn(indicator);
-    final denied = deniedTermIn(indicator);
-    final shared = indicatorTerms.where(topicTerms.contains).toList();
+    final verdict = TopicAlignment.evaluate(topic: topic, text: indicator);
     return DatasetAlignment(
-      aligned: shared.isNotEmpty && denied == null,
+      aligned: verdict.aligned,
       indicator: indicator,
-      topicTerms: topicTerms,
-      indicatorTerms: indicatorTerms,
-      deniedTerm: denied,
+      topicTerms: verdict.topicTerms,
+      indicatorTerms: verdict.textTerms,
+      deniedTerm: verdict.deniedTerm,
     );
   }
 }

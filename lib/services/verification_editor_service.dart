@@ -691,7 +691,47 @@ class VerificationEditorService {
     r'(?:يعرض|يقدّم|يناقش|يستعرض)\s+هذا\s+(?:الفصل|القسم)',
     r'في\s+(?:الفصول|الأقسام)\s+(?:التالية|القادمة|اللاحقة)',
     r'بقية\s+هذا\s+(?:التقرير|البحث|المستند)',
+    // Completion claims: "nothing failed in this run / all verification checks
+    // passed" describes the pipeline, and it contradicted the report that shipped
+    // a theoretical level next to a script header listing a misaligned harvest.
+    r'\bnothing\s+(?:in\s+this\s+run\s+)?failed\b',
+    r'\bnothing\s+failed\s+in\s+this\s+run\b',
+    r'\ball\s+(?:verification\s+)?checks?\s+passed\b',
+    r'\bpassed\s+all\s+(?:verification\s+)?checks?\b',
+    r'\bthe\s+run\s+completed\s+without\s+(?:any\s+)?failures?\b',
+    r'\bno\s+failures?\s+(?:were\s+)?recorded\b',
+    r'\bthe\s+companion\s+code\s+station\s+passed\b',
+    r'لم\s+يفشل\s+أي\s+شيء',
+    r'نجحت\s+جميع\s+فحوص\s+التحقق',
+    r'اجتاز\s+(?:التقرير\s+)?كل\s+الفحوص',
   ];
+
+  /// The deterministic claim markers of `ClaimEvidenceLedger`: a sentence that
+  /// carries one is qualified, not deleted.
+  static const List<String> claimMarkers = [
+    '(modelled estimate)',
+    '(تقدير نموذجي)',
+    '(theoretical, not executed)',
+    '(نظري غير منفّذ)',
+  ];
+
+  /// Replaces every claim marker with an inert placeholder.
+  static String shieldClaimMarkers(String text) {
+    var output = text;
+    for (var index = 0; index < claimMarkers.length; index++) {
+      output = output.replaceAll(claimMarkers[index], '\u0001CM$index\u0001');
+    }
+    return output;
+  }
+
+  /// Puts the claim markers back.
+  static String restoreClaimMarkers(String text) {
+    var output = text;
+    for (var index = 0; index < claimMarkers.length; index++) {
+      output = output.replaceAll('\u0001CM$index\u0001', claimMarkers[index]);
+    }
+    return output;
+  }
 
   static final List<RegExp> _selfReferenceRegexes = [
     for (final phrase in selfReferencePhrases)
@@ -990,7 +1030,11 @@ class VerificationEditorService {
     if (text.isEmpty) return text;
     var output = stripInternalAuditAppendix(text);
     output = stripVerificationSummary(output);
-    output = sanitizeSelfReference(output);
+    // The claim markers the ledger appends are the reader's only signal that a
+    // sentence is not a measured result: they are shielded from every sanitising
+    // pass below, including the execution-status rule that drops "not executed".
+    output = sanitizeSelfReference(shieldClaimMarkers(output));
+    output = restoreClaimMarkers(output);
     // Execution-status bookkeeping ("every simulation number is synthetic…",
     // "the protocol is theoretical—no empirical results are claimed") is run
     // metadata, so it never survives into the published document.

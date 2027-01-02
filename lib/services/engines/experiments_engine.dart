@@ -315,14 +315,31 @@ class ExperimentsEngine {
 
   /// The evidence certificate of one run: computed once, in Dart, from what the
   /// engine actually produced plus the dataset alignment verdict.
-  EvidenceCertificate certificateFor(ExperimentRun? run) =>
-      EvidenceCertificate.fromFacts(
-        hasRun: run != null,
-        unavailable: run?.unavailable ?? false,
-        executed: run?.executed ?? false,
-        dataAligned: run?.dataAligned ?? false,
-        lintPassed: (run?.lintIssues ?? const <String>[]).isEmpty,
-      );
+  EvidenceCertificate certificateFor(ExperimentRun? run) {
+    final lintPassed = (run?.lintIssues ?? const <String>[]).isEmpty;
+    final scriptPresent =
+        (run?.protocolExecuted ?? false) ||
+        (run?.sectionText.contains('```python') ?? false);
+    final reasonCode = EvidenceCertificate.reasonFromFacts(
+      hasRun: run != null,
+      unavailable: run?.unavailable ?? false,
+      executed: run?.executed ?? false,
+      lintPassed: lintPassed,
+      scriptPresent: scriptPresent,
+      // F1 refused the harvest: the run had no series about the topic.
+      misalignedHarvest: run?.dataSource.contains('misaligned') ?? false,
+      healAttempts: run?.healAttempts ?? 0,
+      note: '${run?.note ?? ''} ${run?.lastError ?? ''}',
+    );
+    return EvidenceCertificate.fromFacts(
+      hasRun: run != null,
+      unavailable: run?.unavailable ?? false,
+      executed: run?.executed ?? false,
+      dataAligned: run?.dataAligned ?? false,
+      lintPassed: lintPassed,
+      reasonCode: reasonCode,
+    );
+  }
 
   String promptSuffix({required bool isEnglish}) => isEnglish
       ? 'EXPERIMENTS & CODE RULES: ship one runnable NumPy/SciPy/Matplotlib '
