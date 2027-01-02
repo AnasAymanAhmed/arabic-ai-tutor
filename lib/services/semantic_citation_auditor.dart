@@ -18,8 +18,12 @@
 /// content tokens (stop words dropped), i.e. how much of the reference the claim
 /// actually uses. A related pair scores ≥ 0.5; an unrelated pair scores 0.
 ///
+/// Removing a marker is a text edit, so the repair of the carrying sentence is
+/// delegated to [CitationSentenceRepair] (gate G2): a citation removal may never
+/// leave a sentence without its subject.
 library;
 
+import 'citation_sentence_repair.dart';
 import 'topic_alignment.dart';
 
 /// Why the auditor refused one reference.
@@ -123,6 +127,7 @@ class CitationAuditReport {
     this.weakSupport = const [],
     this.neverCited = const [],
     this.supportedNumbers = const [],
+    this.proseFindings = const [],
     this.topicGateActive = false,
   });
 
@@ -137,21 +142,27 @@ class CitationAuditReport {
   final List<int> neverCited;
   final List<int> supportedNumbers;
 
+  /// Sentences a citation removal still left ungrammatical (gate G2).
+  final List<CitationProseFinding> proseFindings;
+
   final bool topicGateActive;
 
   /// The references that passed both the topic gate and the support score: the
   /// only numbers that may bind a claim (gate G3).
   List<int> get survivingNumbers => supportedNumbers;
 
-  bool get isClean => unsupported.isEmpty && neverCited.isEmpty;
+  bool get isClean =>
+      unsupported.isEmpty && neverCited.isEmpty && proseFindings.isEmpty;
 
   String summary({required bool isEnglish}) => isEnglish
       ? 'Semantic citation audit: $citationsChecked checked · '
             '${offTopic.length} off-topic · ${weakSupport.length} weak support '
-            '(marker removed) · ${neverCited.length} never cited'
+            '(marker removed) · ${neverCited.length} never cited · '
+            '${proseFindings.length} broken sentence(s)'
       : 'تدقيق الإحالات الدلالي: $citationsChecked مفحوص · '
             '${offTopic.length} خارج الموضوع · ${weakSupport.length} دعم ضعيف '
-            '(أُزيل الوسم) · ${neverCited.length} غير مُستشهد به';
+            '(أُزيل الوسم) · ${neverCited.length} غير مُستشهد به · '
+            '${proseFindings.length} جملة مكسورة';
 
   Map<String, dynamic> toJson() => {
     'citationsChecked': citationsChecked,
@@ -161,6 +172,10 @@ class CitationAuditReport {
     'weakSupport': [for (final hit in weakSupport) hit.toJson()],
     'neverCited': neverCited,
     'supported': supportedNumbers,
+    'proseFindings': [
+      for (final finding in proseFindings)
+        {'sentence': finding.sentence, 'reason': finding.reason},
+    ],
   };
 }
 
@@ -316,7 +331,8 @@ class SemanticCitationAuditor {
           kept.add(sentence);
           continue;
         }
-        var repaired = sentence;
+        final dead = <int>{};
+        final survivors = <SentenceSurvivor>[];
         for (final match in _citation.allMatches(sentence)) {
           final number = int.tryParse(match.group(1)!) ?? 0;
           final reference = byNumber[number];
@@ -324,17 +340,22 @@ class SemanticCitationAuditor {
           cited.add(number);
           checked++;
           if (offTopicNumbers.contains(number)) {
-            repaired = repaired.replaceFirst(
-              RegExp('\\[${match.group(1)}\\]'),
-              '',
-            );
+            dead.add(number);
             continue;
           }
           final value = score(sentence, reference);
           if (value >= threshold) {
             supported.add(number);
+            survivors.add(
+              SentenceSurvivor(
+                number: number,
+                attribution: reference.attribution,
+                score: value,
+              ),
+            );
             continue;
           }
+          dead.add(number);
           final verdict = topicVerdicts[number] ?? TopicVerdict.inactive;
           hits.add(
             CitationAuditHit(
@@ -346,20 +367,22 @@ class SemanticCitationAuditor {
               referenceTerms: verdict.textTerms,
             ),
           );
-          repaired = repaired.replaceFirst(
-            RegExp('\\[${match.group(1)}\\]'),
-            '',
-          );
         }
-        if (repaired != sentence) {
-          repaired = repaired
-              .replaceAllMapped(
-                RegExp(r'[ \t]+([.,;:])'),
-                (match) => match.group(1)!,
-              )
-              .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
-              .trim();
+        if (dead.isEmpty) {
+          kept.add(sentence);
+          continue;
         }
+        if (CitationSentenceRepair.justifiesCrossDomain(sentence) &&
+            CitationSentenceRepair.markersIn(sentence).every(dead.contains)) {
+          // A cross-domain justification of a refused source is never kept.
+          continue;
+        }
+        final repaired = CitationSentenceRepair.repair(
+          sentence,
+          deadNumbers: dead,
+          survivors: survivors,
+          threshold: threshold,
+        );
         if (repaired.trim().isNotEmpty) kept.add(repaired);
       }
       lines[index] = kept.join(' ');
@@ -378,6 +401,7 @@ class SemanticCitationAuditor {
         weakSupport: hits,
         neverCited: neverCited,
         supportedNumbers: supported.toList()..sort(),
+        proseFindings: CitationSentenceRepair.audit(text),
         topicGateActive: TopicAlignment.terms(topic).isNotEmpty,
       ),
     );
