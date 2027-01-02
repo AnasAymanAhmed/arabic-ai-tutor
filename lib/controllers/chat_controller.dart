@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../models/chat_attachment.dart';
+import '../utils/app_log.dart';
 import '../utils/assistant_text.dart';
 import '../models/chat_session.dart';
 import '../models/curriculum_subject.dart';
@@ -75,7 +76,11 @@ class ChatController extends ChangeNotifier {
     unawaited(
       AppStorage.syncCurriculumIfDue().then((result) {
         if (result != null && !result.succeeded) {
-          debugPrint('تعذر تحديث المنهج تلقائيًا: ${result.error}');
+          AppLog.error(
+            'curriculum',
+            result.error ?? 'curriculum refresh failed',
+            message: 'تعذر تحديث المنهج تلقائيًا',
+          );
         }
       }),
     );
@@ -113,7 +118,7 @@ class ChatController extends ChangeNotifier {
     try {
       await AppStorage.saveDraft(draft);
     } catch (error) {
-      debugPrint('تعذر حفظ مسودة السؤال: $error');
+      AppLog.error('chat', error, message: 'تعذر حفظ مسودة السؤال');
     }
   }
 
@@ -339,7 +344,7 @@ class ChatController extends ChangeNotifier {
         });
       }
     } catch (error) {
-      debugPrint('تعذر حفظ الصور المرفقة: $error');
+      AppLog.error('chat', error, message: 'تعذر حفظ الصور المرفقة');
       isPreparingMessage = false;
       if (!_disposed) notifyListeners();
       await _cleanupImages([
@@ -764,7 +769,7 @@ class ChatController extends ChangeNotifier {
       try {
         await _saveResearchRun(chat, aiMessage, 'failed');
       } catch (storageError) {
-        debugPrint('تعذر حفظ حالة مشروع البحث: $storageError');
+        AppLog.error('research', storageError, message: 'تعذر حفظ حالة مشروع البحث');
       }
       isLoading = false;
       notifyListeners();
@@ -855,7 +860,7 @@ class ChatController extends ChangeNotifier {
     try {
       await AppStorage.saveSession(chat);
     } on Object catch (error) {
-      debugPrint('تعذر حفظ المحادثة: $error');
+      AppLog.error('session', error, message: 'تعذر حفظ المحادثة');
     }
   }
 
@@ -985,7 +990,7 @@ class ChatController extends ChangeNotifier {
       try {
         return ResearchPackage.fromJson(Map<String, dynamic>.from(raw));
       } on Object catch (error) {
-        debugPrint('تعذر قراءة حزمة الأدلة من الرسالة: $error');
+        AppLog.error('research', error, message: 'تعذر قراءة حزمة الأدلة من الرسالة');
       }
     }
     final runId = message['researchRunId'];
@@ -999,7 +1004,7 @@ class ChatController extends ChangeNotifier {
           );
         }
       } on Object catch (error) {
-        debugPrint('تعذر استعادة مشروع البحث من قاعدة البيانات: $error');
+        AppLog.error('research', error, message: 'تعذر استعادة مشروع البحث من قاعدة البيانات');
       }
     }
     return null;
@@ -1187,7 +1192,7 @@ class ChatController extends ChangeNotifier {
       try {
         await _saveResearchRun(chat, message, 'failed');
       } catch (storageError) {
-        debugPrint('تعذر حفظ حالة مشروع البحث: $storageError');
+        AppLog.error('research', storageError, message: 'تعذر حفظ حالة مشروع البحث');
       }
       isLoading = false;
       notifyListeners();
@@ -1392,7 +1397,7 @@ class ChatController extends ChangeNotifier {
           'pageCount': pageCount,
         };
       } catch (pdfError) {
-        debugPrint('تعذر توليد ملف PDF تلقائيًا: $pdfError');
+        AppLog.error('export', pdfError, message: 'تعذر توليد ملف PDF تلقائيًا');
       }
     } else {
       _setResearchStage(
@@ -1950,7 +1955,7 @@ class ChatController extends ChangeNotifier {
     try {
       attachments = await attachmentsFromMessage(message);
     } catch (error) {
-      debugPrint('تعذر تحميل مرفقات الرسالة الأصلية: $error');
+      AppLog.error('chat', error, message: 'تعذر تحميل مرفقات الرسالة الأصلية');
     }
     final prompt = textForModel(basePrompt, attachments);
     final imageAttachments = attachments
@@ -2107,7 +2112,14 @@ class ChatController extends ChangeNotifier {
         if (chat != null) await AppStorage.saveSession(chat);
         if (!_disposed) notifyListeners();
         await _shareExportFile(file.path, exportTitle);
-      } catch (error) {
+      } catch (error, stack) {
+        AppLog.error(
+          'export',
+          error,
+          stack: stack,
+          message: 'تعذر إنشاء ملف Word',
+          provider: exportTitle,
+        );
         showMessage('تعذر إنشاء ملف Word: $error');
       }
     } else if (action == ResearchExportAction.shareFile) {
@@ -2136,7 +2148,14 @@ class ChatController extends ChangeNotifier {
       }
       try {
         await _shareExportFile(filePath, exportTitle);
-      } catch (error) {
+      } catch (error, stack) {
+        AppLog.error(
+          'export',
+          error,
+          stack: stack,
+          message: 'تعذرت مشاركة الملف',
+          provider: exportTitle,
+        );
         showMessage('تعذرت مشاركة الملف: $error');
       }
     } else if (action == ResearchExportAction.exportPdf) {
@@ -2163,7 +2182,14 @@ class ChatController extends ChangeNotifier {
         if (chat != null) await AppStorage.saveSession(chat);
         if (!_disposed) notifyListeners();
         if (shareAfterExport) await _shareExportFile(file.path, exportTitle);
-      } catch (error) {
+      } catch (error, stack) {
+        AppLog.error(
+          'export',
+          error,
+          stack: stack,
+          message: 'تعذر إنشاء ملف PDF (${style?.id ?? 'default'})',
+          provider: exportTitle,
+        );
         showMessage('تعذر إنشاء ملف PDF: $error');
       }
     }
@@ -2310,7 +2336,7 @@ class ChatController extends ChangeNotifier {
     try {
       await ChatImageStorage.deleteFromMessages(messages);
     } catch (error) {
-      debugPrint('تعذر حذف بعض ملفات الصور المحفوظة: $error');
+      AppLog.error('chat', error, message: 'تعذر حذف بعض ملفات الصور المحفوظة');
       onError('تعذر حذف بعض ملفات الصور من الجهاز.');
     }
   }

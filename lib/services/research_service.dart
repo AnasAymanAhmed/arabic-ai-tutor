@@ -11,6 +11,7 @@ import '../models/research_evidence_drawer.dart';
 import '../models/research_mission.dart';
 import '../models/research_topic_profile.dart';
 import '../storage/app_storage.dart';
+import '../utils/app_log.dart';
 import '../utils/research_text.dart';
 import 'academic_high_pipeline.dart';
 import 'curriculum_context_service.dart';
@@ -4653,6 +4654,11 @@ class ResearchService {
         continue;
       }
       if (attempted) {
+        AppLog.info(
+          'research-provider',
+          'cross-tier fallback to ${provider.name}',
+          provider: provider.name,
+        );
         onStage?.call('تبديل تلقائي للمزود الاحتياطي (${provider.name})...');
       }
       if (provider == ResearchProvider.google) {
@@ -4676,11 +4682,23 @@ class ResearchService {
         );
         if (result != null) return result.text;
         if (googleError is _StallTimeout) {
+          AppLog.error(
+            'research-stall',
+            googleError ?? StateError('stalled'),
+            message: 'key produced no response within the stall watchdog',
+            provider: provider.name,
+          );
           onStage?.call(
             _stallMessage(provider, stallTimeout ?? generationTimeout),
           );
         }
         if (trackHealth && _isKeyExhaustion(googleError ?? const Object())) {
+          AppLog.error(
+            'research-key-rejected',
+            googleError ?? StateError('key rejected'),
+            message: 'provider rejected the key',
+            provider: provider.name,
+          );
           _health.markProviderUnhealthy(provider);
         }
         continue;
@@ -4747,6 +4765,12 @@ class ResearchService {
           if (stalled) break;
         }
         if (stalled) {
+          AppLog.error(
+            'research-stall',
+            keyError ?? StateError('stalled'),
+            message: 'key produced no response within the stall watchdog',
+            provider: provider.name,
+          );
           onStage?.call(
             _stallMessage(provider, stallTimeout ?? generationTimeout),
           );
@@ -4754,6 +4778,12 @@ class ResearchService {
           continue;
         }
         if (keyError != null && _isKeyExhaustion(keyError)) {
+          AppLog.error(
+            'research-key-rejected',
+            keyError,
+            message: 'provider rejected the key',
+            provider: provider.name,
+          );
           if (trackHealth) _health.markKeyUnhealthy(key);
         } else {
           providerExhausted = false;
@@ -4809,6 +4839,12 @@ class ResearchService {
           if (error is _StallTimeout) break;
           if (!_isRetryable(error) || attempt == maxAttempts - 1) {
             if (trackHealth && _isKeyExhaustion(error)) {
+              AppLog.error(
+                'research-key-rejected',
+                error,
+                message: 'provider rejected the key',
+                provider: ResearchProvider.google.name,
+              );
               _health.markKeyUnhealthy(key);
             }
             break;

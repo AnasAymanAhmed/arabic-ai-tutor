@@ -6,6 +6,7 @@ import 'package:flutter_edge_ai/flutter_edge_ai.dart';
 import 'package:flutter_edge_ai_mediapipe/flutter_edge_ai_mediapipe.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../utils/app_log.dart';
 import '../utils/assistant_text.dart';
 import '../constants/research_limits.dart';
 
@@ -502,8 +503,10 @@ class OfflineAiService {
             yield partial;
           }
         } catch (error) {
-          debugPrint(
-            'تعذر تشغيل النموذج المحلي على GPU، ستتم إعادة المحاولة على CPU: $error',
+          AppLog.error(
+            'offline-model',
+            error,
+            message: 'تعذر تشغيل النموذج المحلي على GPU، إعادة المحاولة على CPU',
           );
           _gpuFallbackModelPath = modelPath;
           await _releaseLoadedModel();
@@ -541,7 +544,12 @@ class OfflineAiService {
       );
     } catch (error, stackTrace) {
       await _releaseLoadedModel();
-      debugPrint('تعذر تشغيل النموذج المحلي: $error');
+      AppLog.error(
+        'offline-model',
+        error,
+        stack: stackTrace,
+        message: 'تعذر تشغيل النموذج المحلي',
+      );
       Error.throwWithStackTrace(
         StateError(
           'تعذر تشغيل النموذج المحلي. تحقق من سلامة ملف .task وتوفر ذاكرة كافية.',

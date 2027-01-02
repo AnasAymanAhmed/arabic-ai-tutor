@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import '../utils/app_log.dart';
 
 /// One detached research execution: it belongs to the application, not to the
 /// chat screen that started it.
@@ -192,7 +193,11 @@ class ResearchBackgroundService {
     } on MissingPluginException {
       // Non-Android host (tests, desktop): the state machine still runs.
     } on PlatformException catch (error) {
-      debugPrint('تعذر تحديث خدمة البحث في الخلفية: ${error.message}');
+      AppLog.error(
+        'research-foreground',
+        error,
+        message: 'تعذر تحديث خدمة البحث في الخلفية',
+      );
     }
   }
 

@@ -12,6 +12,7 @@ import '../models/skill.dart';
 import '../services/offline_ai_service.dart';
 import '../storage/app_storage.dart';
 import '../utils/api_key_parser.dart';
+import 'logs_page.dart';
 import 'skills_page.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -1153,6 +1154,16 @@ class _SettingsPageState extends State<SettingsPage> {
               },
               icon: const Icon(Icons.save),
               label: const Text('حفظ الإعدادات'),
+            ),
+            const Divider(height: 32),
+            ListTile(
+              leading: Icon(Icons.bug_report_outlined, color: colorScheme.primary),
+              title: const Text('سجل الأخطاء'),
+              subtitle: const Text('آخر الأخطاء المسجلة على هذا الهاتف'),
+              trailing: const Icon(Icons.chevron_left_rounded),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const LogsPage()),
+              ),
             ),
             const Divider(height: 32),
             OutlinedButton.icon(

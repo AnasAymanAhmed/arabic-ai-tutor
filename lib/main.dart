@@ -20,28 +20,43 @@ import 'widgets/chat_drawer.dart';
 import 'widgets/welcome_view.dart';
 import 'widgets/chat_input.dart';
 import 'widgets/integrity_warning_dialog.dart';
+import 'utils/app_log.dart';
 import 'utils/responsive_layout.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 
 void main() {
-  WidgetsFlutterBinding.ensureInitialized();
-  FlutterError.onError = (details) {
-    FlutterError.presentError(details);
-    debugPrint('واجهة التطبيق واجهت خطأ غير متوقع: ${details.exception}');
-  };
-  PlatformDispatcher.instance.onError = (error, stack) {
-    debugPrint('التطبيق واجه خطأ غير متوقع: $error\n$stack');
-    return true;
-  };
-  // Cairo assets are bundled so font loading never needs a network connection.
-  LicenseRegistry.addLicense(() async* {
-    final license = await rootBundle.loadString('assets/fonts/OFL.txt');
-    yield LicenseEntryWithLineBreaks(['Cairo'], license);
-  });
-  // Silent startup janitor: any zakerly_ws_* folder a crashed run left behind
-  // is deleted here, two hours after its last write, with no user action.
-  unawaited(ResearchWorkspaceService.runStartupJanitor());
-  runApp(const ArabicTutorApp());
+  // Everything below, binding included, runs inside the zone that records
+  // uncaught asynchronous errors into the in-app log.
+  runZonedGuarded(
+    () {
+      WidgetsFlutterBinding.ensureInitialized();
+      AppLog.attachLifecycle();
+      FlutterError.onError = (details) {
+        FlutterError.presentError(details);
+        AppLog.error(
+          'ui',
+          details.exception,
+          stack: details.stack,
+          message: details.exceptionAsString(),
+        );
+      };
+      PlatformDispatcher.instance.onError = (error, stack) {
+        AppLog.error('platform', error, stack: stack);
+        return true;
+      };
+      // Cairo assets are bundled so font loading never needs a network connection.
+      LicenseRegistry.addLicense(() async* {
+        final license = await rootBundle.loadString('assets/fonts/OFL.txt');
+        yield LicenseEntryWithLineBreaks(['Cairo'], license);
+      });
+      // Silent startup janitor: any zakerly_ws_* folder a crashed run left
+      // behind is deleted here, two hours after its last write, with no user
+      // action.
+      unawaited(ResearchWorkspaceService.runStartupJanitor());
+      runApp(const ArabicTutorApp());
+    },
+    (error, stack) => AppLog.error('zone', error, stack: stack),
+  );
 }
 
 class ArabicTutorApp extends StatefulWidget {
@@ -73,7 +88,11 @@ class _ArabicTutorAppState extends State<ArabicTutorApp> {
             if (mounted) setState(() => isDark = cfg['isDark'] ?? true);
           })
           .catchError((Object error) {
-            debugPrint('تعذر تحميل إعدادات المظهر: $error');
+            AppLog.error(
+              'theme',
+              error,
+              message: 'تعذر تحميل إعدادات المظهر',
+            );
           }),
     );
   }
@@ -241,7 +260,7 @@ class _ChatScreenState extends State<ChatScreen> {
         }
       },
           onError: (Object error) =>
-              debugPrint('تعذر استقبال المشاركة: $error'),
+              AppLog.error('share', error, message: 'تعذر استقبال المشاركة'),
     );
     unawaited(_loadInitialSharedMedia());
   }
@@ -299,7 +318,7 @@ class _ChatScreenState extends State<ChatScreen> {
       await _handleSharedMedia(initialMedia);
       await ReceiveSharingIntent.instance.reset();
     } catch (error) {
-      debugPrint('تعذر تحميل المشاركة عند بدء التطبيق: $error');
+      AppLog.error('share', error, message: 'تعذر تحميل المشاركة عند بدء التطبيق');
     } finally {
       final initialKeys = initialMedia.map(_shareKey).toSet();
       _initialShareHandled = true;
@@ -363,7 +382,7 @@ class _ChatScreenState extends State<ChatScreen> {
     try {
       if (await file.exists()) return await file.readAsString();
     } on FileSystemException catch (error) {
-      debugPrint('تعذر قراءة الملف النصي المشترك: $error');
+      AppLog.error('share', error, message: 'تعذر قراءة الملف النصي المشترك');
     }
     return value;
   }

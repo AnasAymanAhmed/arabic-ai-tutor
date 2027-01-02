@@ -569,3 +569,35 @@ forbidden.
   `answerStyle.explanationRule` and the custom instruction, and keeps every
   original offline rule (multiple choice, sentence completion, the image rule).
   No new setting, no change to the global `ExplanationStyle` default.
+
+## In-app black box (task 5)
+
+- `lib/utils/app_log.dart` is the only log: one JSON object per line with the
+  fields `t`, `lvl`, `stage`, `provider`, `msg`, `err`, `stack`, written to
+  `<documents>/logs/zakerly.log`. At 256 KB it rotates to `zakerly.old.log`
+  (two files at most), keeps a 200-entry ring buffer for the screen, buffers the
+  writes and flushes them with `unawaited(AppLog.flush())` plus a flush on
+  `AppLifecycleState.paused`/`detached` (`AppLog.attachLifecycle()`).
+  An unusable documents directory degrades to memory only; nothing in `AppLog`
+  throws. `AppLog.debugSetSink` / `debugSetDirectoryProvider` / `debugReset` are
+  the test seams.
+- Redaction happens before anything leaves the process: `AppLog.redact` masks
+  every shape `ApiKeyParser` understands (`AIza…`, `AQ.…`, `gsk_…`, `sk-…`,
+  `sk-or-…`, `tvly-…`, a UUID and a bare 32-character token) plus the query
+  parameters `key`, `api_key`, `apikey`, `access_token`, `token` and any
+  `Authorization`/`Bearer` value. It is applied to `msg`, `err`, `stack` and
+  `provider`, so `exportText()` can never carry a key.
+- Wired chokepoints only (never inside a streaming or per-token loop):
+  `runZonedGuarded` in `main.dart` (the binding is created inside the zone) with
+  both global handlers, the files that used to `debugPrint` a caught error
+  (`main`, `chat_controller`, `app_storage`, `math_sheet`,
+  `research_background_service`, `offline_ai_service`), the three
+  `ChatController.handleResearchExportAction` failure paths (action + report
+  title), provider key rejection (401/402/403/429), the 90 s stall watchdog and
+  every cross-tier fallback in `ResearchService` — provider name only, never the
+  key.
+- `lib/screens/logs_page.dart` (`سجل الأخطاء`, reachable from the settings tile)
+  lists the entries newest first with time, level chip, stage and message, and
+  offers `نسخ الكل`, a txt share sheet and `مسح السجل` behind a confirmation. The
+  empty state is `لا توجد أخطاء مسجلة حتى الآن.` — Arabic, Cairo, RTL.
+- `print` stays banned; `debugPrint` is gone from `lib/`.
