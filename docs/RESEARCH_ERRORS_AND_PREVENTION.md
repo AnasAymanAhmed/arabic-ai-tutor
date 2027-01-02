@@ -570,6 +570,15 @@ repairs skip `pre`, `code`, `style` and `script` without exception.
   or `class="table-caption"`) and the empty `short-table` wrapper it leaves
   behind, so the reader never meets a framed header with nothing under it.
 
+### Q37 · Internal engine label in the export
+
+* **Detection:** the pipeline's own label — `Engine 4 — 10-pillar autonomous
+  scientific lab` and its variants — anywhere in the export HTML, including the
+  fenced code block where the generated protocol docstring is quoted.
+* **Repair:** delete the label line (or the bare phrase when it sits inside a
+  sentence). The protocol script header no longer emits it either; the sanitiser
+  skips code by design, so the label is removed at the source *and* here.
+
 ## Enforcement matrix
 
 | Rule | Code | Test |
@@ -631,6 +640,7 @@ repairs skip `pre`, `code`, `style` and `script` without exception.
 | Q34 | `ResearchQualityRules` Q34 repair | `Q34: export metadata` |
 | Q35 | `ResearchQualityRules` Q35 repair (inlines the bundled woff2, BLOCK when absent) | `Q35: font resource does not resolve` |
 | Q36 | `ResearchQualityRules._dropEmptyTables`, `_dropEmptyListItems`, `_tableHasDataRows` | `Q36: a header-only table and its caption are dropped` |
+| Q37 | `ResearchQualityRules._dropEngineLabels`, `ExperimentsEngine.buildProtocolScript` header | `Q37: the engine label never survives inside a code block` |
 
 ## Change protocol
 

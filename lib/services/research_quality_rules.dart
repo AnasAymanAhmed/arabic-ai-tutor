@@ -53,6 +53,7 @@ const List<QualityRule> qualityRules = [
   (id: 'Q34', title: 'Export metadata', blocks: true),
   (id: 'Q35', title: 'Font resource does not resolve', blocks: true),
   (id: 'Q36', title: 'Table with a header row and no data rows', blocks: false),
+  (id: 'Q37', title: 'Internal engine label in the export', blocks: false),
 ];
 
 /// The embedded text family the export declares for the body.
@@ -141,6 +142,7 @@ abstract final class ResearchQualityRules {
     output = _repairTableRows(output); // Q18, Q19, Q20
     output = _dropEmptyTables(output); // Q36
     output = _dropEmptyListItems(output); // stray `2.` numbering shell
+    output = _dropEngineLabels(output); // Q37
     output = _guardOrphanHeadings(output); // Q21
     output = _captionFigures(output); // Q22
     output = _normaliseNumbers(output); // Q25
@@ -182,6 +184,7 @@ abstract final class ResearchQualityRules {
     _auditCodeOverflow(html, fail); // Q16
     _auditLongTokens(prose, fail); // Q17
     _auditTables(html, fail); // Q18, Q19, Q20, Q36
+    _auditEngineLabels(html, fail); // Q37
     _auditOrphanHeadings(html, fail); // Q21
     _auditFigures(html, fail); // Q22
     _auditPlaceholders(prose, fail); // Q23
@@ -1504,6 +1507,38 @@ abstract final class ResearchQualityRules {
       output = cleaned;
     }
     return output;
+  }
+
+  // --------------------------------------------------------------------- Q37 --
+
+  /// Internal pipeline labels that must never reach a reader. They usually sit
+  /// inside the generated protocol docstring, so this repair deliberately
+  /// inspects code as well: the label is bookkeeping, not science.
+  static final RegExp _engineLabelPhrase = RegExp(
+    r'(?:engine\s*4\s*[—–-]\s*)?10[\s-]*pillar\s+autonomous\s+'
+    r'scientific\s+lab(?:oratory)?\.?',
+    caseSensitive: false,
+  );
+
+  static final RegExp _engineLabelLine = RegExp(
+    r'^[ \t]*[#>*]*[ \t]*'
+    r'(?:engine\s*4\s*[—–-]\s*)?10[\s-]*pillar\s+autonomous\s+'
+    r'scientific\s+lab(?:oratory)?\.?[ \t]*\n',
+    caseSensitive: false,
+    multiLine: true,
+  );
+
+  static String _dropEngineLabels(String html) => html
+      .replaceAll(_engineLabelLine, '')
+      .replaceAll(_engineLabelPhrase, '');
+
+  static void _auditEngineLabels(
+    String html,
+    void Function(String, String) fail,
+  ) {
+    if (_engineLabelPhrase.hasMatch(html)) {
+      fail('Q37', 'internal engine label leaked into the export');
+    }
   }
 
   static void _auditOrphanHeadings(

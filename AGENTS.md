@@ -618,3 +618,31 @@ forbidden.
   offers `نسخ الكل`, a txt share sheet and `مسح السجل` behind a confirmation. The
   empty state is `لا توجد أخطاء مسجلة حتى الآن.` — Arabic, Cairo, RTL.
 - `print` stays banned; `debugPrint` is gone from `lib/`.
+
+## LUXURY export defects (Q36, Q37, glyph survival)
+
+- `ResearchQualityRules._dropEmptyTables()` backs rule **Q36**: a `<table>` with a
+  header row and no data row (`_tableHasDataRows`) is dropped together with its
+  `Table N …` / `جدول N …` caption and the empty `short-table` wrapper, and
+  `_dropEmptyListItems()` removes the `<ol start="2"><li></li></ol>` shell a lone
+  markdown `2.` produces. Both are formatting repairs of the same writer defect.
+- Rule **Q37** (`_dropEngineLabels`) deletes the pipeline label
+  `Engine 4 — 10-pillar autonomous scientific lab` from the export, including
+  inside `<pre>`/`<code>`: the label used to survive in the quoted protocol
+  docstring because every other text repair skips code by design. The source is
+  fixed too — `ExperimentsEngine.buildProtocolScript()` now opens with
+  `"""Reproducible experiment protocol for the locked contract.`
+- The Q11 repair no longer deletes a non-ASCII code point when the font coverage
+  is unknown (`_coverage.isEmpty`, i.e. the font bundle did not load): that silent
+  strip was the only stage in the export able to erase Greek letters and
+  operators. `_normaliseCharacters` also runs with `skipMath: true`, so a math
+  span's glyphs are never rewritten.
+- `ResearchExportService.resolveReportTitle()` keeps a real topic: the English
+  branch falls back to the Arabic topic instead of `Academic Research Report`,
+  and the non-English branch reads the first H1 before the placeholder.
+  `exportFileName()` drops a trailing `_1`…`_9` duplicate marker from the slug.
+- A resumed run keeps Engine 4's figures: `ResearchService._beginRun({keepFigures})`
+  only clears `PdfExporter.engineFigures` for a full run. A resume
+  (`existingDrafts`/`onlyChapterIndices`) used to wipe the registry while the
+  experiments station never re-ran, so the exported document kept `fig_N.png`
+  markers that resolved to nothing.
