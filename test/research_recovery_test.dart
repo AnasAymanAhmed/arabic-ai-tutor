@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:arabic_ai_tutor/services/pdf_exporter.dart';
 import 'package:arabic_ai_tutor/services/research_service.dart';
 import 'package:arabic_ai_tutor/widgets/message_bubble.dart';
 import 'package:flutter/material.dart';
@@ -413,4 +414,37 @@ void main() {
       expect(action, 'resume-missing');
     },
   );
+
+  test('a resumed run keeps the figures Engine 4 already captured', () async {
+    final client = MockClient(
+      (request) async => _sectionResponse(_chapterOf(request.body) ?? 1),
+    );
+    final service = ResearchService(
+      client: client,
+      chapterTimeout: const Duration(seconds: 2),
+      recoveryChapterTimeout: const Duration(seconds: 2),
+    );
+    addTearDown(service.close);
+    PdfExporter.registerEngineFigures(const {'fig_1.png': 'QUJD'});
+    addTearDown(PdfExporter.clearEngineFigures);
+
+    await service.resumeMissingChapters(
+      prompt: 'Bayesian Time Series Analysis',
+      plan: _plan,
+      path: ResearchPath.academic,
+      depth: ResearchDepth.high,
+      keys: _keys,
+      lockedSources: const [],
+      completedChapters: {
+        for (var chapter = 1; chapter <= 7; chapter++) chapter: chapterStub(chapter),
+      },
+      missingChapters: const [3],
+    );
+
+    expect(
+      PdfExporter.engineFigures,
+      contains('fig_1.png'),
+      reason: 'the experiments station does not re-run for a single chapter',
+    );
+  });
 }
