@@ -3,14 +3,16 @@ import 'dart:typed_data';
 
 import 'package:pdf/widgets.dart' as pw;
 
+import '../constants/engine_figures.dart';
 import 'verification_editor_service.dart';
+import '../utils/html_text.dart';
+import 'research_quality_rules.dart';
 
 /// The publication figures of Engine 4, in caption order.
-const List<String> engineFourFigureNames = [
-  'fig_1_forecast_uncertainty.png',
-  'fig_2_baseline_ablation_bench.png',
-  'fig_3_calibration_residuals.png',
-];
+///
+/// Forwarding alias kept for the existing call sites; the names live in
+/// [EngineFigures].
+const List<String> engineFourFigureNames = EngineFigures.publication;
 
 /// A decoded Python chart ready for the PDF export.
 class PdfFigure {
@@ -20,7 +22,7 @@ class PdfFigure {
   final int width;
   final int height;
 
-  /// The Engine 4 file name (`fig_1_forecast_uncertainty.png`), when known.
+  /// The Engine 4 file name ([EngineFigures.forecastUncertainty]), when known.
   final String name;
 
   const PdfFigure({
@@ -53,7 +55,7 @@ class PdfExporter {
   PdfExporter._();
 
   /// Figures captured by Engine 4 during the current run, keyed by file name.
-  /// Report text keeps `![Caption](fig_1_forecast_uncertainty.png)` markers, so
+  /// Report text keeps `![Caption](<figure name>)` markers, so
   /// the export resolves them back to the base64 PNG the sandbox produced.
   static Map<String, String> _engineFigures = const {};
 
@@ -179,7 +181,7 @@ class PdfExporter {
   }
 
   /// Appends the figures Engine 4 captured to [sectionText] as resolvable
-  /// markers (`![caption](fig_1_forecast_uncertainty.png)`), right below the
+  /// markers (`![caption](<figure name>)`), right below the
   /// simulation code and its results, so both the standard and the luxury
   /// template embed the real PNGs. Markers the writer already emitted are kept
   /// as they are and never duplicated.
@@ -241,15 +243,15 @@ class PdfExporter {
   /// The publication caption of one Engine 4 figure file.
   static String figureCaption(String name, {bool isEnglish = true}) {
     switch (name) {
-      case 'fig_1_forecast_uncertainty.png':
+      case EngineFigures.forecastUncertainty:
         return isEnglish
             ? 'Forecast with uncertainty (95% band, SEED = 42)'
             : 'التوقع مع نطاق عدم اليقين (95%، SEED = 42)';
-      case 'fig_2_baseline_ablation_bench.png':
+      case EngineFigures.baselineAblation:
         return isEnglish
             ? 'Locked baselines vs ablation variants (test RMSE)'
             : 'النماذج المرجعية المقفلة مقابل متغيرات الاستئصال (RMSE)';
-      case 'fig_3_calibration_residuals.png':
+      case EngineFigures.calibrationResiduals:
         return isEnglish
             ? 'Calibration and residuals of the proposed model'
             : 'المعايرة والبواقي للنموذج المقترح';
@@ -298,9 +300,9 @@ class PdfExporter {
           : altText;
       final block =
           '<figure class="chart-figure">'
-          '<img src="$dataUri" alt="${_escape(caption)}" '
+          '<img src="$dataUri" alt="${escapeHtmlText(caption)}" '
           'style="width:100%;max-width:16cm;height:auto;" />'
-          '<figcaption>$label: ${_escape(caption)}</figcaption>'
+          '<figcaption>$label: ${escapeHtmlText(caption)}</figcaption>'
           '</figure>';
       output = output.replaceFirst(match.group(0)!, block);
     }
@@ -342,10 +344,33 @@ class PdfExporter {
 
   /// Injects the math font rule into the document head (and makes it the first
   /// family of the body stack).
-  static String injectMathFont(String html, {Uint8List? fontBytes}) {
+  static String injectMathFont(String html, {Uint8List? fontBytes}) =>
+      injectEmbeddedFonts(html, mathFontBytes: fontBytes);
+
+  /// Embeds the text, bold and math fonts as base64 `@font-face` rules (Q12).
+  /// The HTML engine the PDF renders with cannot see Flutter assets, so an
+  /// unembedded family silently falls back to a device font — disconnected
+  /// Arabic letters, tofu boxes and lost accents.
+  static String injectEmbeddedFonts(
+    String html, {
+    Uint8List? textFontBytes,
+    Uint8List? boldFontBytes,
+    Uint8List? mathFontBytes,
+  }) {
     if (html.isEmpty) return html;
-    final rule = mathFontFaceCss(fontBytes: fontBytes);
-    final style = '<style>\n$rule\n</style>';
+    ResearchQualityRules.registerFontBytes(
+      text: textFontBytes,
+      bold: boldFontBytes,
+      math: mathFontBytes,
+    );
+    final rules = StringBuffer();
+    final embedded = ResearchQualityRules.fontFaceCss();
+    if (embedded.isNotEmpty) {
+      rules.writeln(embedded);
+    } else {
+      rules.writeln(mathFontFaceCss(fontBytes: mathFontBytes));
+    }
+    final style = '<style>\n$rules</style>';
     if (html.contains('</head>')) {
       return html.replaceFirst('</head>', '  $style\n</head>');
     }
@@ -378,12 +403,8 @@ class PdfExporter {
     );
   }
 
-  static String _escape(String value) => value
-      .replaceAll('&', '&amp;')
-      .replaceAll('<', '&lt;')
-      .replaceAll('>', '&gt;')
-      .replaceAll('"', '&quot;');
-
+  // Kept local: unlike decodeHtmlEntities it has no &apos;/&nbsp; and
+  // decodes &amp; first, which the figure captions rely on.
   static String _decodeEntities(String value) => value
       .replaceAll('&quot;', '"')
       .replaceAll('&#39;', "'")

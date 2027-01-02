@@ -502,6 +502,8 @@ class VerificationEditorService {
     return false;
   }
 
+  // Kept local: returns the first Latin/Greek letter, unlike
+  // stripSymbolDecorations which returns the whole base.
   static String _baseSymbol(String token) {
     final cleaned = token.replaceAll(RegExp(r'[${}\\]'), '').trim();
     if (cleaned.isEmpty) return '';

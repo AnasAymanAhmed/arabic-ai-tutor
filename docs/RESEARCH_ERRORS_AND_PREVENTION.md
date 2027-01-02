@@ -408,6 +408,160 @@ responding" dialog on the first tap of **PDF قياسي** / **PDF فاخر**.
 
 ---
 
+## Part 3 — Quality rules (Q1–Q34)
+
+Part 3 is the typographic and metadata contract of the rendered export. Every
+rule is enforced by `ResearchQualityRules` (called from
+`ResearchErrorRegistry.enforceDocument()` and `audit()`), so it runs inside
+`healUntilClean()` before a single byte is written and again on the Word HTML.
+A rule is either a **deterministic repair** or a **BLOCK**: a BLOCK has no
+rewrite, the violation is recorded in `ResearchErrorRegistry.lastReport` for the
+developer and the document is never silently morphed into something else. Text
+repairs skip `pre`, `code`, `style` and `script` without exception.
+### Q1 · Unrendered inline math
+
+* **Detection:** inline math still wrapped in `$…$` inside a text node.
+* **Repair:** convert to `.math` span, strip the `$`.
+### Q2 · Unrendered LaTeX delimiters
+
+* **Detection:** literal `\(…\)` or `\[…\]` in the output.
+* **Repair:** same as Q1, the delimiters become the span.
+### Q3 · Raw LaTeX commands in prose
+
+* **Detection:** `\frac` `\mathrm` `\text` `\cite` `\ref` `\label` `\begin` outside math.
+* **Repair:** unwrap and drop the command, keep its argument.
+### Q4 · Unbalanced LaTeX delimiters
+
+* **Detection:** odd `$` count per paragraph, `{`/`}` mismatch inside a math span.
+* **Repair:** drop the stray delimiter.
+### Q5 · Double-escaped entities
+
+* **Detection:** `&amp;amp;` `&amp;lt;` `&amp;nbsp;`.
+* **Repair:** unescape one level until stable.
+### Q6 · Mojibake text
+
+* **Detection:** `â€™` `Ã©` `Â°` `Ã¨` `â€œ`.
+* **Repair:** reverse the UTF-8-as-Latin-1 decode.
+### Q7 · Leaked Markdown markers
+
+* **Detection:** `**` `__` `##` ``` ``` ``` `>` at line start outside `pre`.
+* **Repair:** strip the marker, keep the text.
+### Q8 · Punctuation glyph absent from the font
+
+* **Detection:** curly quotes or dashes with no glyph.
+* **Repair:** normalise to ASCII.
+### Q9 · Unicode minus and dashes in numbers
+
+* **Detection:** U+2212 or an en/em dash inside a number or a table cell.
+* **Repair:** replace with `-`.
+### Q10 · Invisible characters
+
+* **Detection:** U+00A0, U+200B–U+200D, U+2060, U+FEFF, U+00AD.
+* **Repair:** remove.
+### Q11 · Missing glyph coverage
+
+* **Detection:** the character audit finds an uncovered code point.
+* **Repair:** the repair chain from 2C: safe equivalent, else fallback family, else strip and record.
+### Q12 · Body font not embedded
+
+* **Detection:** no `@font-face` for the family the body stack uses.
+* **Repair:** inject it, BLOCK when the bytes are missing.
+### Q13 · Math span without the math font
+
+* **Detection:** the computed family of `.math`/`.frac`/`.katex` lacks the embedded math family.
+* **Repair:** rewrite that element's style.
+### Q14 · Network resource in the export
+
+* **Detection:** any `http`/`https` `src` or `href` on a resource tag, or a remote `@import`.
+* **Repair:** BLOCK.
+### Q15 · Math not rendered before capture
+
+* **Detection:** a `.math` span still holding backslash commands, or the readiness flag unset.
+* **Repair:** BLOCK and re-render.
+### Q16 · Code block overflow
+
+* **Detection:** a `pre` line wider than the printable width.
+* **Repair:** `white-space: pre-wrap` plus `word-break: break-word`.
+### Q17 · Unbreakable long token
+
+* **Detection:** a single token over 40 chars (URL, DOI, hash).
+* **Repair:** wrap in `span.ref-url` with `word-break: break-all`.
+### Q18 · Table row width mismatch
+
+* **Detection:** a `tr` whose cell count differs from the widest row.
+* **Repair:** pad, or merge the extra cells into the last one.
+### Q19 · Block content inside a table cell
+
+* **Detection:** `p`, `ul`, `div` or a fence inside a `td`.
+* **Repair:** unwrap to inline.
+### Q20 · Table without a repeating header
+
+* **Detection:** a table over 12 rows with no `thead`.
+* **Repair:** move the first row into `thead`.
+### Q21 · Orphan heading
+
+* **Detection:** a heading as the last element of a page container or right before a page break.
+* **Repair:** `page-break-after: avoid`.
+### Q22 · Figure separated from its caption
+
+* **Detection:** a `figure` with a missing, empty or misplaced `figcaption`.
+* **Repair:** move or recreate the caption inside the figure.
+### Q23 · Placeholder tokens
+
+* **Detection:** `TBD` `TODO` `FIXME` `[[cite]]` `[[ref]]` `%s` `%d`.
+* **Repair:** BLOCK.
+### Q24 · Null and NaN statistics
+
+* **Detection:** `NaN` `Inf` `Infinity` `None` `null` `undefined` `-0.0` printed as a value.
+* **Repair:** BLOCK.
+### Q25 · Number formatting
+
+* **Detection:** `p = 0.00000`, a decimal comma, a percentage over 100.
+* **Repair:** normalise, BLOCK on impossible p values.
+### Q26 · Duplicate consecutive paragraphs
+
+* **Detection:** two adjacent paragraphs with a similarity over 0.9.
+* **Repair:** drop the second.
+### Q27 · Repeated sentence inside one paragraph
+
+* **Detection:** the same sentence of 40+ chars three times.
+* **Repair:** keep the first occurrence.
+### Q28 · Heading hierarchy jump
+
+* **Detection:** `h2` followed directly by `h4`, or a heading deeper than `h6`.
+* **Repair:** re-base onto the parent.
+### Q29 · TOC mismatch
+
+* **Detection:** a TOC entry with no heading, or a heading missing from the TOC.
+* **Repair:** rebuild the TOC from the final headings.
+### Q30 · Reference numbering
+
+* **Detection:** gaps, non-sequential numbers, Markdown markers inside the bibliography.
+* **Repair:** renumber 1..k and strip the markers.
+### Q31 · Truncated sentence at a chapter end
+
+* **Detection:** the last text block ends with a dangling connector or an opening parenthesis.
+* **Repair:** BLOCK.
+### Q32 · Leaked HTML tags as text
+
+* **Detection:** escaped `br`, `p`, `nbsp` rendered as literal text.
+* **Repair:** unescape and re-parse.
+### Q33 · Duplicate title in the body
+
+* **Detection:** the document title repeated as the first body heading.
+* **Repair:** drop the duplicate.
+### Q34 · Export metadata
+
+* **Detection:** missing document title, or a page size that is not A4 (A4 landscape for slides).
+* **Repair:** set it, BLOCK on a mismatch.
+### Q35 · Font resource does not resolve
+
+* **Detection:** an `@font-face` `src` or any `url(…)` in the export HTML that is neither inlined (`data:`) nor a face bundled under `assets/katex/fonts/`.
+* **Repair:** inline the bundled woff2 as a base64 `data:` source (the bundled
+  KaTeX stylesheet references `url(fonts/KaTeX_*.woff2)` and the renderer cannot
+  see the Flutter bundle, so `KaTeX_Main` used to fall back to a device serif);
+  BLOCK when the bytes are missing.
+
 ## Enforcement matrix
 
 | Rule | Code | Test |
@@ -433,6 +587,41 @@ responding" dialog on the first tap of **PDF قياسي** / **PDF فاخر**.
 | P10 | `ResearchExportService._parseReferenceEntries`, `_remapCitations`, `_collapseDuplicateReferences` | `a DOI duplicate collapses into one entry and keeps the citation` |
 | P11 | `ResearchText.composeLatinDiacritics`, `_repairDiacritics`, `_auditDiacritics` | `a decomposed Levy keeps its accent` |
 | P12 | `ResearchPdfTemplate` body stack, `_auditTextFontPrecedence`, `_repairTextFontPrecedence` | `the math font never shadows the text font` |
+| Q1 | `ResearchQualityRules` Q1 repair | `Q1: unrendered inline math` |
+| Q2 | `ResearchQualityRules` Q2 repair | `Q2: unrendered latex delimiters` |
+| Q3 | `ResearchQualityRules` Q3 repair | `Q3: raw latex commands in prose` |
+| Q4 | `ResearchQualityRules` Q4 repair | `Q4: unbalanced latex delimiters` |
+| Q5 | `ResearchQualityRules` Q5 repair | `Q5: double-escaped entities` |
+| Q6 | `ResearchQualityRules` Q6 repair | `Q6: mojibake text` |
+| Q7 | `ResearchQualityRules` Q7 repair | `Q7: leaked markdown markers` |
+| Q8 | `ResearchQualityRules` Q8 repair | `Q8: punctuation glyph absent from the font` |
+| Q9 | `ResearchQualityRules` Q9 repair | `Q9: unicode minus and dashes in numbers` |
+| Q10 | `ResearchQualityRules` Q10 repair | `Q10: invisible characters` |
+| Q11 | `ResearchQualityRules` Q11 repair | `Q11: missing glyph coverage` |
+| Q12 | `ResearchQualityRules` Q12 repair | `Q12: body font not embedded` |
+| Q13 | `ResearchQualityRules` Q13 repair | `Q13: math span without the math font` |
+| Q14 | `ResearchQualityRules` Q14 repair | `Q14: network resource in the export` |
+| Q15 | `ResearchQualityRules` Q15 repair | `Q15: math not rendered before capture` |
+| Q16 | `ResearchQualityRules` Q16 repair | `Q16: code block overflow` |
+| Q17 | `ResearchQualityRules` Q17 repair | `Q17: unbreakable long token` |
+| Q18 | `ResearchQualityRules` Q18 repair | `Q18: table row width mismatch` |
+| Q19 | `ResearchQualityRules` Q19 repair | `Q19: block content inside a table cell` |
+| Q20 | `ResearchQualityRules` Q20 repair | `Q20: table without a repeating header` |
+| Q21 | `ResearchQualityRules` Q21 repair | `Q21: orphan heading` |
+| Q22 | `ResearchQualityRules` Q22 repair | `Q22: figure separated from its caption` |
+| Q23 | `ResearchQualityRules` Q23 repair | `Q23: placeholder tokens` |
+| Q24 | `ResearchQualityRules` Q24 repair | `Q24: null and nan statistics` |
+| Q25 | `ResearchQualityRules` Q25 repair | `Q25: number formatting` |
+| Q26 | `ResearchQualityRules` Q26 repair | `Q26: duplicate consecutive paragraphs` |
+| Q27 | `ResearchQualityRules` Q27 repair | `Q27: repeated sentence inside one paragraph` |
+| Q28 | `ResearchQualityRules` Q28 repair | `Q28: heading hierarchy jump` |
+| Q29 | `ResearchQualityRules` Q29 repair | `Q29: toc mismatch` |
+| Q30 | `ResearchQualityRules` Q30 repair | `Q30: reference numbering` |
+| Q31 | `ResearchQualityRules` Q31 repair | `Q31: truncated sentence at a chapter end` |
+| Q32 | `ResearchQualityRules` Q32 repair | `Q32: leaked html tags as text` |
+| Q33 | `ResearchQualityRules` Q33 repair | `Q33: duplicate title in the body` |
+| Q34 | `ResearchQualityRules` Q34 repair | `Q34: export metadata` |
+| Q35 | `ResearchQualityRules` Q35 repair (inlines the bundled woff2, BLOCK when absent) | `Q35: font resource does not resolve` |
 
 ## Change protocol
 

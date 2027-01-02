@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../models/chat_attachment.dart';
 import '../../services/ai_service.dart';
+import '../../utils/app_log.dart';
 
 /// ورقة حل الماث: الإعدادات + التوليد + شكل الكراسة + تصدير صورة PNG.
 /// كل ما يخص الورقة معزول في هذا الملف حتى لا تتأثر باقي شاشات التطبيق بأي تعديل.
@@ -339,7 +340,7 @@ class MathSheetSettingsStore {
         );
       }
     } catch (error) {
-      debugPrint('تعذر قراءة إعدادات ورقة الماث: $error');
+      AppLog.error('math-sheet', error, message: 'تعذر قراءة إعدادات ورقة الماث');
     }
     return const MathSheetSettings();
   }
@@ -407,7 +408,7 @@ class MathSolution {
           );
         }
       } catch (error) {
-        debugPrint('تعذر تحليل JSON ورقة الماث: $error');
+        AppLog.error('math-sheet', error, message: 'تعذر تحليل JSON ورقة الماث');
       }
     }
     return MathSolution._fromPlainText(raw);

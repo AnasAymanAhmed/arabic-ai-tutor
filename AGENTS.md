@@ -423,3 +423,198 @@ fails on drift).
   (`\theta` → `0`). `_auditTextFontPrecedence()` /
   `_repairTextFontPrecedence()` enforce it; `AcademicHighAppendix._cell()` folds
   accents and truncates on runes so a slug never splits a surrogate pair.
+
+## Single source of truth (task 1)
+
+Four files own values that used to be re-typed across the pipeline. A literal
+reintroduced anywhere else under `lib/` fails
+`test/single_source_of_truth_test.dart`, which reads every file on disk:
+
+- `lib/constants/engine_figures.dart` — `EngineFigures` holds the three Engine 4
+  publication figure names (`forecastUncertainty`, `baselineAblation`,
+  `calibrationResiduals`) and the ordered `publication` list. The old top-level
+  names `publicationFigureNames` (python runner) and `engineFourFigureNames`
+  (PDF exporter) survive as forwarding aliases; the raw literals in
+  `ExperimentsEngine.captionFor()` are gone.
+- `lib/models/research_export_action.dart` — `ResearchExportAction` holds one
+  static const per research-card action id (`editPlan` … `shareFile`), used by
+  `main.dart`, `ChatController` and `MessageBubble`.
+- `lib/constants/research_limits.dart` — `ResearchLimits` owns every shared
+  wall-clock limit, `maxOutputTokens` (8192) and `seed` (42). The former
+  declarations forward to it: `ResearchService.defaultChapterTimeout` /
+  `generationTimeout` / `stallWatchdog` / `selfHealing*` / `maxOutputTokens`,
+  `MathFormalismValidator.timeout` / `maxTokens`, `MathematicsEngine.timeout`,
+  `ResearchIrCompiler.maxTokens`, `OfflineAiService._opTimeout`,
+  `PythonRunnerService.timeout`, the Tavily 45 s request, and
+  `ExperimentsEngine.timeout` / `executionTimeout`. `offlineOpTimeout` is a
+  separate member on purpose: same 45 s wall, a different operation.
+- `lib/utils/html_text.dart` — `decodeHtmlEntities`, `escapeHtmlText`,
+  `countWords`, `htmlCellText`, `truncateText`; `lib/utils/math_symbols.dart` —
+  `stripSymbolDecorations`. Copies that genuinely differ were **not** merged and
+  carry a `// Kept local:` line naming the difference (PDF exporter and registry
+  entity decoders, registry escape, audit cell, the verification-engine and
+  mathematics-engine `_baseSymbol`, both `_normalize`/`_clean`/`_xmlText` pairs).
+
+## Quality rules Q1–Q34, embedded fonts and the math readiness gate (task 2)
+
+`lib/services/research_quality_rules.dart` is the executable form of the Q rules
+and `docs/RESEARCH_ERRORS_AND_PREVENTION.md` Part 3 is their specification
+(`### Qn - Title` headings, same ids, same order; the test suite parses them).
+Every rule is either a deterministic repair or a BLOCK — a warn-only rule is
+forbidden.
+
+- `ResearchQualityRules.repair(html)` then `audit(html, fail)` run inside
+  `ResearchErrorRegistry.healUntilClean()` (before any bytes are written) and
+  again in `buildWordHtml()`. Both skip `<pre>`, `<code>`, `<style>` and
+  `<script>` so no text rule can match code, CSS or the capture script.
+- Math: `ResearchQualityRules.renderInlineMath(markdown)` converts `$…$`,
+  `\(…\)` and `\[…\]` into `.math` spans *before* the E5 sanitiser strips stray
+  `$` (Q1/Q2); `_augmentMathDelimiters` adds the delimiters the runtime script
+  needs (Q15); `_wrapNonLatinInMath` switches an Arabic/CJK run inside a math
+  span back to the text family (Q13/R3).
+- Characters: `lib/services/research_character_audit.dart` parses the cmap
+  (formats 4 and 12) of the bundled TTFs and reports every code point without a
+  glyph; `ResearchQualityRules._normaliseCharacters` applies the safe
+  replacements (U+2212, curly quotes, dashes, NBSP, ZWSP, soft hyphen) and Q10
+  characters are dropped, never forwarded.
+- Fonts: `ResearchPdfTemplate.registerEmbeddedTextFonts()` /
+  `registerEmbeddedMathFont()` / `registerKatex()` are registries filled from
+  `assets/fonts/` and `assets/katex/` at export time (no Flutter asset lookup
+  inside the renderer). The embedded text family
+  (`ResearchQualityRules.embeddedTextFamily`) leads every body, table and
+  heading stack; `'NotoSansMath'` is declared only on `.math`, `.frac`,
+  `.katex`. A missing text font is a **BLOCK** (Q12), never a bare family.
+- KaTeX is bundled (`assets/katex/`), inlined into the export HTML and never
+  fetched from a CDN (Q14: any `http`/`https` resource is a BLOCK). The capture
+  gate is the synchronous `data-math-ready` attribute set by
+  `ResearchPdfTemplate.luxuryMathBootstrap()`, awaited before any screenshot
+  (Q15); `_wrapHtmlDocument` only emits it when the body carries a math span.
+- The 20 woff2 faces `katex.min.css` references through `url(fonts/…)` ship
+  under `assets/katex/fonts/` (~300 KB, `ResearchPdfTemplate.katexFontFiles`).
+  `ResearchPdfTemplate.katexCssWithEmbeddedFonts()` rewrites each `@font-face`
+  `src` to `url(data:font/woff2;base64,…)` because the renderer is an HTML
+  engine and cannot read the Flutter bundle; a face whose bytes are missing is
+  dropped rather than shipped as a dangling `url()`. Without this the CSS fell
+  back to a device serif for `KaTeX_Main`, so the luxury math printed with
+  substitute glyphs and wrong metrics. `.katex` therefore keeps `KaTeX_Main`
+  first (`'NotoSansMath'` only behind it as coverage fallback); `.math`,
+  `.frac` and `.math-callout` stay on the embedded math family.
+- Q35 (`Font resource does not resolve`) audits every `@font-face` `src` and
+  every `url(…)` outside `<script>`/`<pre>`/`<code>`: anything that is not
+  `data:` (or a `#` fragment) is a **BLOCK**, and `ResearchQualityRules.repair`
+  inlines it from the registered bundle first. The `src:` declaration is
+  delimited at parenthesis depth zero, because a base64 payload carries its own
+  `;` and the fallback chain carries commas.
+- Tests: `test/research_errors_registry_test.dart` (one case per rule),
+  `test/character_coverage_audit_test.dart` (bundled fonts),
+  `test/export_font_embedding_test.dart` (base64 `@font-face` in both sheets,
+  no network resource, embedded family first, every KaTeX face inlined and the
+  `.katex` rule keeping `KaTeX_Main`) and the end-to-end Q1/Q6/Q21/Q31 case in
+  `test/proactive_pdf_guard_test.dart`.
+
+## Live-run signal, interrupted runs and the per-chapter retry (task 3)
+
+- `researchIsRunning` (bool on the message map) is the **only** live-run signal
+  the UI trusts; `researchStatus` is a display label and may be stale after a
+  restart. A message without the flag counts as stopped. It is set `true` in
+  every start path (`sendMessage`'s research message, `executeResearchPlan`,
+  `resumeMissingChapters`, `retrySingleChapter`, `extendResearchEvidence`) and
+  `false` in every terminal path — success, partial, failure and the recovery
+  path all run through `_endBackgroundResearch(message)`, which clears the flag
+  in its `finally`; `cancelResearch` and `stopResearch` clear it explicitly.
+- `ChatController.normaliseInterruptedRuns()` runs at the end of `initialize()`
+  and again from `setActiveChat()`, i.e. once the sessions and the active chat
+  are loaded and before the first research card renders. For every research
+  message still flagged running that no live run owns (`_isLiveResearch`: the
+  controller is generating, or `ResearchBackgroundService.activeRun` matches the
+  `researchRunId`) it sets the flag false, clears `researchStatus`, turns
+  `researchPhase: writing` into `interrupted`, stamps `researchFinishedAt` when
+  missing and rewrites `researchRecovery.missingChapters` from the chapter
+  states (`_unfinishedChapterNumbers`: neither `done` nor `review`). It is
+  idempotent and persists each touched session once through the best-effort
+  `_persistChat()`.
+- `message_bubble._researchRunning` reads the flag only; `_recoveryMissingChapters()`
+  no longer bails on a status string and returns `researchRecovery.missingChapters`
+  when non-empty, else the chapters whose status is neither done nor review
+  (statuses: done, queued, missing, failed).
+- Per-chapter retry: `ResearchProgressTracker` renders a refresh icon
+  (`ValueKey('retry-chapter-<n>')`) on every chapter row that is not `done` and
+  only while the run is not live; it emits `retry-chapter:<n>` via
+  `onRetryChapter` → `onResearchAction` (`ResearchExportAction.retryChapter`).
+  `main.dart` parses it (`retryChapterNumber`), confirms with
+  «إعادة كتابة الفصل N؟» and calls
+  `ChatController.retrySingleChapter(message, n)`, which reuses
+  `ResearchService.resumeMissingChapters(onlyChapterIndices: {n - 1},
+  completedChapters: recovery.completedChapters)`, keeps every other chapter
+  untouched, then re-runs the editor and the PDF export. There is still exactly
+  one engine card and one engine strip.
+
+## On-device model: budget, memory, fuse and cold start (task 4)
+
+- STEP 0: `flutter_edge_ai`'s `InferenceChat.maxTokens` is the **total session
+  budget**, not the reply budget (`currentTokens` counts prompt + history +
+  reply, `maxTokens - tokenBuffer` is the trim threshold and the engine refuses
+  the turn when the prompt alone would not fit). `OfflineAiService` therefore
+  asks for `sessionTokensFor(prompt, userText)` =
+  `promptTokens + 2048 + 256`, rounded up to a 1024-token bucket and clamped to
+  `_maxSessionTokens = 8192` — the bucket keeps a slightly longer prompt from
+  reloading the model. The old 768/1536/2048 ladder chosen from
+  `userText.length` is gone: one generous budget serves every turn.
+- Repetition fuse: `OfflineAiService.trimDegeneration(text)` is a pure helper
+  (same line / sentence of 40+ chars three times, the same 3..40-char token ten
+  times in a row, two 40+-char lines alternating A,B,A,B,A,B). The streaming
+  loop calls it only after 20+ new characters arrived, looks at the last 1200
+  characters, yields the text up to the first occurrence of the repeated unit
+  and stops — it never throws and never appends an error.
+- Two-turn offline memory: `ChatHistory.forModel` (offline branch) and
+  `AiService._offlineLastTurnContext` carry the previous **two** exchanges —
+  400 characters per question, 600 per answer, 1600 for the whole block, each
+  trimmed from the middle with `…` (`ChatHistory.trimMiddle`). An errored
+  answer ends the chain. The block stays in the system prompt because the
+  session is closed after every turn.
+- Long pastes: `AiService.boundOfflinePrompt` keeps up to 3000 characters
+  unchanged; above that it keeps the first 2500 and the last 500 with `…`
+  between them. The online limits are untouched.
+- Cold start: `OfflineAiService._coldStartTimeout = 120 s` covers `installModel`
+  and `getActiveModel` only while the model is not installed
+  (`_installedModelId == null || _installedModelPath != modelPath`); a warm load,
+  `openSession` and `addQueryChunk` keep the 45 s `_opTimeout`. The timeout
+  message reports the duration that actually elapsed (`_timedOutAfter`), and
+  nothing silently retries the whole generation.
+- The offline prompt now obeys the settings: `AiService.buildOfflineSystemPrompt`
+  (pure, testable) appends `answerStyle.languageRule(general: true)`,
+  `answerStyle.explanationRule` and the custom instruction, and keeps every
+  original offline rule (multiple choice, sentence completion, the image rule).
+  No new setting, no change to the global `ExplanationStyle` default.
+
+## In-app black box (task 5)
+
+- `lib/utils/app_log.dart` is the only log: one JSON object per line with the
+  fields `t`, `lvl`, `stage`, `provider`, `msg`, `err`, `stack`, written to
+  `<documents>/logs/zakerly.log`. At 256 KB it rotates to `zakerly.old.log`
+  (two files at most), keeps a 200-entry ring buffer for the screen, buffers the
+  writes and flushes them with `unawaited(AppLog.flush())` plus a flush on
+  `AppLifecycleState.paused`/`detached` (`AppLog.attachLifecycle()`).
+  An unusable documents directory degrades to memory only; nothing in `AppLog`
+  throws. `AppLog.debugSetSink` / `debugSetDirectoryProvider` / `debugReset` are
+  the test seams.
+- Redaction happens before anything leaves the process: `AppLog.redact` masks
+  every shape `ApiKeyParser` understands (`AIza…`, `AQ.…`, `gsk_…`, `sk-…`,
+  `sk-or-…`, `tvly-…`, a UUID and a bare 32-character token) plus the query
+  parameters `key`, `api_key`, `apikey`, `access_token`, `token` and any
+  `Authorization`/`Bearer` value. It is applied to `msg`, `err`, `stack` and
+  `provider`, so `exportText()` can never carry a key.
+- Wired chokepoints only (never inside a streaming or per-token loop):
+  `runZonedGuarded` in `main.dart` (the binding is created inside the zone) with
+  both global handlers, the files that used to `debugPrint` a caught error
+  (`main`, `chat_controller`, `app_storage`, `math_sheet`,
+  `research_background_service`, `offline_ai_service`), the three
+  `ChatController.handleResearchExportAction` failure paths (action + report
+  title), provider key rejection (401/402/403/429), the 90 s stall watchdog and
+  every cross-tier fallback in `ResearchService` — provider name only, never the
+  key.
+- `lib/screens/logs_page.dart` (`سجل الأخطاء`, reachable from the settings tile)
+  lists the entries newest first with time, level chip, stage and message, and
+  offers `نسخ الكل`, a txt share sheet and `مسح السجل` behind a confirmation. The
+  empty state is `لا توجد أخطاء مسجلة حتى الآن.` — Arabic, Cairo, RTL.
+- `print` stays banned; `debugPrint` is gone from `lib/`.

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'models/chat_attachment.dart';
 import 'models/curriculum_subject.dart';
+import 'models/research_export_action.dart';
 import 'models/research_pdf_style.dart';
 import 'models/skill.dart';
 import 'controllers/chat_controller.dart';
@@ -19,28 +20,43 @@ import 'widgets/chat_drawer.dart';
 import 'widgets/welcome_view.dart';
 import 'widgets/chat_input.dart';
 import 'widgets/integrity_warning_dialog.dart';
+import 'utils/app_log.dart';
 import 'utils/responsive_layout.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 
 void main() {
-  WidgetsFlutterBinding.ensureInitialized();
-  FlutterError.onError = (details) {
-    FlutterError.presentError(details);
-    debugPrint('واجهة التطبيق واجهت خطأ غير متوقع: ${details.exception}');
-  };
-  PlatformDispatcher.instance.onError = (error, stack) {
-    debugPrint('التطبيق واجه خطأ غير متوقع: $error\n$stack');
-    return true;
-  };
-  // Cairo assets are bundled so font loading never needs a network connection.
-  LicenseRegistry.addLicense(() async* {
-    final license = await rootBundle.loadString('assets/fonts/OFL.txt');
-    yield LicenseEntryWithLineBreaks(['Cairo'], license);
-  });
-  // Silent startup janitor: any zakerly_ws_* folder a crashed run left behind
-  // is deleted here, two hours after its last write, with no user action.
-  unawaited(ResearchWorkspaceService.runStartupJanitor());
-  runApp(const ArabicTutorApp());
+  // Everything below, binding included, runs inside the zone that records
+  // uncaught asynchronous errors into the in-app log.
+  runZonedGuarded(
+    () {
+      WidgetsFlutterBinding.ensureInitialized();
+      AppLog.attachLifecycle();
+      FlutterError.onError = (details) {
+        FlutterError.presentError(details);
+        AppLog.error(
+          'ui',
+          details.exception,
+          stack: details.stack,
+          message: details.exceptionAsString(),
+        );
+      };
+      PlatformDispatcher.instance.onError = (error, stack) {
+        AppLog.error('platform', error, stack: stack);
+        return true;
+      };
+      // Cairo assets are bundled so font loading never needs a network connection.
+      LicenseRegistry.addLicense(() async* {
+        final license = await rootBundle.loadString('assets/fonts/OFL.txt');
+        yield LicenseEntryWithLineBreaks(['Cairo'], license);
+      });
+      // Silent startup janitor: any zakerly_ws_* folder a crashed run left
+      // behind is deleted here, two hours after its last write, with no user
+      // action.
+      unawaited(ResearchWorkspaceService.runStartupJanitor());
+      runApp(const ArabicTutorApp());
+    },
+    (error, stack) => AppLog.error('zone', error, stack: stack),
+  );
 }
 
 class ArabicTutorApp extends StatefulWidget {
@@ -72,7 +88,11 @@ class _ArabicTutorAppState extends State<ArabicTutorApp> {
             if (mounted) setState(() => isDark = cfg['isDark'] ?? true);
           })
           .catchError((Object error) {
-            debugPrint('تعذر تحميل إعدادات المظهر: $error');
+            AppLog.error(
+              'theme',
+              error,
+              message: 'تعذر تحميل إعدادات المظهر',
+            );
           }),
     );
   }
@@ -240,7 +260,7 @@ class _ChatScreenState extends State<ChatScreen> {
         }
       },
           onError: (Object error) =>
-              debugPrint('تعذر استقبال المشاركة: $error'),
+              AppLog.error('share', error, message: 'تعذر استقبال المشاركة'),
     );
     unawaited(_loadInitialSharedMedia());
   }
@@ -298,7 +318,7 @@ class _ChatScreenState extends State<ChatScreen> {
       await _handleSharedMedia(initialMedia);
       await ReceiveSharingIntent.instance.reset();
     } catch (error) {
-      debugPrint('تعذر تحميل المشاركة عند بدء التطبيق: $error');
+      AppLog.error('share', error, message: 'تعذر تحميل المشاركة عند بدء التطبيق');
     } finally {
       final initialKeys = initialMedia.map(_shareKey).toSet();
       _initialShareHandled = true;
@@ -362,7 +382,7 @@ class _ChatScreenState extends State<ChatScreen> {
     try {
       if (await file.exists()) return await file.readAsString();
     } on FileSystemException catch (error) {
-      debugPrint('تعذر قراءة الملف النصي المشترك: $error');
+      AppLog.error('share', error, message: 'تعذر قراءة الملف النصي المشترك');
     }
     return value;
   }
@@ -543,6 +563,42 @@ class _ChatScreenState extends State<ChatScreen> {
         },
       );
 
+  Future<void> _retrySingleChapter(
+    Map<String, dynamic> message,
+    int chapterNumber,
+  ) async {
+    if (!mounted) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('إعادة كتابة الفصل $chapterNumber؟'),
+        content: const Text(
+          'سيُعاد توليد هذا الفصل وحده، وتبقى بقية الفصول كما هي تماماً. '
+          'بعد الانتهاء يُحدَّث التقرير ويُصدَّر ملف PDF جديد.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('إعادة الكتابة'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await _chatController.retrySingleChapter(
+      message,
+      chapterNumber,
+      showMessage: (text) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+      },
+    );
+  }
+
   Future<void> _resumeMissingChapters(Map<String, dynamic> message) =>
       _chatController.resumeMissingChapters(
         message,
@@ -559,39 +615,44 @@ class _ChatScreenState extends State<ChatScreen> {
     String action,
     Map<String, dynamic> message,
   ) async {
-    if (action == 'edit-plan') {
+    final retryChapter = ResearchExportAction.retryChapterNumber(action);
+    if (retryChapter != null) {
+      unawaited(_retrySingleChapter(message, retryChapter));
+      return;
+    }
+    if (action == ResearchExportAction.editPlan) {
       unawaited(_editResearchPlan(message));
       return;
     }
-    if (action == 'execute-plan' || action == 'approve-plan') {
+    if (action == ResearchExportAction.executePlan || action == ResearchExportAction.approvePlan) {
       unawaited(_executeResearchPlan(message));
       return;
     }
-    if (action == 'stop-research') {
+    if (action == ResearchExportAction.stopResearch) {
       unawaited(_chatController.stopResearch(message));
       return;
     }
-    if (action == 'resume-missing') {
+    if (action == ResearchExportAction.resumeMissing) {
       unawaited(_resumeMissingChapters(message));
       return;
     }
-    if (action == 'extend-evidence') {
+    if (action == ResearchExportAction.extendEvidence) {
       unawaited(_extendResearchEvidence(message));
       return;
     }
     final isPdfDirect =
-        action == 'export-pdf-standard' || action == 'export-pdf-luxury';
-    final isPdfExport = isPdfDirect || action == 'export-pdf';
+        action == ResearchExportAction.exportPdfStandard || action == ResearchExportAction.exportPdfLuxury;
+    final isPdfExport = isPdfDirect || action == ResearchExportAction.exportPdf;
     ResearchPdfStyle? exportStyle;
     if (isPdfDirect) {
-      exportStyle = action == 'export-pdf-luxury'
+      exportStyle = action == ResearchExportAction.exportPdfLuxury
           ? ResearchPdfStyle.luxury
           : ResearchPdfStyle.standard;
-    } else if (action == 'export-pdf') {
+    } else if (action == ResearchExportAction.exportPdf) {
       exportStyle = await _choosePdfStyle();
       if (exportStyle == null) return;
     }
-    if (isPdfExport || action == 'export-word') {
+    if (isPdfExport || action == ResearchExportAction.exportWord) {
       final failures =
           (message['researchIntegrityFailures'] as List?)
               ?.whereType<String>()

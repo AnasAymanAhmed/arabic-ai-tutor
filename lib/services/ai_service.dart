@@ -8,6 +8,7 @@ import '../models/curriculum.dart';
 import '../models/curriculum_subject.dart';
 import '../models/skill.dart';
 import '../storage/app_storage.dart';
+import '../utils/chat_history.dart';
 import 'offline_ai_service.dart';
 
 class AiService {
@@ -23,6 +24,19 @@ class AiService {
       '\$...\$ للصيغ داخل السطر، و\$\$...\$\$ للمعادلات المستقلة.';
 
   static const Duration _curriculumPrimaryTimeout = Duration(seconds: 5);
+
+  /// Long pasted material is bounded, never dropped: the head and the tail of
+  /// the paste both reach the on-device model.
+  static const int offlinePromptLimit = 3000;
+  static const int offlinePromptHead = 2500;
+  static const int offlinePromptTail = 500;
+
+  static String boundOfflinePrompt(String text) {
+    if (text.length <= offlinePromptLimit) return text;
+    final head = text.substring(0, offlinePromptHead).trimRight();
+    final tail = text.substring(text.length - offlinePromptTail).trimLeft();
+    return '$head…$tail';
+  }
 
   static Stream<String> streamResponse({
     required String modelId,
@@ -73,32 +87,24 @@ class AiService {
       }
 
       // Keep long pasted material bounded without inflating the system prompt.
-      if (combinedPrompt.length > 600) {
-        combinedPrompt = combinedPrompt.substring(0, 600).trim();
-      }
+      combinedPrompt = boundOfflinePrompt(combinedPrompt).trim();
 
       final snippet = await AppStorage.searchCurriculumSnippet(
         combinedPrompt,
         maxCharacters: 160,
       );
 
-      final baseOfflinePrompt = [
-        if (activeSkill != null && activeSkill.instructions.trim().isNotEmpty)
-          'تعليمات المهارة: ${activeSkill.instructions.trim()}',
-        'أنت مدرس مساعد. أجب بإيجاز وباللغة نفسها المستخدمة في السؤال.',
-        'للاختيار من متعدد: اكتب رقم السؤال والخيار الصحيح فقط، مثل: 1. a) revolves.',
-        'لإكمال الجملة أو تصحيحها أو إعادة كتابتها: اكتب رقم السؤال والجملة كاملة بعد الحل، لا الكلمة المعطاة وحدها.',
-        'للسؤال النصي العادي: أجب مباشرة بوضوح واختصار.',
-        if (imageBytes.isNotEmpty)
-          'اقرأ الصورة بدقة، وحافظ على أرقام الأسئلة. حدّد نوع كل سؤال واتبع قاعدته أعلاه؛ لا تضف شرحاً غير مطلوب.',
-      ].join('\n');
-      final offlineSystemPrompt = snippet.isNotEmpty
-          ? '$baseOfflinePrompt\nمرجع مختصر:\n$snippet'
-          : baseOfflinePrompt;
       final lastTurnContext = _offlineLastTurnContext(history);
-      final offlinePrompt = lastTurnContext.isEmpty
-          ? offlineSystemPrompt
-          : '$offlineSystemPrompt\n$lastTurnContext';
+      var offlinePrompt = buildOfflineSystemPrompt(
+        answerStyle: answerStyle,
+        customInstruction: customInstruction,
+        activeSkill: activeSkill,
+        hasImages: imageBytes.isNotEmpty,
+        snippet: snippet,
+      );
+      if (lastTurnContext.isNotEmpty) {
+        offlinePrompt = '$offlinePrompt\n$lastTurnContext';
+      }
 
       yield* OfflineAiService.generate(
         modelPath: modelPath,
@@ -196,53 +202,87 @@ class AiService {
     }
   }
 
+  /// The on-device system prompt: the offline rules (multiple choice, sentence
+  /// completion, the image rule) plus the user's answer-style settings.
+  static String buildOfflineSystemPrompt({
+    required AnswerStyleSettings answerStyle,
+    required String customInstruction,
+    Skill? activeSkill,
+    bool hasImages = false,
+    String snippet = '',
+  }) {
+    final extra = customInstruction.trim().isNotEmpty
+        ? 'تعليمات إضافية: ${customInstruction.trim()}'
+        : '';
+    final base = [
+      if (activeSkill != null && activeSkill.instructions.trim().isNotEmpty)
+        'تعليمات المهارة: ${activeSkill.instructions.trim()}',
+      'أنت مدرس مساعد. أجب بإيجاز وباللغة نفسها المستخدمة في السؤال.',
+      answerStyle.languageRule(englishSubject: true, general: true),
+      answerStyle.explanationRule,
+      if (extra.isNotEmpty) extra,
+      'للاختيار من متعدد: اكتب رقم السؤال والخيار الصحيح فقط، مثل: 1. a) revolves.',
+      'لإكمال الجملة أو تصحيحها أو إعادة كتابتها: اكتب رقم السؤال والجملة كاملة بعد الحل، لا الكلمة المعطاة وحدها.',
+      'للسؤال النصي العادي: أجب مباشرة بوضوح واختصار.',
+      if (hasImages)
+        'اقرأ الصورة بدقة، وحافظ على أرقام الأسئلة. حدّد نوع كل سؤال واتبع قاعدته أعلاه؛ لا تضف شرحاً غير مطلوب.',
+    ].join('\n');
+    return snippet.isEmpty ? base : '$base\nمرجع مختصر:\n$snippet';
+  }
+
   static String _offlineLastTurnContext(List<dynamic> history) {
-    var currentUserIndex = -1;
-    for (var index = history.length - 1; index >= 0; index--) {
-      final message = history[index];
-      if (message is Map && message['role'] == 'user') {
-        currentUserIndex = index;
-        break;
+    final exchanges = <String>[];
+    var cursor = history.length;
+    while (exchanges.length < ChatHistory.offlineExchanges) {
+      var answerIndex = -1;
+      for (var index = cursor - 1; index >= 0; index--) {
+        final message = history[index];
+        if (message is Map && message['role'] == 'ai') {
+          // An errored answer breaks the chain: the next turn continues from
+          // nothing rather than from a broken exchange.
+          if (message['isError'] == true) break;
+          answerIndex = index;
+          break;
+        }
       }
-    }
-    if (currentUserIndex < 2) return '';
-
-    var answerIndex = -1;
-    for (var index = currentUserIndex - 1; index >= 0; index--) {
-      final message = history[index];
-      if (message is Map && message['role'] == 'ai') {
-        if (message['isError'] == true) return '';
-        answerIndex = index;
-        break;
+      if (answerIndex < 1) break;
+      var questionIndex = -1;
+      for (var index = answerIndex - 1; index >= 0; index--) {
+        final message = history[index];
+        if (message is Map && message['role'] == 'user') {
+          questionIndex = index;
+          break;
+        }
       }
+      if (questionIndex < 0) break;
+      final question = _boundedOfflineText(
+        history[questionIndex],
+        ChatHistory.offlineQuestionCharacters,
+      );
+      final answer = _boundedOfflineText(
+        history[answerIndex],
+        ChatHistory.offlineAnswerCharacters,
+      );
+      if (question.isEmpty || answer.isEmpty) break;
+      exchanges.insert(0, 'الطالب: $question\nالمساعد: $answer');
+      cursor = questionIndex;
     }
-    if (answerIndex < 1) return '';
+    if (exchanges.isEmpty) return '';
 
-    var questionIndex = -1;
-    for (var index = answerIndex - 1; index >= 0; index--) {
-      final message = history[index];
-      if (message is Map && message['role'] == 'user') {
-        questionIndex = index;
-        break;
-      }
+    var block = exchanges.join('\n');
+    if (block.length > ChatHistory.offlineContextCharacters) {
+      block = ChatHistory.trimMiddle(block, ChatHistory.offlineContextCharacters);
     }
-    if (questionIndex < 0) return '';
+    return exchanges.length == 1
+        ? 'آخر دور مكتمل في المحادثة:\n$block'
+        : 'آخر دورين مكتملين في المحادثة:\n$block';
+  }
 
-    String boundedText(dynamic message, int limit) {
-      if (message is! Map) return '';
-      final value = message['text'];
-      final text = value is String ? value.trim() : '';
-      return text.length <= limit
-          ? text
-          : '${text.substring(0, limit).trimRight()}…';
-    }
-
-    final question = boundedText(history[questionIndex], 400);
-    final answer = boundedText(history[answerIndex], 800);
-    if (question.isEmpty || answer.isEmpty) return '';
-    return 'آخر دور مكتمل في المحادثة:\n'
-        'الطالب: $question\n'
-        'المساعد: $answer';
+  static String _boundedOfflineText(dynamic message, int limit) {
+    if (message is! Map) return '';
+    final value = message['text'];
+    final text = value is String ? value.trim() : '';
+    return ChatHistory.trimMiddle(text, limit);
   }
 
   static List<String> _uniqueNonEmpty(List<String> keys) {

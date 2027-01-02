@@ -11,6 +11,7 @@ import '../models/research_evidence_drawer.dart';
 import '../models/research_mission.dart';
 import '../models/research_topic_profile.dart';
 import '../storage/app_storage.dart';
+import '../utils/app_log.dart';
 import '../utils/research_text.dart';
 import 'academic_high_pipeline.dart';
 import 'curriculum_context_service.dart';
@@ -41,6 +42,7 @@ import 'research_integrity_validator.dart';
 import 'research_ir_compiler.dart';
 import 'research_quality_gates.dart';
 import 'research_search_providers.dart';
+import '../constants/research_limits.dart';
 
 export 'research_search_providers.dart' show ResearchProvider;
 
@@ -512,29 +514,29 @@ class ResearchRecoveryState {
 }
 
 class ResearchService {
-  static const defaultChapterTimeout = Duration(seconds: 240);
+  static const defaultChapterTimeout = ResearchLimits.chapterTimeout;
 
   /// Academic generation requests are allowed 240s: the mathematical and
   /// experimental engines routinely return 1500–2200 word derivations, and a
   /// 90s socket timeout used to be misread as an exhausted key.
-  static const generationTimeout = Duration(seconds: 240);
+  static const generationTimeout = ResearchLimits.generationTimeout;
 
   /// A single attempt that produces no byte for 90s is treated as a stall: the
   /// run immediately fails over to the next key of the *same* provider/tier
   /// before any cross-tier backup provider is considered.
-  static const stallWatchdog = Duration(seconds: 90);
+  static const stallWatchdog = ResearchLimits.stallWatchdog;
 
   /// A defective chapter is regenerated at most once, with a hard 90-second
   /// cap, and the whole pre-export healing pass is capped at 90 seconds too.
   /// Without these caps a permanently defective Section 10 used to retry across
   /// every provider and key, pushing a run to ~40 minutes.
-  static const selfHealingChapterTimeout = Duration(seconds: 90);
-  static const selfHealingBudget = Duration(seconds: 90);
+  static const selfHealingChapterTimeout = ResearchLimits.selfHealingTimeout;
+  static const selfHealingBudget = ResearchLimits.selfHealingTimeout;
   static const selfHealingMaxAttempts = 1;
 
   /// Every academic generation call now asks for the 8192-token ceiling so a
   /// single stage can return 5,000+ words without being clipped.
-  static const int maxOutputTokens = 8192;
+  static const int maxOutputTokens = ResearchLimits.maxOutputTokens;
 
   ResearchService({
     http.Client? client,
@@ -3478,10 +3480,13 @@ class ResearchService {
     void Function(ResearchTraceEvent event)? onTrace,
     ResearchCancellation? cancellation,
     String? runId,
+    Set<int>? onlyChapterIndices,
   }) async {
     final missing = <int>{
-      for (final chapter in missingChapters)
-        if (chapter > 0) chapter - 1,
+      if (onlyChapterIndices != null) ...onlyChapterIndices,
+      if (onlyChapterIndices == null)
+        for (final chapter in missingChapters)
+          if (chapter > 0) chapter - 1,
     };
     if (missing.isEmpty) {
       throw StateError('لا توجد فصول ناقصة لاستكمالها.');
@@ -4649,6 +4654,11 @@ class ResearchService {
         continue;
       }
       if (attempted) {
+        AppLog.info(
+          'research-provider',
+          'cross-tier fallback to ${provider.name}',
+          provider: provider.name,
+        );
         onStage?.call('تبديل تلقائي للمزود الاحتياطي (${provider.name})...');
       }
       if (provider == ResearchProvider.google) {
@@ -4672,11 +4682,23 @@ class ResearchService {
         );
         if (result != null) return result.text;
         if (googleError is _StallTimeout) {
+          AppLog.error(
+            'research-stall',
+            googleError ?? StateError('stalled'),
+            message: 'key produced no response within the stall watchdog',
+            provider: provider.name,
+          );
           onStage?.call(
             _stallMessage(provider, stallTimeout ?? generationTimeout),
           );
         }
         if (trackHealth && _isKeyExhaustion(googleError ?? const Object())) {
+          AppLog.error(
+            'research-key-rejected',
+            googleError ?? StateError('key rejected'),
+            message: 'provider rejected the key',
+            provider: provider.name,
+          );
           _health.markProviderUnhealthy(provider);
         }
         continue;
@@ -4743,6 +4765,12 @@ class ResearchService {
           if (stalled) break;
         }
         if (stalled) {
+          AppLog.error(
+            'research-stall',
+            keyError ?? StateError('stalled'),
+            message: 'key produced no response within the stall watchdog',
+            provider: provider.name,
+          );
           onStage?.call(
             _stallMessage(provider, stallTimeout ?? generationTimeout),
           );
@@ -4750,6 +4778,12 @@ class ResearchService {
           continue;
         }
         if (keyError != null && _isKeyExhaustion(keyError)) {
+          AppLog.error(
+            'research-key-rejected',
+            keyError,
+            message: 'provider rejected the key',
+            provider: provider.name,
+          );
           if (trackHealth) _health.markKeyUnhealthy(key);
         } else {
           providerExhausted = false;
@@ -4805,6 +4839,12 @@ class ResearchService {
           if (error is _StallTimeout) break;
           if (!_isRetryable(error) || attempt == maxAttempts - 1) {
             if (trackHealth && _isKeyExhaustion(error)) {
+              AppLog.error(
+                'research-key-rejected',
+                error,
+                message: 'provider rejected the key',
+                provider: ResearchProvider.google.name,
+              );
               _health.markKeyUnhealthy(key);
             }
             break;

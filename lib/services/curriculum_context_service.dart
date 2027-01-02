@@ -365,6 +365,7 @@ class CurriculumContextService {
         .toList(growable: false);
   }
 
+  // Kept local: curriculum folding, unrelated to ResearchText.sanitize.
   static String _normalize(String value) {
     var text = value.toLowerCase().trim();
     text = text.replaceAll(

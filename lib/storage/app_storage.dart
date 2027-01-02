@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as path;
@@ -9,6 +8,7 @@ import 'package:sqflite/sqflite.dart';
 import '../models/curriculum.dart';
 import '../models/curriculum_subject.dart';
 import '../models/skill.dart';
+import '../utils/app_log.dart';
 
 class AppStorage {
   static const String geminiKeyDefault = String.fromEnvironment(
@@ -463,7 +463,7 @@ class AppStorage {
             await _storeCurriculum(transaction, decoded);
           }
         } on FormatException catch (error) {
-          debugPrint('تعذر ترحيل نسخة المنهج القديمة: $error');
+          AppLog.error('storage', error, message: 'تعذر ترحيل نسخة المنهج القديمة');
         }
       }
 
@@ -476,7 +476,7 @@ class AppStorage {
             }
           }
         } on FormatException catch (error) {
-          debugPrint('تعذر ترحيل المحادثات القديمة: $error');
+          AppLog.error('storage', error, message: 'تعذر ترحيل المحادثات القديمة');
         }
       }
 
@@ -540,7 +540,7 @@ class AppStorage {
         }
       }
     } on FormatException catch (error) {
-      debugPrint('تعذر تحميل نسخة المنهج المحفوظة: $error');
+      AppLog.error('storage', error, message: 'تعذر تحميل نسخة المنهج المحفوظة');
       await db.transaction((transaction) async {
         await transaction.delete('curriculum');
         await transaction.delete('curriculum_lessons');

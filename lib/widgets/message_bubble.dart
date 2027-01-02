@@ -9,6 +9,7 @@ import 'package:markdown/markdown.dart' as md;
 import 'package:share_plus/share_plus.dart';
 import '../features/math_sheet/math_sheet.dart';
 import '../models/curriculum.dart';
+import '../models/research_export_action.dart';
 import '../utils/assistant_text.dart';
 import '../utils/research_text.dart';
 import 'research_progress_tracker.dart';
@@ -333,7 +334,7 @@ class MessageBubble extends StatelessWidget {
                 ),
               )
             else if (isResearchResponse &&
-                msg['researchStatus'] is String &&
+                _researchRunning &&
                 msg['researchPlanPending'] != true &&
                 msg['researchPhase'] == 'writing')
               const SizedBox.shrink()
@@ -385,7 +386,7 @@ class MessageBubble extends StatelessWidget {
                 );
               }(),
             if (isResearchResponse &&
-                (msg['researchStatus'] is String ||
+                (_researchRunning ||
                     (msg['researchChapters'] is List &&
                         (msg['researchChapters'] as List).isNotEmpty) ||
                     _recoveryMissingChapters().isNotEmpty))
@@ -400,7 +401,7 @@ class MessageBubble extends StatelessWidget {
               _buildResearchApprovalGate(context, msg, colorScheme),
             if (isResearchResponse &&
                 msg['researchPackage'] is Map &&
-                !(msg['researchStatus'] is String &&
+                !(_researchRunning &&
                     msg['researchPlanPending'] != true &&
                     msg['researchPhase'] == 'writing'))
               _buildResearchPackage(context, msg, colorScheme),
@@ -459,12 +460,12 @@ class MessageBubble extends StatelessWidget {
                       label: const Text('نسخ البحث كاملاً نظيفاً'),
                     ),
                     OutlinedButton.icon(
-                      onPressed: () => onResearchAction?.call('export-pdf'),
+                      onPressed: () => onResearchAction?.call(ResearchExportAction.exportPdf),
                       icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
                       label: const Text('PDF'),
                     ),
                     OutlinedButton.icon(
-                      onPressed: () => onResearchAction?.call('export-word'),
+                      onPressed: () => onResearchAction?.call(ResearchExportAction.exportWord),
                       icon: const Icon(Icons.description_outlined, size: 18),
                       label: const Text('Word'),
                     ),
@@ -1222,8 +1223,7 @@ class MessageBubble extends StatelessWidget {
     if (msg['isError'] == true) return false;
     final modelId = msg['modelId'];
     if (modelId == 'research-mode') {
-      return msg['researchPlanPending'] != true &&
-          msg['researchStatus'] == null;
+      return msg['researchPlanPending'] != true && !_researchRunning;
     }
     return modelId == 'general-mode' ||
         modelId == 'curriculum-mode' ||
@@ -1470,7 +1470,7 @@ class MessageBubble extends StatelessWidget {
               Expanded(
                 child: FilledButton.icon(
                   onPressed: () =>
-                      onResearchAction?.call('export-pdf-standard'),
+                      onResearchAction?.call(ResearchExportAction.exportPdfStandard),
                   icon: const Icon(Icons.picture_as_pdf_rounded, size: 18),
                   label: const Text(
                     'PDF قياسي',
@@ -1497,7 +1497,7 @@ class MessageBubble extends StatelessWidget {
               Expanded(
                 child: FilledButton.icon(
                   onPressed: () =>
-                      onResearchAction?.call('export-pdf-luxury'),
+                      onResearchAction?.call(ResearchExportAction.exportPdfLuxury),
                   icon: const Icon(Icons.auto_awesome_rounded, size: 18),
                   label: const Text(
                     'PDF فاخر',
@@ -1527,7 +1527,7 @@ class MessageBubble extends StatelessWidget {
             children: [
               Expanded(
                 child: OutlinedButton.icon(
-                  onPressed: () => onResearchAction?.call('export-word'),
+                  onPressed: () => onResearchAction?.call(ResearchExportAction.exportWord),
                   icon: const Icon(Icons.description_outlined, size: 18),
                   label: const Text(
                     'تحميل Word (.doc)',
@@ -1669,8 +1669,13 @@ class MessageBubble extends StatelessWidget {
     );
   }
 
+  /// `researchIsRunning` is the only live-run signal; `researchStatus` is a
+  /// label and may be stale after a restart. A message without the flag counts
+  /// as stopped.
+  bool get _researchRunning => msg['researchIsRunning'] == true;
+
   Widget _buildResearchLiveCanvas(Map msg, ColorScheme colorScheme) {
-    final isRunning = msg['researchStatus'] is String;
+    final isRunning = _researchRunning;
     final status = msg['researchStatus'] as String? ?? '';
     final rawLog = msg['researchLog'];
     final log = rawLog is List
@@ -1709,14 +1714,19 @@ class MessageBubble extends StatelessWidget {
       trace: trace,
       missingChapters: missingChapters,
       onStop: isRunning && onResearchAction != null
-          ? () => onResearchAction?.call('stop-research')
+          ? () => onResearchAction?.call(ResearchExportAction.stopResearch)
           : null,
       onRetryRemaining: missingChapters.isNotEmpty && !isRunning
           // The controller resumes from the persisted recovery state or the
           // engine checkpoint, and only re-runs the locked plan when neither
           // holds a finished chapter — a retry never restarts from Chapter 1.
-          ? () => onResearchAction?.call('resume-missing')
+          ? () => onResearchAction?.call(ResearchExportAction.resumeMissing)
           : null,
+      onRetryChapter: onResearchAction == null
+          ? null
+          : (number) => onResearchAction?.call(
+              ResearchExportAction.retryChapter(number),
+            ),
     );
   }
 
@@ -1738,7 +1748,6 @@ class MessageBubble extends StatelessWidget {
     // Runs persisted before the recovery state existed only know which chapter
     // states are unfinished; the controller rebuilds their recovery state from
     // the engine checkpoint before it decides how to continue.
-    if (msg['researchStatus'] is String) return const [];
     final rawChapters = msg['researchChapters'];
     if (rawChapters is! List) return const [];
     return [
@@ -1755,7 +1764,7 @@ class MessageBubble extends StatelessWidget {
     Map msg,
     ColorScheme colorScheme,
   ) {
-    final busy = msg['researchStatus'] is String;
+    final busy = _researchRunning;
     final package = msg['researchPackage'] is Map
         ? msg['researchPackage'] as Map
         : null;
@@ -1817,7 +1826,7 @@ class MessageBubble extends StatelessWidget {
               FilledButton.icon(
                 onPressed: busy
                     ? null
-                    : () => onResearchAction?.call('execute-plan'),
+                    : () => onResearchAction?.call(ResearchExportAction.executePlan),
                 icon: const Icon(Icons.check_circle_outline_rounded),
                 label: Text(
                   academic
@@ -1828,7 +1837,7 @@ class MessageBubble extends StatelessWidget {
               OutlinedButton.icon(
                 onPressed: busy
                     ? null
-                    : () => onResearchAction?.call('edit-plan'),
+                    : () => onResearchAction?.call(ResearchExportAction.editPlan),
                 icon: const Icon(Icons.edit_outlined),
                 label: const Text('تعديل الخطة'),
               ),
@@ -1836,7 +1845,7 @@ class MessageBubble extends StatelessWidget {
                 OutlinedButton.icon(
                   onPressed: busy
                       ? null
-                      : () => onResearchAction?.call('extend-evidence'),
+                      : () => onResearchAction?.call(ResearchExportAction.extendEvidence),
                   icon: const Icon(Icons.travel_explore_rounded),
                   label: const Text('استكمال البحث لسد النواقص'),
                 ),
@@ -2252,7 +2261,7 @@ class MessageBubble extends StatelessWidget {
               ),
             ),
             FilledButton.tonalIcon(
-              onPressed: () => onResearchAction?.call('share-file'),
+              onPressed: () => onResearchAction?.call(ResearchExportAction.shareFile),
               icon: const Icon(Icons.download_rounded, size: 18),
               label: const Text('حفظ / مشاركة الملف'),
             ),

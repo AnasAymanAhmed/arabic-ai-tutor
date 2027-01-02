@@ -1,4 +1,5 @@
 import '../utils/research_text.dart';
+import '../utils/html_text.dart';
 
 /// Default character budget kept for each evidence card. Each card should
 /// hold a rich passage (2,500-3,000 characters) so chapters can be written
@@ -204,7 +205,7 @@ class ResearchEvidenceCard {
     }
     if (year != null) buffer.writeln('سنة النشر: $year');
     if (uri != null && uri!.trim().isNotEmpty) buffer.writeln('الرابط: $uri');
-    final body = _truncate(content, budget);
+    final body = truncateText(_normalize(content), budget);
     if (body.isNotEmpty) buffer.writeln('المحتوى:\n$body');
     return buffer.toString().trimRight();
   }
@@ -271,16 +272,9 @@ class ResearchEvidenceCard {
     return line;
   }
 
+  // Kept local: ResearchText.sanitize, unlike CurriculumContextService._normalize.
   static String _normalize(String text) => ResearchText.sanitize(text);
 
-  static String _truncate(String text, int limit) {
-    final normalized = _normalize(text);
-    if (normalized.length <= limit) return normalized;
-    final cut = normalized.substring(0, limit);
-    final lastSpace = cut.lastIndexOf(' ');
-    final safeCut = lastSpace > limit * 0.7 ? cut.substring(0, lastSpace) : cut;
-    return '${safeCut.trimRight()}…';
-  }
 }
 
 /// The research evidence drawer: an ordered, re-numbered collection of cards

@@ -6,17 +6,26 @@ import 'package:flutter_edge_ai/flutter_edge_ai.dart';
 import 'package:flutter_edge_ai_mediapipe/flutter_edge_ai_mediapipe.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../utils/app_log.dart';
 import '../utils/assistant_text.dart';
+import '../constants/research_limits.dart';
 
 class OfflineAiService {
   static const String modelFilename = 'gemma-3n-E2B-it-int4.task';
   static const String _modelKeyPrefix = 'gemma-3n';
   static const String _modelPathKey = 'offline_model_path';
-  static const int _maxShortResponseTokens = 768;
-  static const int _maxMediumResponseTokens = 1536;
-  static const int _maxLongResponseTokens = 2048;
-  static const Duration _opTimeout = Duration(seconds: 45);
+  // `InferenceChat.maxTokens` is the TOTAL session budget, not the reply
+  // budget: it bounds prompt + history + reply together (`maxTokens - tokenBuffer`
+  // is the trim threshold, and the engine refuses the turn when the prompt alone
+  // would not fit). Every turn therefore asks for `promptTokens + reply budget`.
+  static const int _responseTokenBudget = 2048;
+  static const int _maxSessionTokens = 8192;
+  static const int _tokenBucket = 1024;
+  static const Duration _opTimeout = ResearchLimits.offlineOpTimeout;
+  static const Duration _coldStartTimeout = Duration(seconds: 120);
   static const List<String> _stopTokens = ['<end_of_turn>', '<eos>'];
+  static const int _repetitionCheckWindow = 1200;
+  static const int _repetitionMinNewCharacters = 20;
 
   static bool _isInitialized = false;
   static InferenceModel? _model;
@@ -30,6 +39,7 @@ class OfflineAiService {
   static String? _gpuFallbackModelPath;
   static bool? _lastGpuPreference;
   static bool _isGenerating = false;
+  static Duration _timedOutAfter = _opTimeout;
 
   static Future<void> _ensureInitialized() async {
     if (_isInitialized) return;
@@ -214,6 +224,23 @@ class OfflineAiService {
     await prefs.remove(_modelPathKey);
   }
 
+  /// A model that was never installed pays the cold-start budget; a warm load,
+  /// `openSession` and `addQueryChunk` keep the short operation timeout.
+  @visibleForTesting
+  static Duration loadTimeoutFor(String modelPath) =>
+      _installedModelId == null || _installedModelPath != modelPath
+      ? _coldStartTimeout
+      : _opTimeout;
+
+  @visibleForTesting
+  static void debugSetInstalledModel(String? id, String? path) {
+    _installedModelId = id;
+    _installedModelPath = path;
+  }
+
+  @visibleForTesting
+  static Duration get operationTimeout => _opTimeout;
+
   static ModelType _modelTypeForPath(String modelPath) {
     final lower = modelPath.split(Platform.pathSeparator).last.toLowerCase();
     return lower.contains('qwen') ? ModelType.qwen : ModelType.gemmaIt;
@@ -234,6 +261,84 @@ class OfflineAiService {
   static bool _containsStopToken(String text) =>
       _stopTokens.any((token) => text.contains(token));
 
+  /// The session budget for one turn: prompt estimate + reply budget, rounded
+  /// up to a bucket so a slightly longer prompt does not reload the model.
+  @visibleForTesting
+  static int sessionTokensFor(String systemPrompt, String userText) {
+    final promptTokens = ((systemPrompt.length + userText.length) / 4).ceil();
+    final wanted = promptTokens + _responseTokenBudget + 256;
+    final buckets = (wanted / _tokenBucket).ceil() * _tokenBucket;
+    return buckets > _maxSessionTokens ? _maxSessionTokens : buckets;
+  }
+
+  /// Detects a model that fell into a repetition loop and returns the text cut
+  /// back to the end of the first occurrence of the repeated unit, or `null`
+  /// when the text is healthy.
+  ///
+  /// Three shapes are caught: the same sentence or line (40+ chars) three
+  /// times, the same token (3..40 chars) ten times consecutively, and two lines
+  /// alternating A,B,A,B,A,B with each line 40+ chars.
+  static String? trimDegeneration(String text) {
+    if (text.length < 40) return null;
+    final window = text.length > _repetitionCheckWindow
+        ? text.substring(text.length - _repetitionCheckWindow)
+        : text;
+
+    // 1. The same sentence or line three times.
+    final lines = window.split(RegExp(r'\n+'));
+    for (var index = 0; index + 2 < lines.length; index++) {
+      final line = lines[index].trim();
+      if (line.length < 40) continue;
+      if (lines[index + 1].trim() == line && lines[index + 2].trim() == line) {
+        final cut = text.indexOf(line);
+        if (cut >= 0) return text.substring(0, cut);
+      }
+    }
+    final sentences = window.split(RegExp(r'(?<=[.!?؟])\s+'));
+    for (var index = 0; index + 2 < sentences.length; index++) {
+      final sentence = sentences[index].trim();
+      if (sentence.length < 40) continue;
+      if (sentences[index + 1].trim() == sentence &&
+          sentences[index + 2].trim() == sentence) {
+        final cut = text.indexOf(sentence);
+        if (cut >= 0) return text.substring(0, cut);
+      }
+    }
+
+    // 2. The same short token ten times consecutively.
+    final tokens = window.split(RegExp(r'\s+'));
+    var run = 1;
+    for (var index = 1; index < tokens.length; index++) {
+      if (tokens[index].isNotEmpty && tokens[index] == tokens[index - 1]) {
+        run++;
+        if (run >= 10 && tokens[index].length >= 3 && tokens[index].length <= 40) {
+          final unit = tokens[index];
+          final cut = text.indexOf(unit);
+          if (cut >= 0) return text.substring(0, cut);
+        }
+      } else {
+        run = 1;
+      }
+    }
+
+    // 3. Two long lines alternating A,B,A,B,A,B.
+    if (lines.length >= 6) {
+      for (var index = 0; index + 5 < lines.length; index++) {
+        final a = lines[index].trim();
+        final b = lines[index + 1].trim();
+        if (a.length < 40 || b.length < 40 || a == b) continue;
+        if (lines[index + 2].trim() == a &&
+            lines[index + 3].trim() == b &&
+            lines[index + 4].trim() == a &&
+            lines[index + 5].trim() == b) {
+          final cut = text.indexOf(a);
+          if (cut >= 0) return text.substring(0, cut);
+        }
+      }
+    }
+    return null;
+  }
+
   static Future<void> _closeCurrentSession() async {
     final previous = _session;
     _session = null;
@@ -252,11 +357,14 @@ class OfflineAiService {
     required PreferredBackend backend,
     required int maxTokens,
   }) async {
-    if (_installedModelId == null || _installedModelPath != modelPath) {
+    final coldStart = _installedModelId == null || _installedModelPath != modelPath;
+    final loadTimeout = loadTimeoutFor(modelPath);
+    _timedOutAfter = loadTimeout;
+    if (coldStart) {
       final installation = await FlutterEdgeAi.installModel(
         modelType: _modelTypeForPath(modelPath),
         fileType: ModelFileType.task,
-      ).fromFile(modelPath).install().timeout(_opTimeout);
+      ).fromFile(modelPath).install().timeout(loadTimeout);
       _installedModelId = installation.installationId;
       _installedModelPath = modelPath;
     }
@@ -265,7 +373,7 @@ class OfflineAiService {
       preferredBackend: backend,
       supportImage: true,
       maxNumImages: 4,
-    ).timeout(_opTimeout);
+    ).timeout(loadTimeout);
     _loadedModelPath = modelPath;
     _loadedMaxTokens = maxTokens;
     _loadedBackend = backend;
@@ -298,6 +406,7 @@ class OfflineAiService {
       );
     }
 
+    _timedOutAfter = _opTimeout;
     final session = await _model!
         .openSession(
           systemInstruction: systemPrompt,
@@ -325,6 +434,7 @@ class OfflineAiService {
 
     var producedText = false;
     var fullResponse = '';
+    var checkedLength = 0;
     await for (final chunk in session.getResponseAsync()) {
       if (chunk.isEmpty) continue;
       producedText = true;
@@ -335,6 +445,17 @@ class OfflineAiService {
           yield AssistantText.formatOfflineResponse(cleaned);
         }
         break;
+      }
+      if (fullResponse.length - checkedLength >= _repetitionMinNewCharacters) {
+        checkedLength = fullResponse.length;
+        final trimmed = trimDegeneration(fullResponse);
+        if (trimmed != null) {
+          // Keep what the model wrote before the loop started and end cleanly.
+          if (trimmed.isNotEmpty) {
+            yield AssistantText.formatOfflineResponse(trimmed);
+          }
+          break;
+        }
       }
       yield AssistantText.formatOfflineResponse(fullResponse);
     }
@@ -355,11 +476,7 @@ class OfflineAiService {
     _isGenerating = true;
     try {
       await _ensureInitialized();
-      final maxTokens = images.isNotEmpty || userText.trim().length <= 350
-          ? _maxShortResponseTokens
-          : userText.trim().length >= 1200
-          ? _maxLongResponseTokens
-          : _maxMediumResponseTokens;
+      final maxTokens = sessionTokensFor(systemPrompt, userText);
       // Always close any previous session before starting a new one.
       await _closeCurrentSession();
       final preparedImages = images;
@@ -386,8 +503,10 @@ class OfflineAiService {
             yield partial;
           }
         } catch (error) {
-          debugPrint(
-            'تعذر تشغيل النموذج المحلي على GPU، ستتم إعادة المحاولة على CPU: $error',
+          AppLog.error(
+            'offline-model',
+            error,
+            message: 'تعذر تشغيل النموذج المحلي على GPU، إعادة المحاولة على CPU',
           );
           _gpuFallbackModelPath = modelPath;
           await _releaseLoadedModel();
@@ -417,12 +536,20 @@ class OfflineAiService {
     } on TimeoutException catch (_, stackTrace) {
       await _releaseLoadedModel();
       Error.throwWithStackTrace(
-        TimeoutException('انتهت المهلة (45 ثانية) أثناء تجهيز النموذج المحلي.'),
+        TimeoutException(
+          'انتهت المهلة (${_timedOutAfter.inSeconds} ثانية) أثناء تجهيز '
+          'النموذج المحلي.',
+        ),
         stackTrace,
       );
     } catch (error, stackTrace) {
       await _releaseLoadedModel();
-      debugPrint('تعذر تشغيل النموذج المحلي: $error');
+      AppLog.error(
+        'offline-model',
+        error,
+        stack: stackTrace,
+        message: 'تعذر تشغيل النموذج المحلي',
+      );
       Error.throwWithStackTrace(
         StateError(
           'تعذر تشغيل النموذج المحلي. تحقق من سلامة ملف .task وتوفر ذاكرة كافية.',

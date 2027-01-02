@@ -10,13 +10,23 @@
 library;
 
 import '../utils/research_text.dart';
+import 'research_quality_rules.dart';
 
 class ResearchRule {
-  const ResearchRule(this.id, this.title, {required this.historical});
+  const ResearchRule(
+    this.id,
+    this.title, {
+    required this.historical,
+    this.blocks = false,
+  });
 
   final String id;
   final String title;
   final bool historical;
+
+  /// A blocking rule has no deterministic repair: the violation is recorded for
+  /// the developer and the document is never silently rewritten.
+  final bool blocks;
 }
 
 class ResearchViolation {
@@ -68,7 +78,7 @@ class ResearchErrorRegistry {
 
   /// Must stay identical to the rule ids documented in [specPath]; the test
   /// suite fails when the specification and this list drift apart.
-  static const List<ResearchRule> rules = [
+  static const List<ResearchRule> _baseRules = [
     ResearchRule(
       'E1',
       'Chapter splitting by Python comments',
@@ -156,6 +166,14 @@ class ResearchErrorRegistry {
     ),
   ];
 
+  /// The full catalogue: the historical and anticipated rules followed by the
+  /// quality rules Q1–Q34.
+  static final List<ResearchRule> rules = [
+    ..._baseRules,
+    for (final rule in qualityRules)
+      ResearchRule(rule.id, rule.title, historical: false, blocks: rule.blocks),
+  ];
+
   /// The academic report is locked to Chapters 1–11 plus Appendices A/B and
   /// References; anything the writer adds beyond that is folded back.
   static const int lockedChapterCount = 11;
@@ -189,6 +207,9 @@ class ResearchErrorRegistry {
     Map<String, String>? figures,
   }) {
     var output = html;
+    // Q1–Q34 run first: unrendered `$…$` must become a math span before the E5
+    // sanitiser drops the stray dollar signs from prose.
+    output = ResearchQualityRules.repair(output);
     output = _downgradeCodeHeadings(output); // E1
     output = _collapseDoubleNumbers(output); // E2
     output = _renumberSubheadings(output); // E2
@@ -206,6 +227,12 @@ class ResearchErrorRegistry {
     output = _markWideTables(output); // P2
     output = _dropEmptyContainers(output); // P3
     output = _injectGuardStyle(output); // P1, P2, P5
+    // Second pass: the E1/E2/P repairs rebuild tags, so the Q guards (headings,
+    // code blocks, spans) are re-applied on the final markup.
+    output = ResearchQualityRules.repair(output);
+    // Reference de-duplication shrinks a chapter after the first orphan-break
+    // pass, so the near-empty page is re-checked on the final markup.
+    output = _dropOrphanChapterBreaks(output); // P8
     // The PDF and Word entry points embed the captured figures afterwards, so a
     // bare payload is not a defect at this stage (see [enforceFigures]).
     final report = audit(output, figures: figures, figuresEmbedded: false);
@@ -301,6 +328,9 @@ class ResearchErrorRegistry {
     _auditReferenceDuplicates(prose, fail); // P10
     _auditDiacritics(prose, fail); // P11
     _auditTextFontPrecedence(html, fail); // P12
+    // The quality audit masks <pre>/<code>/<style> itself; it needs the raw
+    // markup because the font, readiness and overflow gates read the CSS.
+    ResearchQualityRules.audit(html, fail); // Q1 … Q34
 
     return ResearchGuardReport(checkedRuleIds: ruleIds, violations: violations);
   }
@@ -1005,6 +1035,13 @@ class ResearchErrorRegistry {
   /// Chapters that start on a forced page break while carrying fewer than
   /// [minimumChapterCharacters] characters of text and no image. Such a chapter
   /// renders as a nearly blank page.
+  /// A bibliography or appendix page legitimately carries one short entry, so
+  /// it is never treated as an orphan page.
+  static final RegExp _backMatterHeading = RegExp(
+    r'references|bibliography|appendix|sources|مراجع|ملحق|مصادر',
+    caseSensitive: false,
+  );
+
   static List<({int breakStart, int headingStart})> _nearEmptyChapters(
     String document,
   ) {
@@ -1018,6 +1055,7 @@ class ResearchErrorRegistry {
       final rest = document.substring(headingEnd);
       final nextBreak = rest.indexOf('<div class="chapter-break">');
       final body = nextBreak < 0 ? rest : rest.substring(0, nextBreak);
+      if (_backMatterHeading.hasMatch(match.group(0)!)) continue;
       if (body.contains('<img') || body.contains('<figure')) continue;
       if (_plainText(body).length >= minimumChapterCharacters) continue;
       chapters.add((breakStart: match.start, headingStart: match.end));
@@ -1842,6 +1880,7 @@ class ResearchErrorRegistry {
           .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
           .trim();
 
+  // Kept local: decodes &amp; first, so &amp;lt; becomes < (see html_text.dart).
   static String _decodeEntities(String text) => text
       .replaceAll('&amp;', '&')
       .replaceAll('&lt;', '<')
@@ -1850,6 +1889,7 @@ class ResearchErrorRegistry {
       .replaceAll('&#39;', "'")
       .replaceAll('&nbsp;', ' ');
 
+  // Kept local: escapes only &, < and > so quotes stay literal in text nodes.
   static String _escape(String text) => text
       .replaceAll('&', '&amp;')
       .replaceAll('<', '&lt;')
