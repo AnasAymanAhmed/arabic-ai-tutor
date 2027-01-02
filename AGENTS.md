@@ -646,3 +646,82 @@ forbidden.
   (`existingDrafts`/`onlyChapterIndices`) used to wipe the registry while the
   experiments station never re-ran, so the exported document kept `fig_N.png`
   markers that resolved to nothing.
+
+## Scientific integrity gates (F1–F8)
+
+Eight deterministic gates sit between the pipeline and the reader. Every one of
+them decides in Dart — no gate may ask a model to verify a number, a citation or
+a verdict — and every one is either a repair or a BLOCK. Their diagnostics
+(violations, scores, ledger rows) go to the progress line, the run metadata and
+`AppLog`, and **never** into the reader-facing document; none of them restores
+Appendix C.
+
+- **Dataset alignment (F1)** — `lib/services/dataset_alignment_auditor.dart`
+  (`DatasetAlignmentAuditor`). `ExperimentDataSource.fromDocuments()` only marks
+  a harvested series `real: true` when its indicator shares a term with the
+  research topic (energy/power ontology) and hits no macro-economic deny-list
+  (GDP, inflation, population…). A misaligned harvest falls back to
+  `syntheticSeries` labelled `Synthetic generator (misaligned harvest: X)`, and
+  the violation (topic terms + indicator) is recorded, so an energy paper can no
+  longer "validate" on World Bank GDP growth. `ExperimentRun.dataAligned` carries
+  the verdict into the evidence certificate.
+- **Evidence certificate (F2)** — `lib/models/evidence_level.dart`
+  (`EvidenceLevel`: theoretical → staticallyVerified → runtimeVerified →
+  empiricallyValidated, with English/Arabic labels and a one-line definition
+  each; `EvidenceCertificate`). Computed once per run from what the engine
+  actually produced (`executed`, `unavailable`, `protocolExecuted`, `lintIssues`,
+  `dataSource`) plus the F1 verdict; attached to the run checkpoint, the
+  `ResearchResult` metadata and the PDF cover, and printed as one line in the
+  experiments heading and on the cover. Rule **Q38** BLOCKs any sentence that
+  claims more than the certificate allows (`validated`, `proves`,
+  `verified experimentally`, `تحقق تجريبيًا`, `أثبت`, `نتائج مؤكدة`, …) and
+  softens it deterministically.
+- **DOI existence (F3)** — `lib/services/doi_resolver.dart`. `DoiResolver` asks
+  `https://doi.org/api/handles/<doi>` once per cited DOI (2 s timeout, in-memory
+  cache, at most 8 in flight) and `DoiReferencePruner` drops a reference whose
+  DOI answers 404, remapping the in-text citations into a contiguous `1..k`
+  bibliography. A timeout or transport error is fail-open: the reference is kept
+  and reported as unverified. The network is never touched when the bibliography
+  carries no DOI, and the export is never blocked on it.
+- **Recomputed verdicts (F4)** — `ExperimentsEngine.recomputeVerdicts()`. The
+  `__METRICS_JSON__` contract carries `id`, `test`, `statistic`, `p_value`,
+  `effect_size`, `alpha` and `decision` per hypothesis; Dart decides CONFIRMED
+  only when `p <= alpha` **and** `|effect| >= 0.1`, FALSIFIED when `p > alpha`,
+  and `UNVERIFIED` (never CONFIRMED) when a number is missing or NaN. A
+  contradiction keeps the recomputed value and records both in
+  `ExperimentRun.verdictViolations`; the hypotheses table prints the recomputed
+  label.
+- **Synthetic labels (F5)** — `lib/services/synthetic_number_labeller.dart`.
+  When the bound series is synthetic, Dart appends `[Synthetic]` after the first
+  value of every numeric results row and every inline metric sentence of the
+  experiments chapter (never inside fenced code, a data-URI image, or twice).
+  `ResearchText.stripStraySyntheticTags()` keeps a `[Synthetic]` that annotates a
+  value and still removes a stray tag in prose; the E7 repair/audit and
+  `VerificationEditorService` both use it, so no later pass strips the label.
+- **Semantic citation audit (F6)** — `lib/services/semantic_citation_auditor.dart`.
+  For every in-text `[n]` the carrying sentence is scored against the reference's
+  own vocabulary (`|sentence ∩ reference| / min(|sentence|, |reference|)` over
+  stemmed content tokens). Below 0.30 the marker is removed, the sentence is
+  kept and the hit (sentence, reference, score) is recorded; references never
+  cited are reported too. It runs once on the assembled chapters, skips fenced
+  code and table cells, and never calls a model.
+- **Source reconciliation (F7)** — `lib/models/source_reconciliation.dart`.
+  Appendix B states the three counts explicitly (`harvested 20 · accepted 12 ·
+  cited 8`, English and Arabic), the bibliography is exactly the cited entries
+  renumbered `1..k` through `ResearchEvidenceDrawer.bibliographyPlan()` (which
+  also returns the body remap), and the assembly is refused with
+  `SourceReconciliationException` when cited > accepted or a cited number falls
+  outside `1..accepted`.
+- **Claim / evidence ledger (F8)** — `lib/services/claim_evidence_ledger.dart`.
+  Every chapter is split into claim sentences (percentage, metric name or result
+  verb, English and Arabic) and each one binds to literature (a citation F6
+  kept), runtime evidence (every number appears in the executed payload) or an
+  appendix table. An unbound numeric claim gets one deterministic marker —
+  `(modelled estimate)` / `(تقدير نموذجي)`, or `(theoretical, not executed)` /
+  `(نظري غير منفّذ)` for a theoretical certificate — and is never reworded or
+  deleted; a chapter with no bound claim and at least three unbound ones gets one
+  closing sentence stating it is a design analysis. The ledger rows (claim,
+  chapter, binding, evidence id, PASS/FAIL) go to `integrity['claimLedger']` and
+  `AppLog`, never to the document.
+
+`test/scientific_integrity_gates_test.dart` holds one focused case per gate.
