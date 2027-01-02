@@ -502,7 +502,7 @@ void main() {
     });
   });
 
-  group('quality rules (Part 3, Q1–Q35)', () {
+  group('quality rules (Part 3, Q1–Q36)', () {
     /// Audits the raw defect first (the check must not be vacuous), then the
     /// repair, then the clean document.
     void repairs(
@@ -814,5 +814,27 @@ void main() {
       expect(ResearchErrorRegistry.audit(raw).failedRuleIds, contains('Q35'));
       expect(ResearchErrorRegistry.ruleFor('Q35')?.blocks, isTrue);
     });
+
+    test('Q36: a header-only table and its caption are dropped', () {
+      final healed = ResearchErrorRegistry.enforceDocument(
+        _auditDocument(
+          '<p>Table 3 summarises the calibrated regime.</p>'
+          '<div class="short-table"><table><thead><tr><th>Symbol</th>'
+          '<th>Shape</th></tr></thead><tbody></tbody></table></div>'
+          '<p>Table 4 keeps its data rows.</p>'
+          '<table><thead><tr><th>Symbol</th><th>Shape</th></tr></thead>'
+          '<tbody><tr><td>x</td><td>(T, 1)</td></tr></tbody></table>',
+        ),
+      ).html;
+
+      expect(healed, isNot(contains('Table 3')));
+      expect(healed, contains('Table 4'));
+      expect(healed, contains('(T, 1)'));
+      expect(
+        ResearchErrorRegistry.audit(healed).failedRuleIds,
+        isNot(contains('Q36')),
+      );
+    });
+
   });
 }

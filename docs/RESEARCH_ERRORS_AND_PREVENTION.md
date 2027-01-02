@@ -562,6 +562,14 @@ repairs skip `pre`, `code`, `style` and `script` without exception.
   see the Flutter bundle, so `KaTeX_Main` used to fall back to a device serif);
   BLOCK when the bytes are missing.
 
+### Q36 · Table with a header row and no data rows
+
+* **Detection:** a `<table>` whose `<tbody>` (or, without a tbody, whose rows)
+  carries no data row — only the header row survives.
+* **Repair:** drop the table together with its caption (`Table 3 …`, `جدول 3 …`
+  or `class="table-caption"`) and the empty `short-table` wrapper it leaves
+  behind, so the reader never meets a framed header with nothing under it.
+
 ## Enforcement matrix
 
 | Rule | Code | Test |
@@ -622,6 +630,7 @@ repairs skip `pre`, `code`, `style` and `script` without exception.
 | Q33 | `ResearchQualityRules` Q33 repair | `Q33: duplicate title in the body` |
 | Q34 | `ResearchQualityRules` Q34 repair | `Q34: export metadata` |
 | Q35 | `ResearchQualityRules` Q35 repair (inlines the bundled woff2, BLOCK when absent) | `Q35: font resource does not resolve` |
+| Q36 | `ResearchQualityRules._dropEmptyTables`, `_dropEmptyListItems`, `_tableHasDataRows` | `Q36: a header-only table and its caption are dropped` |
 
 ## Change protocol
 
