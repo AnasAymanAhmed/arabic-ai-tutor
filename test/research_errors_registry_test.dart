@@ -836,5 +836,32 @@ void main() {
       );
     });
 
+    test('math glyphs survive a run with no registered font coverage', () {
+      ResearchQualityRules.registerCoverage(const []);
+      addTearDown(() => ResearchQualityRules.registerCoverage(const []));
+      final healed = ResearchErrorRegistry.enforceDocument(
+        _auditDocument(
+          '<p>The penalty needs <span class="math">Ψ &gt; 0</span> while '
+          '<span class="math">∂ θ / ∂ ε</span> stays bounded and '
+          '<span class="math">π</span> is stationary.</p>',
+        ),
+      ).html;
+
+      expect(healed, contains('Ψ'));
+      expect(healed, contains('θ'));
+      expect(healed, contains('ε'));
+      expect(healed, contains('π'));
+      expect(healed, contains('∂'));
+    });
+
+    test('an empty numbered shell never prints a bare 2.', () {
+      final healed = ResearchErrorRegistry.enforceDocument(
+        _auditDocument('<p>Body text of the report.</p>'
+            '<ol start="2">\n<li dir="auto"></li>\n</ol>'),
+      ).html;
+      expect(healed, isNot(contains('<ol')));
+      expect(healed, isNot(contains('<li')));
+      expect(healed, contains('Body text of the report.'));
+    });
   });
 }

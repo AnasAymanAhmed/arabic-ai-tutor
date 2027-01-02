@@ -140,6 +140,7 @@ abstract final class ResearchQualityRules {
     output = _wrapLongTokens(output); // Q17
     output = _repairTableRows(output); // Q18, Q19, Q20
     output = _dropEmptyTables(output); // Q36
+    output = _dropEmptyListItems(output); // stray `2.` numbering shell
     output = _guardOrphanHeadings(output); // Q21
     output = _captionFigures(output); // Q22
     output = _normaliseNumbers(output); // Q25
@@ -577,7 +578,12 @@ abstract final class ResearchQualityRules {
     return current.replaceAll('&lt;nbsp&gt;', ' ');
   });
 
-  static String _normaliseCharacters(String html) => _mapText(html, (text) {
+  // A math span is authored by the math renderer: its glyphs are never
+  // rewritten or dropped here, only the text around them is normalised.
+  static String _normaliseCharacters(String html) =>
+      _mapText(html, _normaliseTextNode, skipMath: true);
+
+  static String _normaliseTextNode(String text) {
     final buffer = StringBuffer();
     final mathRun = StringBuffer();
     void flushMath() {
@@ -612,8 +618,11 @@ abstract final class ResearchQualityRules {
           mathRun.writeCharCode(rune);
           continue;
         }
-        // Q11: no safe equivalent and no fallback glyph -> strip.
         flushMath();
+        // Q11: a glyph can only be proven missing when the font coverage is
+        // known. Without it (the asset bundle did not load) every non-ASCII
+        // code point used to be deleted — Greek letters and operators included.
+        if (_coverage.isEmpty) buffer.writeCharCode(rune);
         continue;
       }
       flushMath();
@@ -621,7 +630,7 @@ abstract final class ResearchQualityRules {
     }
     flushMath();
     return buffer.toString();
-  });
+  }
 
   /// True when the embedded math font supplies a glyph for [rune].
   static bool _mathCovers(int rune) {
@@ -1469,6 +1478,32 @@ abstract final class ResearchQualityRules {
           caseSensitive: false,
         ).hasMatch(block);
     return isCaption ? block : null;
+  }
+
+  // --------------------------------------------------------------- numbered --
+
+  static final RegExp _emptyListItem = RegExp(
+    r'<li\b[^>]*>(?:\s|&nbsp;|<br\s*/?>)*</li>',
+    caseSensitive: false,
+  );
+
+  static final RegExp _emptyList = RegExp(
+    r'<(ol|ul)\b[^>]*>(?:\s|&nbsp;|<br\s*/?>)*</\1>',
+    caseSensitive: false,
+  );
+
+  /// A markdown `2.` line becomes `<ol start="2"><li></li></ol>`: an empty
+  /// numbered shell that prints as a bare `2.` in the PDF.
+  static String _dropEmptyListItems(String html) {
+    var output = html;
+    for (var pass = 0; pass < 3; pass++) {
+      final cleaned = output
+          .replaceAll(_emptyListItem, '')
+          .replaceAll(_emptyList, '');
+      if (cleaned == output) return output;
+      output = cleaned;
+    }
+    return output;
   }
 
   static void _auditOrphanHeadings(
