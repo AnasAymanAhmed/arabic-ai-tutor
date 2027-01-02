@@ -3479,12 +3479,16 @@ class ResearchService {
     if (isAcademicHigh && cards.isNotEmpty) {
       final citation = const SemanticCitationAuditor().audit(
         text,
+        topic: prompt,
         references: [
           for (final card in cards)
             CitationReference(
               number: card.number,
               title: card.title,
+              venue: card.venue ?? '',
               snippet: card.excerpt ?? card.abstractText ?? '',
+              author: card.authors.isEmpty ? '' : card.authors.first,
+              year: card.year,
             ),
         ],
       );
@@ -3506,9 +3510,16 @@ class ResearchService {
     // bibliography lists exactly the cited accepted entries, numbered 1..k. An
     // assembly that cannot be reconciled is refused.
     final acceptedNumbers = {for (final card in cards) card.number};
+    // A reference the citation gate refused never enters the bibliography: its
+    // markers are gone from the prose, so it is counted as uncited (G1).
+    final rejectedNumbers = {
+      for (final hit in citationAudit.unsupported) hit.reference,
+    };
     final citedNumbers = ResearchEvidenceDrawer.citedNumbersIn(
       text,
-    ).where(acceptedNumbers.contains).toSet();
+    ).where(acceptedNumbers.contains).where(
+      (number) => !rejectedNumbers.contains(number),
+    ).toSet();
     final bibliographyNumbers = citedNumbers.isEmpty
         ? acceptedNumbers
         : citedNumbers;
@@ -3549,7 +3560,9 @@ class ResearchService {
       text,
       isEnglish: isEnglishReport,
       theoretical: certificate.level == EvidenceLevel.theoretical,
-      verifiedCitations: citationAudit.supportedNumbers.toSet(),
+      // G3 — a claim is bound to literature only through a citation that passed
+      // both the topic gate and the support score, recomputed after the pass.
+      verifiedCitations: citationAudit.survivingNumbers.toSet(),
       runtimeNumbers: ClaimEvidenceLedger.payloadNumbers(protocolMetrics),
       appendixText: appendixText,
     );
