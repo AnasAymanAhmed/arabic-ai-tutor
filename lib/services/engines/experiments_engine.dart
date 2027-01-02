@@ -4,6 +4,7 @@ import '../../constants/engine_figures.dart';
 import '../../constants/research_limits.dart';
 import '../../utils/research_text.dart';
 import '../academic_high_pipeline.dart';
+import '../dataset_alignment_auditor.dart';
 import '../math_formalism_validator.dart';
 import '../python_runner_service.dart';
 import '../research_fulltext_harvester.dart';
@@ -16,6 +17,7 @@ class ExperimentDataSource {
     required this.real,
     this.values = const [],
     this.channel = '',
+    this.dataAligned = false,
   });
 
   static const ExperimentDataSource syntheticSeries = ExperimentDataSource(
@@ -30,6 +32,11 @@ class ExperimentDataSource {
   final List<double> values;
   final String channel;
 
+  /// True only when a real harvested series passed the topic alignment audit
+  /// ([DatasetAlignmentAuditor]); it is what turns a runtime result into
+  /// empirical validation.
+  final bool dataAligned;
+
   int get points => values.length;
 
   /// Python list literal embedded in the protocol script.
@@ -37,14 +44,32 @@ class ExperimentDataSource {
       ? 'None'
       : '[${[for (final value in values) value.toStringAsFixed(6)].join(', ')}]';
 
-  /// Binds the real Open-Meteo or World Bank arrays harvested by Engine 1.
-  /// Returns `null` when neither channel carries enough numeric points, in
-  /// which case the caller keeps the synthetic generator.
-  static ExperimentDataSource? fromDocuments(
+  /// The generator used when the harvest exists but is about another subject:
+  /// the label names the refused indicator so the report cannot imply that the
+  /// model was measured on real data.
+  static ExperimentDataSource syntheticForMisalignment(
+    DatasetAlignmentViolation violation,
+  ) => ExperimentDataSource(
+    label: 'Synthetic generator (misaligned harvest: '
+        '${violation.indicator.isEmpty ? violation.channel : violation.indicator})',
+    real: false,
+  );
+
+  /// Binds the real Open-Meteo or World Bank arrays harvested by Engine 1, but
+  /// only when the series is about [topic]. A misaligned harvest is recorded in
+  /// [violations] and demoted to the synthetic generator.
+  static ({
+    ExperimentDataSource? data,
+    List<DatasetAlignmentViolation> violations,
+  })
+  fromDocuments(
     Iterable<HarvestedDocument> documents, {
+    String topic = '',
     int maxPoints = 96,
     int minPoints = 12,
   }) {
+    final violations = <DatasetAlignmentViolation>[];
+    ExperimentDataSource? misaligned;
     for (final channel in const ['open-meteo', 'worldbank']) {
       for (final document in documents) {
         if (document.channel != channel) continue;
@@ -52,15 +77,37 @@ class ExperimentDataSource {
             ? _openMeteoValues(document.text)
             : _worldBankValues(document.text);
         if (values.length < minPoints) continue;
-        return ExperimentDataSource(
-          label: '${document.source} (${values.length} real points)',
-          real: true,
-          values: _downsample(values, maxPoints),
-          channel: channel,
+        final alignment = DatasetAlignmentAuditor.assess(
+          topic: topic,
+          document: document,
+        );
+        if (!alignment.aligned) {
+          final violation = DatasetAlignmentViolation(
+            channel: channel,
+            source: document.source,
+            indicator: alignment.indicator,
+            topicTerms: alignment.topicTerms,
+            indicatorTerms: alignment.indicatorTerms,
+            deniedTerm: alignment.deniedTerm,
+            points: values.length,
+          );
+          violations.add(violation);
+          misaligned ??= syntheticForMisalignment(violation);
+          continue;
+        }
+        return (
+          data: ExperimentDataSource(
+            label: '${document.source} (${values.length} real points)',
+            real: true,
+            values: _downsample(values, maxPoints),
+            channel: channel,
+            dataAligned: true,
+          ),
+          violations: violations,
         );
       }
     }
-    return null;
+    return (data: misaligned, violations: violations);
   }
 
   static List<double> _openMeteoValues(String text) => [
@@ -126,6 +173,9 @@ class ExperimentRun {
   /// The data source the executed protocol bound (real or synthetic).
   final String dataSource;
 
+  /// True only when the bound series passed the topic alignment audit.
+  final bool dataAligned;
+
   const ExperimentRun({
     required this.sectionText,
     this.executed = false,
@@ -144,6 +194,7 @@ class ExperimentRun {
     this.lintIssues = const [],
     this.protocolExecuted = false,
     this.dataSource = '',
+    this.dataAligned = false,
   });
 
   bool get hasFigures => figures.isNotEmpty || (pngBase64 ?? '').isNotEmpty;
@@ -1061,6 +1112,7 @@ if __name__ == '__main__':
         timedOut: result.timedOut,
         outcomes: outcome,
         dataSource: source.label,
+        dataAligned: source.dataAligned,
       );
       if (fallback != null) return fallback;
       final note = result.unavailable
@@ -1094,6 +1146,7 @@ if __name__ == '__main__':
         lintIssues: lintIssues,
         protocolExecuted: script == protocol,
         dataSource: source.label,
+        dataAligned: source.dataAligned,
       );
     }
 
@@ -1168,6 +1221,7 @@ if __name__ == '__main__':
       lintIssues: lintIssues,
       protocolExecuted: script == protocol,
       dataSource: source.label,
+      dataAligned: source.dataAligned,
     );
   }
 
@@ -1185,6 +1239,7 @@ if __name__ == '__main__':
     required bool timedOut,
     required PythonHealingOutcome outcomes,
     required String dataSource,
+    required bool dataAligned,
   }) async {
     if (unavailable || timedOut || script == protocol) return null;
     final fallbackResult = await service.run(
@@ -1254,6 +1309,7 @@ if __name__ == '__main__':
       figureName: figureName,
       protocolExecuted: true,
       dataSource: dataSource,
+      dataAligned: dataAligned,
     );
   }
 

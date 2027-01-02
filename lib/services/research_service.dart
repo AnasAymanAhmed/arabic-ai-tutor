@@ -2021,6 +2021,7 @@ class ResearchService {
     Map<String, String> hypothesisVerdicts = const {};
     List<String> engineLintIssues = const [];
     String engineDataSource = '';
+    List<DatasetAlignmentViolation> datasetAlignmentViolations = const [];
     var engineFourExecuted = false;
     var claimAudit = ClaimAuditReport.empty;
     var symbolGuard = SymbolGuardReport.clean;
@@ -2709,6 +2710,22 @@ class ResearchService {
           stationIndex: ResearchStation.writing,
           chapter: experimentIndex + 1,
         );
+        // The harvest is bound only when it is about this topic: a World Bank
+        // macro indicator is never the dataset of an energy study (F1).
+        final datasetBinding = ExperimentDataSource.fromDocuments(
+          _harvestDocuments,
+          topic: prompt,
+        );
+        datasetAlignmentViolations = datasetBinding.violations;
+        for (final violation in datasetBinding.violations) {
+          progress(
+            isEnglishReport
+                ? '⛔ Dataset alignment audit — ${violation.summary}'
+                : '⛔ تدقيق محاذاة البيانات — ${violation.summary}',
+            stationIndex: ResearchStation.writing,
+            chapter: experimentIndex + 1,
+          );
+        }
         final run = await _experiments.execute(
           sectionText: experimentDraft,
           contract: modelContract,
@@ -2717,7 +2734,7 @@ class ResearchService {
           sectionNumber: experimentIndex + 1,
           ir: researchIr,
           spec: codeSpec,
-          data: ExperimentDataSource.fromDocuments(_harvestDocuments),
+          data: datasetBinding.data,
           onProgress: (message) => progress(
             message,
             stationIndex: ResearchStation.writing,
@@ -2851,6 +2868,11 @@ class ResearchService {
             'verdicts': run.verdicts,
             'figures': run.figures.keys.toList(growable: false),
             'dataSource': run.dataSource,
+            'dataAligned': run.dataAligned,
+            'datasetAlignment': [
+              for (final violation in datasetAlignmentViolations)
+                violation.summary,
+            ],
             'lintIssues': run.lintIssues,
             'note': run.note,
           },
