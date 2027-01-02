@@ -53,6 +53,7 @@ flutter:
     - books/science.md
     - assets/fonts/
     - assets/katex/
+    - assets/katex/fonts/
   fonts:
     - family: Cairo
       fonts:

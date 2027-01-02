@@ -489,11 +489,28 @@ forbidden.
   gate is the synchronous `data-math-ready` attribute set by
   `ResearchPdfTemplate.luxuryMathBootstrap()`, awaited before any screenshot
   (Q15); `_wrapHtmlDocument` only emits it when the body carries a math span.
+- The 20 woff2 faces `katex.min.css` references through `url(fonts/…)` ship
+  under `assets/katex/fonts/` (~300 KB, `ResearchPdfTemplate.katexFontFiles`).
+  `ResearchPdfTemplate.katexCssWithEmbeddedFonts()` rewrites each `@font-face`
+  `src` to `url(data:font/woff2;base64,…)` because the renderer is an HTML
+  engine and cannot read the Flutter bundle; a face whose bytes are missing is
+  dropped rather than shipped as a dangling `url()`. Without this the CSS fell
+  back to a device serif for `KaTeX_Main`, so the luxury math printed with
+  substitute glyphs and wrong metrics. `.katex` therefore keeps `KaTeX_Main`
+  first (`'NotoSansMath'` only behind it as coverage fallback); `.math`,
+  `.frac` and `.math-callout` stay on the embedded math family.
+- Q35 (`Font resource does not resolve`) audits every `@font-face` `src` and
+  every `url(…)` outside `<script>`/`<pre>`/`<code>`: anything that is not
+  `data:` (or a `#` fragment) is a **BLOCK**, and `ResearchQualityRules.repair`
+  inlines it from the registered bundle first. The `src:` declaration is
+  delimited at parenthesis depth zero, because a base64 payload carries its own
+  `;` and the fallback chain carries commas.
 - Tests: `test/research_errors_registry_test.dart` (one case per rule),
   `test/character_coverage_audit_test.dart` (bundled fonts),
   `test/export_font_embedding_test.dart` (base64 `@font-face` in both sheets,
-  no network resource, embedded family first) and the end-to-end Q1/Q6/Q21/Q31
-  case in `test/proactive_pdf_guard_test.dart`.
+  no network resource, embedded family first, every KaTeX face inlined and the
+  `.katex` rule keeping `KaTeX_Main`) and the end-to-end Q1/Q6/Q21/Q31 case in
+  `test/proactive_pdf_guard_test.dart`.
 
 ## Live-run signal, interrupted runs and the per-chapter retry (task 3)
 

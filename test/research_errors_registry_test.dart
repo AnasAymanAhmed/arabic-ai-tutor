@@ -502,7 +502,7 @@ void main() {
     });
   });
 
-  group('quality rules (Part 3, Q1–Q34)', () {
+  group('quality rules (Part 3, Q1–Q35)', () {
     /// Audits the raw defect first (the check must not be vacuous), then the
     /// repair, then the clean document.
     void repairs(
@@ -776,6 +776,43 @@ void main() {
       expect(healed, contains('<title>'));
       expect(healed, contains('size: A4'));
       expect(ResearchErrorRegistry.audit(healed).failedRuleIds, isNot(contains('Q34')));
+    });
+
+    test('Q35: font resource does not resolve', () {
+      ResearchQualityRules.registerKatexFonts({
+        'KaTeX_Main-Regular.woff2': 'QUJD',
+      });
+      addTearDown(ResearchQualityRules.clearFontBytes);
+      const css = '@font-face{font-family:KaTeX_Main;'
+          'src:url(fonts/KaTeX_Main-Regular.woff2) format("woff2"),'
+          'url(fonts/KaTeX_Main-Regular.woff) format("woff")}';
+      final raw = _auditDocument(
+        '<p>Body text of the report.</p>',
+        style: '${ResearchErrorRegistry.guardStyle} $css',
+      );
+
+      expect(
+        ResearchErrorRegistry.audit(raw).failedRuleIds,
+        contains('Q35'),
+        reason: 'a url() the renderer cannot resolve must be detected',
+      );
+      final healed = ResearchErrorRegistry.enforceDocument(raw).html;
+      expect(healed, contains('url(data:font/woff2;base64,QUJD)'));
+      expect(healed.contains('url(fonts/'), isFalse);
+      expect(
+        ResearchErrorRegistry.audit(healed).failedRuleIds,
+        isNot(contains('Q35')),
+      );
+    });
+
+    test('Q35: blocks when the face is not bundled', () {
+      final raw = _auditDocument(
+        '<style>@font-face{font-family:KaTeX_Main;'
+        'src:url(fonts/Missing-Face.woff2) format("woff2")}</style>'
+        '<p>Body text of the report.</p>',
+      );
+      expect(ResearchErrorRegistry.audit(raw).failedRuleIds, contains('Q35'));
+      expect(ResearchErrorRegistry.ruleFor('Q35')?.blocks, isTrue);
     });
   });
 }

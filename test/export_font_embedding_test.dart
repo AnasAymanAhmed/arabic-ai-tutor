@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -21,6 +22,12 @@ void main() {
   final mathFont = Uint8List.fromList(
     File('assets/fonts/NotoSansMath-Regular.ttf').readAsBytesSync(),
   );
+  final katexFonts = {
+    for (final name in ResearchPdfTemplate.katexFontFiles)
+      name: base64Encode(
+        File('assets/katex/fonts/$name').readAsBytesSync(),
+      ),
+  };
 
   const markdown = '''
 # Chapter 1 — Problem
@@ -91,7 +98,12 @@ The posterior is proportional to the likelihood of the observed series.
       expect(html, contains(".math, .math-callout, .frac"));
       for (final rule in RegExp(r'[^{}]*\{[^}]*NotoSansMath[^}]*\}')
           .allMatches(html)) {
-        expect(rule.group(0), contains('.math'));
+        // The family is declared on our own math markup and on the rendered
+        // KaTeX tree (Q35); it never leads a body stack.
+        expect(
+          rule.group(0),
+          anyOf(contains('.math'), contains('.katex')),
+        );
       }
     });
 
@@ -164,6 +176,85 @@ The posterior is proportional to the likelihood of the observed series.
       html.indexOf(ResearchQualityRules.readinessAttribute),
       lessThan(html.indexOf('</body>')),
     );
+  });
+
+  group('bundled KaTeX faces (Q35)', () {
+    setUp(() {
+      ResearchPdfTemplate.registerKatex(
+        css: File('assets/katex/katex.min.css').readAsStringSync(),
+        js: File('assets/katex/katex.min.js').readAsStringSync(),
+        autoRender: File('assets/katex/auto-render.min.js').readAsStringSync(),
+        fonts: katexFonts,
+      );
+    });
+
+    test('every @font-face source is inlined, none points into the bundle', () {
+      final html = ResearchExportService.assembleExportDocument(
+        title: 'KaTeX metrics',
+        markdown: markdown,
+        landscapeSlides: false,
+        style: ResearchPdfStyle.luxury,
+        fontBytes: mathFont,
+        figures: const {},
+        textFontBytes: textFont,
+        boldFontBytes: boldFont,
+      ).html;
+
+      final faces = RegExp(r'@font-face\s*\{[^}]*\}').allMatches(html);
+      expect(faces, isNotEmpty, reason: 'the KaTeX sheet must ship its faces');
+      for (final face in faces) {
+        expect(face.group(0), contains('url(data:font/'));
+        expect(face.group(0), contains(';base64,'));
+      }
+      expect(
+        html,
+        contains('url(data:font/woff2;base64,'),
+        reason: 'the KaTeX faces must be inlined as woff2',
+      );
+      expect(html.contains('url(fonts/'), isFalse);
+      expect(html.contains('.woff)'), isFalse);
+      // The families KaTeX actually typesets with are the ones that matter.
+      for (final family in [
+        'KaTeX_Main',
+        'KaTeX_Math',
+        'KaTeX_Size1',
+        'KaTeX_Size4',
+        'KaTeX_AMS',
+      ]) {
+        expect(html, contains('font-family:$family'), reason: family);
+      }
+    });
+
+    test('the rendered math keeps its own metrics instead of a text family', () {
+      final html = ResearchExportService.assembleExportDocument(
+        title: 'KaTeX metrics',
+        markdown: markdown,
+        landscapeSlides: false,
+        style: ResearchPdfStyle.luxury,
+        fontBytes: mathFont,
+        figures: const {},
+        textFontBytes: textFont,
+        boldFontBytes: boldFont,
+      ).html;
+      final katexRule = RegExp(
+        r'\.katex \{[^}]*\}',
+      ).firstMatch(html)!.group(0)!;
+      expect(katexRule, contains('KaTeX_Main'));
+      expect(katexRule.trimLeft(), contains('font-family: KaTeX_Main'));
+    });
+
+    test('a dangling font url is repaired instead of shipped', () {
+      ResearchQualityRules.registerKatexFonts(katexFonts);
+      addTearDown(ResearchQualityRules.clearFontBytes);
+      final repaired = ResearchQualityRules.repair(
+        '<html><head><title>T</title><style>'
+        '@font-face{font-family:KaTeX_Main;src:url(fonts/'
+        'KaTeX_Main-Regular.woff2) format("woff2")}'
+        '</style></head><body><p>Body text of the report.</p></body></html>',
+      );
+      expect(repaired, contains('url(data:font/woff2;base64,'));
+      expect(repaired.contains('url(fonts/'), isFalse);
+    });
   });
 
   test('a missing text font blocks instead of shipping a bare family', () {

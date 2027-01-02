@@ -24,11 +24,17 @@ class KatexBundle {
     required this.css,
     required this.js,
     required this.autoRender,
+    this.fonts = const {},
   });
 
   final String css;
   final String js;
   final String autoRender;
+
+  /// Base64 woff2 payloads by file name (`KaTeX_Main-Regular.woff2` → base64).
+  /// The KaTeX stylesheet references them through `url(fonts/…)`; inlining the
+  /// bytes is the only way the HTML renderer can reach them (Q35).
+  final Map<String, String> fonts;
 }
 
 class ResearchExportService {
@@ -244,7 +250,9 @@ class ResearchExportService {
         css: katex.css,
         js: katex.js,
         autoRender: katex.autoRender,
+        fonts: katex.fonts,
       );
+      ResearchQualityRules.registerKatexFonts(katex.fonts);
     }
     ResearchQualityRules.registerFontBytes(
       text: textFontBytes,
@@ -376,7 +384,19 @@ class ResearchExportService {
       final autoRender = await rootBundle.loadString(
         'assets/katex/auto-render.min.js',
       );
-      _cachedKatex = KatexBundle(css: css, js: js, autoRender: autoRender);
+      final fonts = <String, String>{};
+      for (final name in ResearchPdfTemplate.katexFontFiles) {
+        final bytes = await _loadAsset('assets/katex/fonts/$name');
+        if (bytes != null && bytes.isNotEmpty) {
+          fonts[name] = base64Encode(bytes);
+        }
+      }
+      _cachedKatex = KatexBundle(
+        css: css,
+        js: js,
+        autoRender: autoRender,
+        fonts: fonts,
+      );
       return _cachedKatex;
     } on Object {
       return null;

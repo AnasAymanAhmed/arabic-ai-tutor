@@ -22,14 +22,45 @@ class ResearchPdfTemplate {
   static String katexJs = '';
   static String katexAutoRenderJs = '';
 
+  /// The woff2 faces `katex.min.css` references through `url(fonts/…)`. They
+  /// ship under `assets/katex/fonts/` and are inlined as base64 `@font-face`
+  /// sources, so `KaTeX_Main`, `KaTeX_Math` and `KaTeX_Size1..4` resolve with
+  /// their real metrics instead of falling back to a substitute serif (Q35).
+  static const List<String> katexFontFiles = [
+    'KaTeX_AMS-Regular.woff2',
+    'KaTeX_Caligraphic-Bold.woff2',
+    'KaTeX_Caligraphic-Regular.woff2',
+    'KaTeX_Fraktur-Bold.woff2',
+    'KaTeX_Fraktur-Regular.woff2',
+    'KaTeX_Main-Bold.woff2',
+    'KaTeX_Main-BoldItalic.woff2',
+    'KaTeX_Main-Italic.woff2',
+    'KaTeX_Main-Regular.woff2',
+    'KaTeX_Math-BoldItalic.woff2',
+    'KaTeX_Math-Italic.woff2',
+    'KaTeX_SansSerif-Bold.woff2',
+    'KaTeX_SansSerif-Italic.woff2',
+    'KaTeX_SansSerif-Regular.woff2',
+    'KaTeX_Script-Regular.woff2',
+    'KaTeX_Size1-Regular.woff2',
+    'KaTeX_Size2-Regular.woff2',
+    'KaTeX_Size3-Regular.woff2',
+    'KaTeX_Size4-Regular.woff2',
+    'KaTeX_Typewriter-Regular.woff2',
+  ];
+
+  static Map<String, String> katexFonts = const {};
+
   static void registerKatex({
     required String css,
     required String js,
     required String autoRender,
+    Map<String, String> fonts = const {},
   }) {
     katexCss = css;
     katexJs = js;
     katexAutoRenderJs = autoRender;
+    katexFonts = Map<String, String>.unmodifiable(fonts);
   }
 
   static bool get hasKatex =>
@@ -178,7 +209,10 @@ class ResearchPdfTemplate {
     .callout-definition { background: #fefce8; border-$accentSide-color: #a16207; }
     a { color: #1d4ed8; text-decoration: none; border-bottom: 0.5pt dotted #93c5fd; word-break: break-all; }
     .ref-url { word-break: break-all; overflow-wrap: anywhere; unicode-bidi: plaintext; }
-    .math, .math-callout, .frac, .katex { font-family: 'NotoSansMath', 'Noto Sans Math', 'KaTeX_Main', 'DejaVu Sans', serif; }
+    .math, .math-callout, .frac { font-family: 'NotoSansMath', 'Noto Sans Math', 'DejaVu Sans', serif; }
+    /* The bundled KaTeX faces resolve (Q35), so the rendered math keeps its own
+       metrics; the embedded families only catch a glyph KaTeX lacks. */
+    .katex { font-family: KaTeX_Main, 'NotoSansMath', 'Noto Sans Math', 'DejaVu Sans', serif; }
     .math .math-text, .frac .math-text, .katex .math-text { font-family: $textStack 'Segoe UI', Arial, sans-serif; }
     .katex-display { margin: 10pt 0; page-break-inside: avoid; }
     /* No automatic marker on top of the canonical "N." prefix (E2). */
@@ -209,22 +243,47 @@ class ResearchPdfTemplate {
   }
 
   /// Head additions of the luxury document: the bundled KaTeX stylesheet and
-  /// its scripts, inlined so no network request is ever issued (Q14). The
-  /// stylesheet's own `@font-face` blocks are dropped: the embedded math font
-  /// supplies the glyphs.
+  /// its scripts, inlined so no network request is ever issued (Q14). Every
+  /// `@font-face` the stylesheet declares is rewritten to a base64 woff2 source
+  /// so `KaTeX_Main` and friends resolve with their real metrics; a face whose
+  /// bytes are missing is dropped rather than shipped as a dangling `url()`
+  /// (Q35).
   static String luxuryHeadAssets() {
     if (!hasKatex) return '';
     final buffer = StringBuffer();
     if (katexCss.isNotEmpty) {
-      final stripped = katexCss.replaceAll(
-        RegExp(r'@font-face\{[^}]*\}'),
-        '',
-      );
-      buffer.writeln('  <style>$stripped</style>');
+      buffer.writeln('  <style>${katexCssWithEmbeddedFonts(katexCss)}</style>');
     }
     buffer.writeln('  <script>$katexJs</script>');
     buffer.writeln('  <script>$katexAutoRenderJs</script>');
     return buffer.toString();
+  }
+
+  static final RegExp _fontFaceBlock = RegExp(r'@font-face\s*\{[^}]*\}');
+  static final RegExp _fontSrcDeclaration = RegExp(r'src\s*:[^;}]*');
+  static final RegExp _fontSrcUrl = RegExp(
+    "url\\(\\s*[\"']?fonts/([^)\"']+)[\"']?\\s*\\)",
+  );
+
+  /// Rewrites every `@font-face` of the bundled KaTeX stylesheet so its source
+  /// is the base64 woff2 carried by the app: the renderer is an HTML engine and
+  /// cannot load `fonts/…` from the Flutter bundle (Q35).
+  ///
+  /// A face whose bytes are missing is dropped: shipping the `url()` anyway is
+  /// what silently substituted a device serif for `KaTeX_Main`.
+  static String katexCssWithEmbeddedFonts(String css) {
+    if (css.isEmpty) return css;
+    return css.replaceAllMapped(_fontFaceBlock, (match) {
+      final block = match.group(0)!;
+      final url = _fontSrcUrl.firstMatch(block);
+      final name = url?.group(1);
+      final bytes = name == null ? null : katexFonts[name];
+      if (name == null || bytes == null || bytes.isEmpty) return '';
+      return block.replaceFirst(
+        _fontSrcDeclaration,
+        "src: url(data:font/woff2;base64,$bytes) format('woff2')",
+      );
+    });
   }
 
   /// Rendered at the end of `<body>`: renders `\(…\)`, `\[…\]` and `$$…$$`

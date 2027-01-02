@@ -554,6 +554,13 @@ repairs skip `pre`, `code`, `style` and `script` without exception.
 
 * **Detection:** missing document title, or a page size that is not A4 (A4 landscape for slides).
 * **Repair:** set it, BLOCK on a mismatch.
+### Q35 · Font resource does not resolve
+
+* **Detection:** an `@font-face` `src` or any `url(…)` in the export HTML that is neither inlined (`data:`) nor a face bundled under `assets/katex/fonts/`.
+* **Repair:** inline the bundled woff2 as a base64 `data:` source (the bundled
+  KaTeX stylesheet references `url(fonts/KaTeX_*.woff2)` and the renderer cannot
+  see the Flutter bundle, so `KaTeX_Main` used to fall back to a device serif);
+  BLOCK when the bytes are missing.
 
 ## Enforcement matrix
 
@@ -614,6 +621,7 @@ repairs skip `pre`, `code`, `style` and `script` without exception.
 | Q32 | `ResearchQualityRules` Q32 repair | `Q32: leaked html tags as text` |
 | Q33 | `ResearchQualityRules` Q33 repair | `Q33: duplicate title in the body` |
 | Q34 | `ResearchQualityRules` Q34 repair | `Q34: export metadata` |
+| Q35 | `ResearchQualityRules` Q35 repair (inlines the bundled woff2, BLOCK when absent) | `Q35: font resource does not resolve` |
 
 ## Change protocol
 

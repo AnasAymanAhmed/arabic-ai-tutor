@@ -51,6 +51,7 @@ const List<QualityRule> qualityRules = [
   (id: 'Q32', title: 'Leaked HTML tags as text', blocks: false),
   (id: 'Q33', title: 'Duplicate title in the body', blocks: false),
   (id: 'Q34', title: 'Export metadata', blocks: true),
+  (id: 'Q35', title: 'Font resource does not resolve', blocks: true),
 ];
 
 /// The embedded text family the export declares for the body.
@@ -61,6 +62,7 @@ const String embeddedMathFamily = 'NotoSansMath';
 
 abstract final class ResearchQualityRules {
   static List<FontCoverage> _coverage = const [];
+  static Map<String, String> _katexFonts = const {};
   static Uint8List? _textFont;
   static Uint8List? _boldFont;
   static Uint8List? _mathFont;
@@ -87,7 +89,12 @@ abstract final class ResearchQualityRules {
     _textFont = null;
     _boldFont = null;
     _mathFont = null;
+    _katexFonts = const {};
   }
+
+  /// The bundled KaTeX faces (base64 woff2 by file name) the Q35 repair inlines.
+  static void registerKatexFonts(Map<String, String> fonts) =>
+      _katexFonts = Map<String, String>.unmodifiable(fonts);
 
   /// `@font-face` block for the embedded families, empty when the bytes are
   /// missing (the Q12 audit then reports a blocking violation).
@@ -117,6 +124,7 @@ abstract final class ResearchQualityRules {
     if (html.isEmpty) return html;
     var output = html;
     output = _injectFontFaces(output); // Q12
+    output = _inlineFontResources(output); // Q35
     output = _fixMojibake(output); // Q6
     output = _unescapeDoubleEntities(output); // Q5
     output = _decodeLeakedTags(output); // Q32
@@ -166,6 +174,7 @@ abstract final class ResearchQualityRules {
     _auditCharacters(prose, fail); // Q8, Q9, Q10, Q11
     _auditFonts(html, fail); // Q12, Q13 (raw html: the CSS lives in <style>)
     _auditNetwork(html, fail); // Q14
+    _auditFontResources(html, fail); // Q35
     _auditReadiness(html, fail); // Q15
     _auditCodeOverflow(html, fail); // Q16
     _auditLongTokens(prose, fail); // Q17
@@ -1190,6 +1199,117 @@ abstract final class ResearchQualityRules {
     if (RegExp(r'@import\s+url\(\s*["'"'"']?https?://', caseSensitive: false)
         .hasMatch(html)) {
       fail('Q14', 'remote @import in the stylesheet');
+    }
+  }
+
+  static final RegExp _fontSrcDeclaration = RegExp(
+    r'src\s*:',
+    caseSensitive: false,
+  );
+  static final RegExp _fontFaceRule = RegExp(
+    r'@font-face\s*\{[^}]*\}',
+    caseSensitive: false,
+  );
+  static final RegExp _urlReference = RegExp(
+    r'url\(\s*["' "'" r']?([^)"' "'" r']*)["' "'" r']?\s*\)',
+  );
+
+  /// `<script>`, `<pre>` and `<code>` never carry a stylesheet, and a code
+  /// sample that prints `url(fonts/…)` must not be mistaken for a resource.
+  static String _maskForFontAudit(String html) => html.replaceAll(
+    RegExp(r'<(script|pre|code)\b[^>]*>[\s\S]*?</\1\s*>', caseSensitive: false),
+    ' ',
+  );
+
+  /// Inside the export HTML a font reference resolves only when its bytes are
+  /// inlined: the renderer is an HTML engine and cannot see the Flutter bundle,
+  /// so `url(fonts/…)` is a dangling reference even though the file ships.
+  static bool _resolvableFontResource(String raw) {
+    final value = raw.trim().replaceAll('"', '').replaceAll("'", '');
+    if (value.isEmpty) return false;
+    if (value.toLowerCase().startsWith('data:')) return true;
+    return value.startsWith('#');
+  }
+
+  /// Q35 repair: rewrite every `url(fonts/<face>.woff2)` to the base64 payload
+  /// the app carries, so the renderer never reaches for a file it cannot see.
+  ///
+  /// Inside an `@font-face` the whole `src:` list is rebuilt from the faces that
+  /// could be inlined — a stale `.woff`/`.ttf` fallback would keep the reference
+  /// dangling — and a face with no inlinable source is dropped entirely.
+  static String _inlineFontResources(String html) {
+    if (html.isEmpty) return html;
+    var output = html;
+    if (_katexFonts.isNotEmpty) {
+      output = output.replaceAllMapped(_fontFaceRule, (match) {
+        final block = match.group(0)!;
+        final range = _srcDeclarationRange(block);
+        if (range == null) return block;
+        final sources = <String>[];
+        for (final url in _urlReference.allMatches(
+          block.substring(range.start, range.end),
+        )) {
+          final inlined = _inlineFontUrl(url.group(1) ?? '');
+          if (inlined != null) sources.add(inlined);
+        }
+        if (sources.isEmpty) return '';
+        return block.replaceRange(
+          range.start,
+          range.end,
+          'src: ${sources.join(', ')};',
+        );
+      });
+      output = output.replaceAllMapped(_urlReference, (match) {
+        final inlined = _inlineFontUrl(match.group(1) ?? '');
+        return inlined ?? match.group(0)!;
+      });
+    }
+    return output;
+  }
+
+  /// The `src:` declaration of an `@font-face` block. A plain `[^;}]*` scan is
+  /// wrong twice over: a base64 payload carries its own `;` and the fallback
+  /// chain carries commas, so the declaration is delimited at parenthesis depth
+  /// zero instead.
+  static ({int start, int end})? _srcDeclarationRange(String block) {
+    final keyword = _fontSrcDeclaration.firstMatch(block);
+    if (keyword == null) return null;
+    var depth = 0;
+    var index = keyword.end;
+    while (index < block.length) {
+      final char = block[index];
+      if (char == '(') depth++;
+      if (char == ')') depth = depth > 0 ? depth - 1 : 0;
+      if ((char == ';' || char == '}') && depth == 0) break;
+      index++;
+    }
+    return (start: keyword.start, end: index);
+  }
+
+  /// The base64 `url()` of a font the app bundles, or `null` when the value is
+  /// already self-contained or no bytes are available for it.
+  static String? _inlineFontUrl(String raw) {
+    if (_resolvableFontResource(raw)) return 'url(${raw.trim()})';
+    final value = raw.trim().replaceAll('"', '').replaceAll("'", '');
+    final bytes = _katexFonts[value.split('/').last];
+    if (bytes == null || bytes.isEmpty) return null;
+    return "url(data:font/woff2;base64,$bytes) format('woff2')";
+  }
+
+  static void _auditFontResources(
+    String html,
+    void Function(String, String) fail,
+  ) {
+    final scanned = _maskForFontAudit(html);
+    for (final match in _urlReference.allMatches(scanned)) {
+      if (_resolvableFontResource(match.group(1) ?? '')) continue;
+      fail('Q35', 'font resource ${match.group(0)} does not resolve');
+      return;
+    }
+    for (final match in _fontFaceRule.allMatches(scanned)) {
+      if (_fontSrcDeclaration.hasMatch(match.group(0)!)) continue;
+      fail('Q35', 'an @font-face declares no resolvable src');
+      return;
     }
   }
 
