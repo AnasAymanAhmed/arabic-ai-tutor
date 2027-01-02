@@ -135,6 +135,40 @@ void main() {
       expect(name, 'نمذجة_السلاسل_الزمنية_الهرمية_Luxury.pdf');
     });
 
+    test('a duplicated title marker never reaches the file name', () {
+      final name = ResearchExportService.exportFileName(
+        title: 'Spatio-Temporal Tensor Model_1',
+        style: ResearchPdfStyle.luxury,
+      );
+      expect(name, 'Spatio-Temporal_Tensor_Model_Luxury.pdf'.replaceAll('-', '_'));
+      expect(name.contains('_1'), isFalse);
+    });
+
+    test('an Arabic-only topic is not replaced by the generic title', () {
+      const markdown = '''# نمذجة السلاسل الزمنية الهرمية
+
+## 1. المشكلة
+
+نص عربي فقط يصف المشكلة الإحصائية بدقة.
+
+## 2. المنهجية
+
+نص عربي يصف المنهجية.
+''';
+      final title = ResearchExportService.resolveReportTitle(
+        'Academic Research Report',
+        markdown,
+      );
+      expect(title, contains('نمذجة'));
+      expect(
+        ResearchExportService.exportFileName(
+          title: title,
+          style: ResearchPdfStyle.luxury,
+        ),
+        isNot(startsWith('Academic_Research_Report')),
+      );
+    });
+
     test('an empty title falls back to a timestamped report name', () {
       final name = ResearchExportService.exportFileName(
         title: '   ',
