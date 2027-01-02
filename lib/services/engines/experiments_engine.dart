@@ -56,14 +56,29 @@ class ExperimentDataSource {
     real: false,
   );
 
+  /// The bound series only — the audit verdicts are dropped. Callers that must
+  /// report a refused harvest use [bindWithAudit].
+  static ExperimentDataSource? fromDocuments(
+    Iterable<HarvestedDocument> documents, {
+    String topic = '',
+    int maxPoints = 96,
+    int minPoints = 12,
+  }) => bindWithAudit(
+    documents,
+    topic: topic,
+    maxPoints: maxPoints,
+    minPoints: minPoints,
+  ).data;
+
   /// Binds the real Open-Meteo or World Bank arrays harvested by Engine 1, but
-  /// only when the series is about [topic]. A misaligned harvest is recorded in
-  /// [violations] and demoted to the synthetic generator.
+  /// only when the series is about [topic]: a misaligned harvest is recorded in
+  /// [violations] and demoted to the synthetic generator. A topic-less call is
+  /// the legacy binding — nothing was audited, so `dataAligned` stays false.
   static ({
     ExperimentDataSource? data,
     List<DatasetAlignmentViolation> violations,
   })
-  fromDocuments(
+  bindWithAudit(
     Iterable<HarvestedDocument> documents, {
     String topic = '',
     int maxPoints = 96,
@@ -78,11 +93,13 @@ class ExperimentDataSource {
             ? _openMeteoValues(document.text)
             : _worldBankValues(document.text);
         if (values.length < minPoints) continue;
-        final alignment = DatasetAlignmentAuditor.assess(
-          topic: topic,
-          document: document,
-        );
-        if (!alignment.aligned) {
+        final alignment = topic.trim().isEmpty
+            ? null
+            : DatasetAlignmentAuditor.assess(
+                topic: topic,
+                document: document,
+              );
+        if (alignment != null && !alignment.aligned) {
           final violation = DatasetAlignmentViolation(
             channel: channel,
             source: document.source,
@@ -102,7 +119,7 @@ class ExperimentDataSource {
             real: true,
             values: _downsample(values, maxPoints),
             channel: channel,
-            dataAligned: true,
+            dataAligned: alignment != null,
           ),
           violations: violations,
         );

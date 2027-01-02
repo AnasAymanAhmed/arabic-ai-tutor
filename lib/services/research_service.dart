@@ -15,7 +15,9 @@ import '../storage/app_storage.dart';
 import '../utils/app_log.dart';
 import '../utils/research_text.dart';
 import 'academic_high_pipeline.dart';
+import 'claim_evidence_ledger.dart';
 import 'curriculum_context_service.dart';
+import 'dataset_alignment_auditor.dart';
 import 'doi_resolver.dart';
 import 'academic_high_appendix.dart';
 import 'engines/engine_checkpoint.dart';
@@ -2725,7 +2727,7 @@ class ResearchService {
         );
         // The harvest is bound only when it is about this topic: a World Bank
         // macro indicator is never the dataset of an energy study (F1).
-        final datasetBinding = ExperimentDataSource.fromDocuments(
+        final datasetBinding = ExperimentDataSource.bindWithAudit(
           _harvestDocuments,
           topic: prompt,
         );
@@ -3556,7 +3558,7 @@ class ResearchService {
     if (claimLedger.entries.isNotEmpty) {
       progress(claimLedger.summary(isEnglish: isEnglishReport));
     }
-    integrity = {...?integrity, 'claimLedger': claimLedger.toJson()};
+    integrity = {...integrity, 'claimLedger': claimLedger.toJson()};
     for (final failure in claimLedger.failures.take(12)) {
       AppLog.info('claims', failure.describe());
     }
@@ -3581,7 +3583,7 @@ class ResearchService {
         progress(doiAudit.summary(isEnglish: isEnglishReport));
       }
       if (doiAudit.dropped.isNotEmpty) {
-        integrity = {...?integrity, 'doiAudit': doiAudit.toJson()};
+        integrity = {...integrity, 'doiAudit': doiAudit.toJson()};
       }
     }
     // Station 4 — the zero-LLM deterministic compiler runs last, after writing
