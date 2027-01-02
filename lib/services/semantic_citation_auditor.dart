@@ -410,7 +410,7 @@ class SemanticCitationAuditor {
         neverCited: neverCited,
         supportedNumbers: supported.toList()..sort(),
         proseFindings: CitationSentenceRepair.audit(text),
-        topicGateActive: TopicAlignment.terms(topic).isNotEmpty,
+        topicGateActive: TopicAlignment.researchDomain(topic: topic).isKnown,
         repairedSentences: repairedSentences,
       ),
     );
