@@ -3,6 +3,9 @@ import 'package:arabic_ai_tutor/services/doi_resolver.dart';
 import 'package:arabic_ai_tutor/services/engines/experiments_engine.dart';
 import 'package:arabic_ai_tutor/services/research_error_registry.dart';
 import 'package:arabic_ai_tutor/services/research_fulltext_harvester.dart';
+import 'package:arabic_ai_tutor/services/synthetic_number_labeller.dart';
+import 'package:arabic_ai_tutor/services/verification_editor_service.dart';
+import 'package:arabic_ai_tutor/utils/research_text.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// A verifier with fixed verdicts: `true` exists, `false` 404, `null` unknown
@@ -250,6 +253,61 @@ nowcast follows the measured irradiance [3].
       });
       expect(honest.verdicts['H3'], 'CONFIRMED');
       expect(honest.violations, isEmpty);
+    });
+  });
+
+  group('F5 · synthetic numbers labelled by code', () {
+    const chapter = '''
+## 7. Executed Results
+
+| Metric | Value |
+| --- | ---: |
+| RMSE | 0.1234 |
+| MAE | 0.0987 |
+
+The proposed model improves the RMSE by 12% over the strongest baseline.
+
+```python
+print('RMSE: 0.1234')
+```
+''';
+
+    test('a synthetic run marks every numeric row and keeps the marker', () {
+      final synthetic = SyntheticNumberLabeller.label(
+        chapter,
+        isSynthetic: true,
+      );
+      expect(synthetic, contains('| RMSE | 0.1234 [Synthetic] |'));
+      expect(synthetic, contains('| MAE | 0.0987 [Synthetic] |'));
+      expect(synthetic, contains('improves the RMSE by 12% [Synthetic]'));
+      // The header row, the separator row and the fenced code stay clean.
+      expect(synthetic, contains('| Metric | Value |'));
+      expect(synthetic, contains('| --- | ---: |'));
+      expect(synthetic, contains("print('RMSE: 0.1234')"));
+      // Never twice.
+      expect(
+        SyntheticNumberLabeller.label(synthetic, isSynthetic: true),
+        synthetic,
+      );
+      // A real aligned run carries no marker at all.
+      final real = SyntheticNumberLabeller.label(chapter, isSynthetic: false);
+      expect(real, chapter);
+      expect(real, isNot(contains(SyntheticNumberLabeller.marker)));
+      // The marker survives the publication sanitiser.
+      final sanitized = VerificationEditorService().sanitizeForPublication(
+        synthetic,
+        isEnglish: true,
+      );
+      expect(sanitized, contains('0.1234 [Synthetic]'));
+      // A stray tag in prose is still an internal leak.
+      expect(
+        ResearchText.hasStraySyntheticTag('tagged [Synthetic] here'),
+        isTrue,
+      );
+      expect(
+        ResearchText.hasStraySyntheticTag('| RMSE | 0.1 [Synthetic] |'),
+        isFalse,
+      );
     });
   });
 }

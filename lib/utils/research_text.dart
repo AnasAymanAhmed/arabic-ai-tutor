@@ -471,6 +471,44 @@ class ResearchText {
     return buffer.toString();
   }
 
+  /// A `[Synthetic]` label the code appends right after a value (`0.1234
+  /// [Synthetic]`) is a deliberate marker, unlike a stray internal tag in prose.
+  static final RegExp valueAnnotatingSynthetic = RegExp(
+    r'(?<=\d)\s*\[\s*(?:synthetic|اصطناعي)\s*\]',
+    caseSensitive: false,
+    unicode: true,
+  );
+
+  static const String _syntheticShield = '\uE200ZKS\uE201';
+
+  /// Drops a stray internal `[Synthetic]` tag but keeps the label that annotates
+  /// a value, which [SyntheticNumberLabeller] appended by code.
+  static String stripStraySyntheticTags(String text) {
+    if (!text.contains('[')) return text;
+    return text
+        .replaceAll(valueAnnotatingSynthetic, _syntheticShield)
+        .replaceAll(
+          RegExp(
+            r'\[\s*(?:synthetic|اصطناعي)\s*\]',
+            caseSensitive: false,
+            unicode: true,
+          ),
+          '',
+        )
+        .replaceAll(_syntheticShield, ' [Synthetic]');
+  }
+
+  /// True when [text] still carries a synthetic tag that is not annotating a
+  /// value.
+  static bool hasStraySyntheticTag(String text) =>
+      text.replaceAll(valueAnnotatingSynthetic, _syntheticShield).contains(
+        RegExp(
+          r'\[\s*(?:synthetic|اصطناعي)\s*\]',
+          caseSensitive: false,
+          unicode: true,
+        ),
+      );
+
   static final RegExp doiPattern = RegExp(
     r'\b10\.\d{4,9}/[^\s"<>()\[\],;]+',
     caseSensitive: false,

@@ -36,6 +36,7 @@ import 'engines/verification_engine.dart';
 import 'math_formalism_validator.dart';
 import 'pdf_exporter.dart';
 import 'python_runner_service.dart';
+import 'synthetic_number_labeller.dart';
 import 'verification_editor_service.dart';
 import 'research_audit.dart';
 import 'research_cancellation.dart';
@@ -2850,13 +2851,17 @@ class ResearchService {
         // The figures belong to the experiment section: append their markers
         // right below the simulation code/results so every export template
         // embeds Figure 1–3 inside the chapter that produced them.
-        final executedSection = PdfExporter.attachFigureMarkers(
-          certificate.applyToChapter(
-            run.sectionText,
+        final executedSection = SyntheticNumberLabeller.label(
+          PdfExporter.attachFigureMarkers(
+            certificate.applyToChapter(
+              run.sectionText,
+              isEnglish: isEnglishReport,
+            ),
+            run.figures,
             isEnglish: isEnglishReport,
           ),
-          run.figures,
-          isEnglish: isEnglishReport,
+          // Only an aligned real series makes the numbers non-synthetic.
+          isSynthetic: !run.dataAligned,
         );
         if (executedSection != experimentDraft) {
           drafts[experimentIndex] = executedSection;
