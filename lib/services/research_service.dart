@@ -3563,6 +3563,7 @@ class ResearchService {
       // G3 — a claim is bound to literature only through a citation that passed
       // both the topic gate and the support score, recomputed after the pass.
       verifiedCitations: citationAudit.survivingNumbers.toSet(),
+      rejectedCitations: rejectedNumbers,
       runtimeNumbers: ClaimEvidenceLedger.payloadNumbers(protocolMetrics),
       appendixText: appendixText,
     );

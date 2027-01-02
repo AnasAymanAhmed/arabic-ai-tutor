@@ -216,6 +216,11 @@ class ClaimEvidenceLedger {
   }
 
   /// Audits [document] and repairs the unbound numeric claims.
+  ///
+  /// [verifiedCitations] must be the references that survived both the topic
+  /// gate and the support score of the citation pass (G3): a marker that points
+  /// at an OFF_TOPIC or WEAK_SUPPORT reference binds nothing. [rejectedCitations]
+  /// is only read to say *why* a marker did not bind.
   ({String text, ClaimLedgerReport report}) audit(
     String document, {
     required bool isEnglish,
@@ -223,6 +228,7 @@ class ClaimEvidenceLedger {
     Set<int> verifiedCitations = const {},
     Set<String> runtimeNumbers = const {},
     String appendixText = '',
+    Set<int> rejectedCitations = const {},
   }) {
     if (document.trim().isEmpty) {
       return (text: document, report: ClaimLedgerReport.empty);
@@ -259,15 +265,30 @@ class ClaimEvidenceLedger {
           continue;
         }
         final numbers = numbersIn(sentence);
-        final citation = _citation
-            .allMatches(sentence)
-            .map((match) => int.tryParse(match.group(1)!) ?? 0)
-            .firstWhere(verifiedCitations.contains, orElse: () => 0);
+        final markers = [
+          for (final match in _citation.allMatches(sentence))
+            int.tryParse(match.group(1)!) ?? 0,
+        ];
+        final citation = markers.firstWhere(
+          verifiedCitations.contains,
+          orElse: () => 0,
+        );
+        final rejected = markers.firstWhere(
+          rejectedCitations.contains,
+          orElse: () => 0,
+        );
         ClaimBinding binding;
         var evidenceId = '';
         if (citation > 0) {
           binding = ClaimBinding.literature;
           evidenceId = '[$citation]';
+        } else if (rejected > 0 &&
+            numbers.isNotEmpty &&
+            !numbers.every(runtimeNumbers.contains)) {
+          // The only marker this claim carries was refused by the citation
+          // gate: it binds nothing, so the claim is unbound (G3).
+          binding = ClaimBinding.none;
+          evidenceId = 'rejected [$rejected]';
         } else if (numbers.isNotEmpty &&
             numbers.every(runtimeNumbers.contains)) {
           binding = ClaimBinding.runtime;
