@@ -14,6 +14,7 @@ import '../models/research_pdf_style.dart';
 import '../utils/research_text.dart';
 import 'math_formalism_validator.dart';
 import 'pdf_exporter.dart';
+import 'scientific_integrity_gate.dart';
 import 'research_error_registry.dart';
 import 'research_pdf_template.dart';
 import 'research_quality_rules.dart';
@@ -51,6 +52,7 @@ class ResearchExportService {
     required String markdown,
     String? fileName,
     String? outputDirectory,
+    IntegrityContext? integrity,
   }) async {
     // Word and both PDF templates share the same post-render gate, and the
     // assembly runs in a background isolate so the UI never freezes; nothing is
@@ -63,6 +65,7 @@ class ResearchExportService {
       style: ResearchPdfStyle.standard,
       fontBytes: fontBytes,
       figures: PdfExporter.engineFigures,
+      integrity: integrity,
     );
     final html = assembled.html;
     final directory = outputDirectory == null
@@ -81,12 +84,14 @@ class ResearchExportService {
     ResearchPdfStyle style = ResearchPdfStyle.standard,
     String? fileName,
     String? outputDirectory,
+    IntegrityContext? integrity,
   }) async {
     final bytes = await buildPdfBytes(
       title: title,
       markdown: markdown,
       landscapeSlides: landscapeSlides,
       style: style,
+      integrity: integrity,
     );
     final directory = outputDirectory == null
         ? await getTemporaryDirectory()
@@ -181,6 +186,7 @@ class ResearchExportService {
     bool landscapeSlides = false,
     ResearchPdfStyle style = ResearchPdfStyle.standard,
     Uint8List? mathFontBytes,
+    IntegrityContext? integrity,
   }) async {
     final (htmlDocument, _) = await prepareDocumentHtml(
       title: title,
@@ -188,6 +194,7 @@ class ResearchExportService {
       landscapeSlides: landscapeSlides,
       style: style,
       mathFontBytes: mathFontBytes,
+      integrity: integrity,
     );
     final format = landscapeSlides
         ? PdfPageFormat.a4.landscape
@@ -215,6 +222,7 @@ class ResearchExportService {
     bool landscapeSlides = false,
     ResearchPdfStyle style = ResearchPdfStyle.standard,
     Uint8List? mathFontBytes,
+    IntegrityContext? integrity,
   }) async {
     // `rootBundle` is a platform service and only exists on the main isolate.
     final fontBytes = mathFontBytes ?? await loadMathFontBytes();
@@ -231,6 +239,7 @@ class ResearchExportService {
       boldFontBytes: boldFont,
       katex: katex,
       figures: PdfExporter.engineFigures,
+      integrity: integrity,
     );
     return (result.html, result.report);
   }
@@ -249,6 +258,7 @@ class ResearchExportService {
     Uint8List? textFontBytes,
     Uint8List? boldFontBytes,
     KatexBundle? katex,
+    IntegrityContext? integrity,
   }) {
     if (figures.isNotEmpty) PdfExporter.registerEngineFigures(figures);
     if (katex != null) {
@@ -294,11 +304,36 @@ class ResearchExportService {
       healed,
       figures: figures,
     ).html;
-    final report = ResearchErrorRegistry.verifyBeforeWrite(
+    final verified = ResearchErrorRegistry.verifyBeforeWrite(
       wrapped,
       figures: figures,
     );
-    return (html: wrapped, report: report);
+    // G7 — the assembled document is audited once more against the verified set
+    // of the report it belongs to. The export is never refused: a run that
+    // waited ten minutes for its report gets its file. The audit is a developer
+    // diagnostic, and the reader gets one deterministic status page at the end
+    // of the document, before the References section.
+    final context = integrity ?? ScientificIntegrityGate.current;
+    final audit = ScientificIntegrityGate.audit(wrapped, context: context);
+    var report = verified;
+    if (audit.isNotEmpty) {
+      report = ResearchGuardReport(
+        checkedRuleIds: [
+          ...verified.checkedRuleIds,
+          for (final id in ScientificIntegrityGate.strictRuleIds)
+            if (!verified.checkedRuleIds.contains(id)) id,
+        ],
+        violations: [
+          ...verified.violations,
+          for (final finding in audit)
+            ResearchViolation(finding.ruleId, finding.describe()),
+        ],
+        healPasses: verified.healPasses,
+      );
+    }
+    ResearchErrorRegistry.lastReport = report;
+    final documented = ScientificIntegrityGate.attach(wrapped, context: context);
+    return (html: documented, report: report);
   }
 
   /// Runs [assembleExportDocument] off the UI isolate and mirrors the resulting
@@ -315,7 +350,11 @@ class ResearchExportService {
     Uint8List? textFontBytes,
     Uint8List? boldFontBytes,
     KatexBundle? katex,
+    IntegrityContext? integrity,
   }) async {
+    // The registered context lives on the main isolate; it crosses into the
+    // worker as plain data.
+    final context = integrity ?? ScientificIntegrityGate.current;
     ({String html, ResearchGuardReport report, String? error}) work() {
       try {
         final assembled = assembleExportDocument(
@@ -328,6 +367,7 @@ class ResearchExportService {
           textFontBytes: textFontBytes,
           boldFontBytes: boldFontBytes,
           katex: katex,
+          integrity: context,
         );
         return (html: assembled.html, report: assembled.report, error: null);
       } on Object catch (error) {

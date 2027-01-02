@@ -129,6 +129,7 @@ class CitationAuditReport {
     this.supportedNumbers = const [],
     this.proseFindings = const [],
     this.topicGateActive = false,
+    this.repairedSentences = 0,
   });
 
   static const CitationAuditReport empty = CitationAuditReport();
@@ -147,6 +148,9 @@ class CitationAuditReport {
 
   final bool topicGateActive;
 
+  /// Sentences a citation removal had to rewrite or delete.
+  final int repairedSentences;
+
   /// The references that passed both the topic gate and the support score: the
   /// only numbers that may bind a claim (gate G3).
   List<int> get survivingNumbers => supportedNumbers;
@@ -158,7 +162,8 @@ class CitationAuditReport {
       ? 'Semantic citation audit: $citationsChecked checked · '
             '${offTopic.length} off-topic · ${weakSupport.length} weak support '
             '(marker removed) · ${neverCited.length} never cited · '
-            '${proseFindings.length} broken sentence(s)'
+            '${proseFindings.length} broken sentence(s) · '
+            '$repairedSentences repaired'
       : 'تدقيق الإحالات الدلالي: $citationsChecked مفحوص · '
             '${offTopic.length} خارج الموضوع · ${weakSupport.length} دعم ضعيف '
             '(أُزيل الوسم) · ${neverCited.length} غير مُستشهد به · '
@@ -172,6 +177,7 @@ class CitationAuditReport {
     'weakSupport': [for (final hit in weakSupport) hit.toJson()],
     'neverCited': neverCited,
     'supported': supportedNumbers,
+    'repairedSentences': repairedSentences,
     'proseFindings': [
       for (final finding in proseFindings)
         {'sentence': finding.sentence, 'reason': finding.reason},
@@ -306,6 +312,7 @@ class SemanticCitationAuditor {
     final supported = <int>{};
     final cited = <int>{};
     var checked = 0;
+    var repairedSentences = 0;
     final lines = document.replaceAll('\r\n', '\n').split('\n');
     var inFence = false;
     for (var index = 0; index < lines.length; index++) {
@@ -383,6 +390,7 @@ class SemanticCitationAuditor {
           survivors: survivors,
           threshold: threshold,
         );
+        repairedSentences++;
         if (repaired.trim().isNotEmpty) kept.add(repaired);
       }
       lines[index] = kept.join(' ');
@@ -403,6 +411,7 @@ class SemanticCitationAuditor {
         supportedNumbers: supported.toList()..sort(),
         proseFindings: CitationSentenceRepair.audit(text),
         topicGateActive: TopicAlignment.terms(topic).isNotEmpty,
+        repairedSentences: repairedSentences,
       ),
     );
   }

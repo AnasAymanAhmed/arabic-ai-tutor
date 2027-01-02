@@ -164,10 +164,33 @@ class ResearchErrorRegistry {
       'Math font shadowing the text font (vanished Greek and accents)',
       historical: false,
     ),
+    ResearchRule(
+      'G1',
+      'Off-topic reference still carrying an in-text marker',
+      historical: false,
+      blocks: true,
+    ),
+    ResearchRule(
+      'G2',
+      'Sentence broken by a citation removal',
+      historical: false,
+      blocks: true,
+    ),
+    ResearchRule(
+      'G3',
+      'Unbound numeric claim in the exported document',
+      historical: false,
+      blocks: true,
+    ),
+    ResearchRule(
+      'G7',
+      'Integrity status page',
+      historical: false,
+    ),
   ];
 
-  /// The full catalogue: the historical and anticipated rules followed by the
-  /// quality rules Q1–Q34.
+  /// The full catalogue: the historical and anticipated rules, the scientific
+  /// integrity gates G1–G3 and the quality rules Q1–Q38.
   static final List<ResearchRule> rules = [
     ..._baseRules,
     for (final rule in qualityRules)

@@ -71,6 +71,11 @@ class ClaimLedgerReport {
 
   int get unboundCount => entries.length - boundCount;
 
+  /// Unbound claims that carry a number: the ones the report may not print as a
+  /// result (G7 status page).
+  int get unboundNumeric =>
+      entries.where((entry) => !entry.passed && entry.numeric).length;
+
   bool get isClean => unboundCount == 0;
 
   String summary({required bool isEnglish}) => isEnglish

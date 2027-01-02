@@ -17,6 +17,7 @@ import '../utils/research_text.dart';
 import 'academic_high_pipeline.dart';
 import 'claim_evidence_ledger.dart';
 import 'report_consistency_gate.dart';
+import 'scientific_integrity_gate.dart';
 import 'curriculum_context_service.dart';
 import 'dataset_alignment_auditor.dart';
 import 'doi_resolver.dart';
@@ -3622,6 +3623,41 @@ class ResearchService {
       }
     }
     integrity = {...?integrity, 'reportConsistency': consistency.toJson()};
+
+    // G7 — register the verified set and the six counts of this report, so the
+    // export can print the integrity status page from the same numbers. The
+    // export itself is never refused.
+    ScientificIntegrityGate.registerReport(
+      IntegrityContext(
+        armed: true,
+        isEnglish: isEnglishReport,
+        topic: prompt,
+        level: certificate.level.label,
+        levelArabic: certificate.level.arabicLabel,
+        reasonCode: certificate.reasonCode?.code,
+        theoretical: certificate.level == EvidenceLevel.theoretical,
+        harvested: reconciliation.harvested,
+        accepted: reconciliation.accepted,
+        cited: consistency.cited,
+        offTopicNumbers: [
+          for (final number in {
+            for (final hit in citationAudit.offTopic) hit.reference,
+          })
+            number,
+        ]..sort(),
+        weakSupportNumbers: [
+          for (final number in {
+            for (final hit in citationAudit.weakSupport) hit.reference,
+          })
+            number,
+        ]..sort(),
+        unboundClaims: claimLedger.unboundNumeric,
+        brokenSentences: citationAudit.repairedSentences,
+        runtimeNumbers: ClaimEvidenceLedger.payloadNumbers(
+          protocolMetrics,
+        ).toList(),
+      ),
+    );
 
     // Station 4 — the zero-LLM deterministic compiler runs last, after writing
     // and right before export: it repairs citation markers, unifies the section

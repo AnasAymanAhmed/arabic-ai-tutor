@@ -408,6 +408,75 @@ responding" dialog on the first tap of **PDF قياسي** / **PDF فاخر**.
 
 ---
 
+## Part 2b — Scientific integrity gates (G1–G3)
+
+The gates of this part judge what a report may *say*. Every one of them is a
+BLOCK in the registry sense — there is no deterministic rewrite at export time,
+so the finding is recorded — but **the export is never refused**: a run that
+waited ten minutes for a 47-page report always gets its file. The audit runs in
+`ResearchExportService.assembleExportDocument()` after `healUntilClean()` and
+before any byte is written, against the verified set the research pipeline
+registered for that report (`ScientificIntegrityGate.registerReport`); a document
+exported outside the pipeline carries no certificate. The findings travel to
+`ResearchErrorRegistry.lastReport`, to the in-app audit log and to one
+deterministic status page at the end of the document. A developer diagnostic
+never enters the reader-facing prose and never restores Appendix C.
+
+### G1 · Off-topic reference still carrying an in-text marker
+
+The audited 47-page report cited a quantum-Bayesian formalism, an ecology
+population-dynamics paper and a corruption-index paper in an energy-forecasting
+study: three of five bibliography entries, 50 in-text markers.
+
+* **Detection:** a marker `[n]` of a reference the topic gate refused
+  (`CitationRejection.offTopic`) survives in the body of any section.
+* **Repair:** none at export time — the repair belongs to the citation pass. A
+  survivor is reported and counted on the status page.
+
+### G2 · Sentence broken by a citation removal
+
+`[1] demonstrates Bayesian state-space estimation …` lost its marker and shipped
+as `Whereas demonstrates Bayesian …`, `while offers a quantum-Bayesian
+formalism`.
+
+* **Detection:** `CitationSentenceRepair.audit()` finds a sentence that opens
+  with `Whereas|While|And|But|As|In contrast` (or بينما / كما / أو), keeps a
+  dangling connector clause (`while offers`) or ends on a bare comma or a
+  subject-less connective.
+* **Repair:** none at export time — the removal itself owns the grammar. A
+  survivor is reported and counted on the status page.
+
+### G3 · Unbound numeric claim in the exported document
+
+The report printed 28 percentage claims (`improves CRPS by at least 5%`,
+`10% lower interval score`) with no citation, no executed number and no marker.
+
+* **Detection:** `ClaimEvidenceLedger.isClaimSentence()` on every sentence of
+  every section (tables, figures, code and the bibliography are excluded): a
+  claim with a number binds to nothing when it carries no `[n]` from the verified
+  set, no number of the executed payload and no deterministic marker.
+* **Repair:** none at export time — the ledger appends `(modelled estimate)` /
+  `(theoretical, not executed)` while the chapter is written. A marker-less
+  survivor is reported and counted on the status page.
+
+### G7 · Integrity status page
+
+The status page is the last page of every exported report and the report itself
+is never withheld. `ScientificIntegrityGate.attach()` inserts one
+`<section class="integrity-status">` before the References section, in the
+standard PDF, the luxury PDF and the Word export (it runs inside the shared
+`assembleExportDocument()` funnel, after `verifyBeforeWrite()`), titled
+`Integrity status` / `حالة السلامة العلمية` and carrying six deterministic lines:
+
+1. `Evidence level: <level> (reason: <REASON_CODE>)` (gate G4)
+2. `Sources: harvested N · accepted M · cited K` (gate F7)
+3. `Citations rejected as off-topic: X` (gate G1)
+4. `Citations with weak support: Y` (gate F6)
+5. `Numeric claims without evidence: Z` (gate F8/G3)
+6. `Sentences removed or rewritten for broken prose: W` (gate G2)
+
+---
+
 ## Part 3 — Quality rules (Q1–Q34)
 
 Part 3 is the typographic and metadata contract of the rendered export. Every

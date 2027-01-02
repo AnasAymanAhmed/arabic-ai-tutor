@@ -100,7 +100,7 @@ void main() {
       expect(specFile.existsSync(), isTrue);
       final spec = specFile.readAsStringSync();
       final documented = RegExp(
-        r'^### ([EPQ]\d+) · ',
+        r'^### ([EPQG]\d+) · ',
         multiLine: true,
       ).allMatches(spec).map((match) => match.group(1)!).toList();
 
