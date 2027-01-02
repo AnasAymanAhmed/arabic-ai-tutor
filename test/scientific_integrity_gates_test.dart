@@ -195,4 +195,61 @@ nowcast follows the measured irradiance [3].
       expect(timedOut.text, document);
     });
   });
+
+  group('F4 · verdicts recomputed in Dart', () {
+    test('a printed CONFIRMED never overrides the numbers', () {
+      const engine = ExperimentsEngine();
+
+      final lied = engine.recomputeVerdicts({
+        'hypotheses': [
+          {
+            'id': 'H1',
+            'test': 'wilcoxon',
+            'statistic': 3.5,
+            'p_value': 0.4,
+            'effect_size': 0.22,
+            'alpha': 0.05,
+            'decision': 'CONFIRMED',
+            'statement': 'the proposed model lowers the RMSE',
+          },
+        ],
+      });
+      expect(lied.verdicts['H1'], 'FALSIFIED');
+      expect(lied.rows.single.decision, VerdictDecision.falsified);
+      expect(lied.violations, hasLength(1));
+      expect(lied.violations.single, contains('CONFIRMED'));
+      expect(lied.violations.single, contains('FALSIFIED'));
+
+      final incomplete = engine.recomputeVerdicts({
+        'hypotheses': [
+          {
+            'id': 'H2',
+            'test': 'wilcoxon',
+            'statistic': 1.0,
+            'effect_size': 0.4,
+            'alpha': 0.05,
+            'verdict': 'CONFIRMED',
+          },
+        ],
+      });
+      expect(incomplete.verdicts['H2'], 'UNVERIFIED');
+      expect(incomplete.rows.single.decision, VerdictDecision.undetermined);
+      expect(incomplete.verdicts['H2'], isNot('CONFIRMED'));
+
+      final honest = engine.recomputeVerdicts({
+        'hypotheses': [
+          {
+            'id': 'H3',
+            'test': 'wilcoxon',
+            'p_value': 0.01,
+            'effect_size': 0.25,
+            'alpha': 0.05,
+            'decision': 'CONFIRMED',
+          },
+        ],
+      });
+      expect(honest.verdicts['H3'], 'CONFIRMED');
+      expect(honest.violations, isEmpty);
+    });
+  });
 }

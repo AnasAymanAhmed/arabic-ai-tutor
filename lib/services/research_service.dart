@@ -2821,6 +2821,15 @@ class ResearchService {
         engineFourExecuted = run.executed;
         protocolMetrics = run.protocolMetrics;
         hypothesisVerdicts = run.verdicts;
+        for (final violation in run.verdictViolations) {
+          progress(
+            isEnglishReport
+                ? '⚖️ Verdict recomputed in Dart — $violation'
+                : '⚖️ أُعيد حساب الحكم في Dart — $violation',
+            stationIndex: ResearchStation.writing,
+            chapter: experimentIndex + 1,
+          );
+        }
         engineLintIssues = run.lintIssues;
         engineDataSource = run.dataSource;
         // One certificate per run, computed in Dart from the facts Engine 4
@@ -2888,6 +2897,7 @@ class ResearchService {
             'metrics': run.metrics,
             'protocolMetrics': run.protocolMetrics,
             'verdicts': run.verdicts,
+            'verdictViolations': run.verdictViolations,
             'figures': run.figures.keys.toList(growable: false),
             'dataSource': run.dataSource,
             'dataAligned': run.dataAligned,

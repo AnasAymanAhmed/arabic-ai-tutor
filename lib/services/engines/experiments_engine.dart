@@ -177,6 +177,9 @@ class ExperimentRun {
   /// True only when the bound series passed the topic alignment audit.
   final bool dataAligned;
 
+  /// Hypotheses whose printed verdict the Dart recomputation contradicted.
+  final List<String> verdictViolations;
+
   const ExperimentRun({
     required this.sectionText,
     this.executed = false,
@@ -196,11 +199,62 @@ class ExperimentRun {
     this.protocolExecuted = false,
     this.dataSource = '',
     this.dataAligned = false,
+    this.verdictViolations = const [],
   });
 
   bool get hasFigures => figures.isNotEmpty || (pngBase64 ?? '').isNotEmpty;
 
   bool get hasProtocolMetrics => protocolMetrics.isNotEmpty;
+}
+
+/// The decision Dart reaches from the numbers a hypothesis printed.
+enum VerdictDecision {
+  confirmed('CONFIRMED'),
+  falsified('FALSIFIED'),
+
+  /// Never printed as CONFIRMED: a missing or NaN number is not evidence.
+  undetermined('UNVERIFIED');
+
+  const VerdictDecision(this.label);
+
+  final String label;
+}
+
+/// One recomputed hypothesis row of the `__METRICS_JSON__` contract.
+class HypothesisVerdict {
+  const HypothesisVerdict({
+    required this.id,
+    required this.test,
+    required this.statistic,
+    required this.pValue,
+    required this.effectSize,
+    required this.alpha,
+    required this.decision,
+    required this.scriptDecision,
+  });
+
+  final String id;
+  final String test;
+  final double? statistic;
+  final double? pValue;
+  final double? effectSize;
+  final double alpha;
+  final VerdictDecision decision;
+
+  /// What the Python protocol printed for this hypothesis.
+  final String scriptDecision;
+
+  String get label => decision.label;
+
+  bool get contradictsScript =>
+      scriptDecision.isNotEmpty &&
+      scriptDecision != label &&
+      !(scriptDecision == 'UNDETERMINED' && label == 'UNVERIFIED');
+
+  String describe() =>
+      '$id: script printed ${scriptDecision.isEmpty ? '—' : scriptDecision}, '
+      'recomputed $label (p = ${pValue ?? '—'}, '
+      '|effect| = ${effectSize?.abs() ?? '—'}, alpha = $alpha)';
 }
 
 /// Asks the model to patch a failing Python script given the exact runtime
@@ -765,7 +819,10 @@ def main():
         verdicts.append({'id': hypothesis['id'], 'metric': hypothesis['metric'],
                          'value': float(proposed), 'reference': float(reference),
                          'relative_improvement': float(improvement),
-                         'verdict': verdict,
+                         'effect_size': float(improvement),
+                         'test': test_name, 'statistic': float(statistic),
+                         'p_value': float(p_value), 'alpha': 0.05,
+                         'decision': verdict, 'verdict': verdict,
                          'statement': hypothesis['statement']})
         print('[%s] %s — %s %.4f vs reference %.4f (relative improvement '
               '%.2f%%, threshold %.1f%%)'
@@ -922,18 +979,81 @@ if __name__ == '__main__':
     return const {};
   }
 
-  Map<String, String> verdictsFrom(Map<String, dynamic> payload) {
+  /// The locked significance level and the minimum effect size a hypothesis
+  /// needs before Dart certifies it as CONFIRMED.
+  static const double defaultAlpha = 0.05;
+  static const double minEffectSize = 0.1;
+
+  /// Recomputes every hypothesis decision from the numbers the protocol
+  /// printed. The printed verdict is a claim; only `p_value`, `effect_size` and
+  /// `alpha` decide.
+  ({
+    Map<String, String> verdicts,
+    List<HypothesisVerdict> rows,
+    List<String> violations,
+  })
+  recomputeVerdicts(Map<String, dynamic> payload) {
     final verdicts = <String, String>{};
+    final rows = <HypothesisVerdict>[];
+    final violations = <String>[];
     final hypotheses = payload['hypotheses'];
-    if (hypotheses is! List) return verdicts;
+    if (hypotheses is! List) {
+      return (verdicts: verdicts, rows: rows, violations: violations);
+    }
     for (final entry in hypotheses) {
       if (entry is! Map) continue;
       final id = entry['id']?.toString().trim() ?? '';
-      final verdict = entry['verdict']?.toString().trim() ?? '';
-      if (id.isEmpty || verdict.isEmpty) continue;
-      verdicts[id] = verdict;
+      if (id.isEmpty) continue;
+      final pValue = _finite(entry['p_value']);
+      final effectSize = _finite(
+        entry['effect_size'] ?? entry['relative_improvement'],
+      );
+      final alpha = _finite(entry['alpha']) ?? defaultAlpha;
+      final scriptDecision =
+          (entry['decision'] ?? entry['verdict'])
+              ?.toString()
+              .trim()
+              .toUpperCase() ??
+          '';
+      final VerdictDecision decision;
+      if (pValue == null || !pValue.isFinite || effectSize == null) {
+        decision = VerdictDecision.undetermined;
+      } else if (pValue > alpha) {
+        decision = VerdictDecision.falsified;
+      } else if (effectSize.abs() >= minEffectSize) {
+        decision = VerdictDecision.confirmed;
+      } else {
+        decision = VerdictDecision.undetermined;
+      }
+      final row = HypothesisVerdict(
+        id: id,
+        test: entry['test']?.toString().trim() ?? '',
+        statistic: _finite(entry['statistic']),
+        pValue: pValue,
+        effectSize: effectSize,
+        alpha: alpha,
+        decision: decision,
+        scriptDecision: scriptDecision,
+      );
+      rows.add(row);
+      verdicts[id] = row.label;
+      if (row.contradictsScript) violations.add(row.describe());
     }
-    return verdicts;
+    return (verdicts: verdicts, rows: rows, violations: violations);
+  }
+
+  /// Hypothesis id → the Dart-recomputed decision label.
+  Map<String, String> verdictsFrom(Map<String, dynamic> payload) =>
+      recomputeVerdicts(payload).verdicts;
+
+  /// A finite double from a JSON scalar, or null for a missing / NaN / infinite
+  /// value (a NaN is never evidence).
+  static double? _finite(Object? value) {
+    final number = value is num
+        ? value.toDouble()
+        : double.tryParse(value?.toString().trim() ?? '');
+    if (number == null || !number.isFinite) return null;
+    return number;
   }
 
   /// Flattens the structured payload into the label → value rows of the
@@ -1168,7 +1288,8 @@ if __name__ == '__main__':
     );
     final fallbackMetrics = parseMetrics(result.stdout);
     final metrics = flatMetricsFrom(payload, fallback: fallbackMetrics);
-    final verdicts = verdictsFrom(payload);
+    final verdictAudit = recomputeVerdicts(payload);
+    final verdicts = verdictAudit.verdicts;
     final heading = isEnglish
         ? '### Automatically executed results'
         : '### النتائج المنفذة آليًا';
@@ -1228,6 +1349,7 @@ if __name__ == '__main__':
       metrics: metrics,
       protocolMetrics: payload,
       verdicts: verdicts,
+      verdictViolations: verdictAudit.violations,
       healAttempts: healed,
       figureName: figureName,
       lintIssues: lintIssues,
@@ -1269,7 +1391,8 @@ if __name__ == '__main__':
       payload,
       fallback: parseMetrics(fallbackResult.stdout),
     );
-    final verdicts = verdictsFrom(payload);
+    final verdictAudit = recomputeVerdicts(payload);
+    final verdicts = verdictAudit.verdicts;
     final buffer = StringBuffer()
       ..writeln(
         isEnglish
@@ -1316,6 +1439,7 @@ if __name__ == '__main__':
       metrics: metrics,
       protocolMetrics: payload,
       verdicts: verdicts,
+      verdictViolations: verdictAudit.violations,
       healAttempts: outcomes.healAttempts,
       lastError: outcomes.errors.isEmpty ? null : outcomes.errors.last,
       figureName: figureName,
@@ -1430,7 +1554,7 @@ if __name__ == '__main__':
       for (final entry in hypotheses) {
         if (entry is! Map) continue;
         final id = entry['id']?.toString() ?? '';
-        final verdict = entry['verdict']?.toString() ?? '';
+        final verdict = verdicts[id] ?? VerdictDecision.undetermined.label;
         final change = _numeric(entry['relative_improvement']);
         buffer.writeln(
           '| $id | ${entry['metric'] ?? ''} | '
@@ -1444,8 +1568,7 @@ if __name__ == '__main__':
       for (final entry in hypotheses) {
         if (entry is! Map) continue;
         final id = entry['id']?.toString() ?? '';
-        final verdict = verdicts[id] ?? entry['verdict']?.toString() ?? '';
-        if (verdict.isEmpty) continue;
+        final verdict = verdicts[id] ?? VerdictDecision.undetermined.label;
         buffer.writeln('- **[$verdict]** $id — ${entry['statement'] ?? ''}');
       }
       buffer.writeln();
