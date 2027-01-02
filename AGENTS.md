@@ -531,3 +531,41 @@ forbidden.
   completedChapters: recovery.completedChapters)`, keeps every other chapter
   untouched, then re-runs the editor and the PDF export. There is still exactly
   one engine card and one engine strip.
+
+## On-device model: budget, memory, fuse and cold start (task 4)
+
+- STEP 0: `flutter_edge_ai`'s `InferenceChat.maxTokens` is the **total session
+  budget**, not the reply budget (`currentTokens` counts prompt + history +
+  reply, `maxTokens - tokenBuffer` is the trim threshold and the engine refuses
+  the turn when the prompt alone would not fit). `OfflineAiService` therefore
+  asks for `sessionTokensFor(prompt, userText)` =
+  `promptTokens + 2048 + 256`, rounded up to a 1024-token bucket and clamped to
+  `_maxSessionTokens = 8192` — the bucket keeps a slightly longer prompt from
+  reloading the model. The old 768/1536/2048 ladder chosen from
+  `userText.length` is gone: one generous budget serves every turn.
+- Repetition fuse: `OfflineAiService.trimDegeneration(text)` is a pure helper
+  (same line / sentence of 40+ chars three times, the same 3..40-char token ten
+  times in a row, two 40+-char lines alternating A,B,A,B,A,B). The streaming
+  loop calls it only after 20+ new characters arrived, looks at the last 1200
+  characters, yields the text up to the first occurrence of the repeated unit
+  and stops — it never throws and never appends an error.
+- Two-turn offline memory: `ChatHistory.forModel` (offline branch) and
+  `AiService._offlineLastTurnContext` carry the previous **two** exchanges —
+  400 characters per question, 600 per answer, 1600 for the whole block, each
+  trimmed from the middle with `…` (`ChatHistory.trimMiddle`). An errored
+  answer ends the chain. The block stays in the system prompt because the
+  session is closed after every turn.
+- Long pastes: `AiService.boundOfflinePrompt` keeps up to 3000 characters
+  unchanged; above that it keeps the first 2500 and the last 500 with `…`
+  between them. The online limits are untouched.
+- Cold start: `OfflineAiService._coldStartTimeout = 120 s` covers `installModel`
+  and `getActiveModel` only while the model is not installed
+  (`_installedModelId == null || _installedModelPath != modelPath`); a warm load,
+  `openSession` and `addQueryChunk` keep the 45 s `_opTimeout`. The timeout
+  message reports the duration that actually elapsed (`_timedOutAfter`), and
+  nothing silently retries the whole generation.
+- The offline prompt now obeys the settings: `AiService.buildOfflineSystemPrompt`
+  (pure, testable) appends `answerStyle.languageRule(general: true)`,
+  `answerStyle.explanationRule` and the custom instruction, and keeps every
+  original offline rule (multiple choice, sentence completion, the image rule).
+  No new setting, no change to the global `ExplanationStyle` default.
