@@ -111,7 +111,7 @@ void main() {
         title: r'MCMC / Lévy: "jumps" & tensor*modes?',
         style: ResearchPdfStyle.standard,
       );
-      expect(name, 'MCMC_Levy_jumps_tensor_modes_Standard.pdf');
+      expect(name, 'MCMC_Levy_Jumps_Tensor_Modes_Standard.pdf');
       expect(RegExp(r'[<>:"/\\|?*]').hasMatch(name), isFalse);
       expect(name, endsWith('_Standard.pdf'));
     });

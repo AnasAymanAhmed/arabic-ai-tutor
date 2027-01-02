@@ -15,6 +15,7 @@ import '../utils/research_text.dart';
 import 'math_formalism_validator.dart';
 import 'pdf_exporter.dart';
 import 'scientific_integrity_gate.dart';
+import 'topic_alignment.dart';
 import 'research_error_registry.dart';
 import 'research_pdf_template.dart';
 import 'research_quality_rules.dart';
@@ -71,7 +72,16 @@ class ResearchExportService {
     final directory = outputDirectory == null
         ? await getTemporaryDirectory()
         : Directory(outputDirectory);
-    final name = fileName ?? exportFileName(title: title, word: true);
+    // A fresh export never carries a numeric suffix: only a real name collision
+    // adds the `_<yyyyMMdd_HHmm>` stamp.
+    final name =
+        fileName ??
+        exportFileName(
+          title: title,
+          word: true,
+          exists: (candidate) =>
+              File(path.join(directory.path, candidate)).existsSync(),
+        );
     final file = File(path.join(directory.path, name));
     await file.writeAsString(html, encoding: utf8, flush: true);
     return file;
@@ -96,7 +106,14 @@ class ResearchExportService {
     final directory = outputDirectory == null
         ? await getTemporaryDirectory()
         : Directory(outputDirectory);
-    final name = fileName ?? exportFileName(title: title, style: style);
+    final name =
+        fileName ??
+        exportFileName(
+          title: title,
+          style: style,
+          exists: (candidate) =>
+              File(path.join(directory.path, candidate)).existsSync(),
+        );
     final file = File(path.join(directory.path, name));
     await file.writeAsBytes(bytes, flush: true);
     return file;
@@ -105,30 +122,129 @@ class ResearchExportService {
   /// Longest topic slug kept in an exported file name.
   static const int maxFileNameSlug = 65;
 
-  /// Topic-based export file name instead of a generic counter:
-  /// `Hierarchical_Bayesian_Tensor_Levy_Forecasting_Luxury.pdf`,
-  /// `…_Standard.pdf`, `….doc`. Only an empty title falls back to
-  /// `Research_Report_<timestamp>`.
+  /// How many significant words of the topic reach the file name.
+  static const int maxFileWords = 8;
+
+  /// Function words of both report languages: they carry no topic.
+  static const Set<String> fileNameStopWords = {
+    // English
+    'a', 'an', 'and', 'are', 'as', 'at', 'be', 'been', 'being', 'both', 'but',
+    'by', 'can', 'could', 'did', 'do', 'does', 'for', 'from', 'had', 'has',
+    'have', 'how', 'if', 'in', 'into', 'is', 'it', 'its', 'may', 'might',
+    'more', 'most', 'must', 'no', 'not', 'of', 'on', 'or', 'our', 'over',
+    'should', 'so', 'than', 'that', 'the', 'their', 'then', 'there', 'these',
+    'this', 'those', 'through', 'to', 'under', 'up', 'via', 'was', 'were',
+    'what', 'when', 'where', 'which', 'while', 'who', 'why', 'will', 'with',
+    'within', 'without', 'would', 'about', 'after', 'against', 'among',
+    'before', 'between', 'during', 'toward', 'towards', 'upon', 'across',
+    'also', 'such', 'per', 'versus', 'using', 'based',
+    // Academic filler
+    'research', 'report', 'paper', 'study', 'studies',
+    // Arabic
+    'في', 'من', 'إلى', 'الى', 'على', 'عن', 'مع', 'بين', 'خلال', 'بعد', 'قبل',
+    'عند', 'لدى', 'هذا', 'هذه', 'ذلك', 'تلك', 'التي', 'الذي', 'الذين', 'ما',
+    'لا', 'لم', 'لن', 'إن', 'أن', 'و', 'أو', 'ثم', 'كما', 'كل', 'بعض', 'غير',
+    'حول', 'نحو', 'دون', 'ضد', 'عبر', 'هو', 'هي', 'هم', 'كان', 'كانت', 'يكون',
+    'تكون', 'يمكن', 'قد', 'تم', 'يتم', 'وقد', 'وهو', 'وهي', 'وتم', 'دراسة',
+    'بحث', 'تقرير',
+  };
+
+  /// Topic-based export file name, derived from the locked research topic:
+  /// `Hierarchical_Bayesian_Tensor_Forecasting_Standard.pdf`,
+  /// `…_Luxury.pdf`, `….doc`.
+  ///
+  /// A fresh export never carries a numeric suffix. When [exists] reports that
+  /// the candidate name is already taken, the name gets `_<yyyyMMdd_HHmm>`; a
+  /// title with no usable word falls back to `Research_Report_<yyyyMMdd_HHmmss>`
+  /// and a single-word topic to `<Domain>_<Year>`.
   @visibleForTesting
   static String exportFileName({
     required String title,
     ResearchPdfStyle? style,
     bool word = false,
     DateTime? now,
+    bool Function(String name)? exists,
   }) {
-    // A duplicate marker carried by the title itself (`…_1`) never reaches the
-    // file name; the storage layer adds its own suffix on a name collision.
-    final slug = topicSlug(title).replaceFirst(_duplicateMarker, '');
+    final time = now ?? DateTime.now();
     final variant = word
         ? ''
         : style == ResearchPdfStyle.luxury
         ? '_Luxury'
         : '_Standard';
     final extension = word ? 'doc' : 'pdf';
-    if (slug.isEmpty) {
-      return 'Research_Report_${_timestamp(now ?? DateTime.now())}.$extension';
+    if (significantWords(title).isEmpty) {
+      // Nothing usable in the title: the timestamped report name is the only
+      // name left, and it never carries a template suffix.
+      return 'Research_Report_${_timestamp(time)}.$extension';
     }
-    return '$slug$variant.$extension';
+    final stem = _tidyName(topicStem(title, now: time));
+    final candidate = '$stem$variant.$extension';
+    if (exists == null || !exists(candidate)) return candidate;
+    return '${stem}_${_minuteStamp(time)}$variant.$extension';
+  }
+
+  /// The stem of an export name: the significant words of the topic, or the
+  /// `<Domain>_<Year>` fallback, or the timestamped report name.
+  @visibleForTesting
+  static String topicStem(String title, {DateTime? now}) {
+    final words = significantWords(title);
+    if (words.isEmpty) {
+      return 'Research_Report_${_timestamp(now ?? DateTime.now())}';
+    }
+    if (words.length < 2) {
+      // Fewer than two usable words cannot name a report: the discipline and the
+      // year do, which keeps every export of a run distinguishable.
+      final domain = TopicAlignment.classify(title).label;
+      return '${domain.isEmpty ? 'Research' : domain}_'
+          '${(now ?? DateTime.now()).year}';
+    }
+    return _fitSlug(words);
+  }
+
+  /// The significant words of [title], in order, at most [maxFileWords]:
+  /// markdown, LaTeX and HTML are stripped, the stop words of both languages are
+  /// dropped, Latin words are Title_Cased (acronyms, mixed case and numeral
+  /// tokens keep their shape) and Arabic words are kept as they are.
+  @visibleForTesting
+  static List<String> significantWords(String title) {
+    final tokens = _slugWord
+        .allMatches(_normaliseTopic(title))
+        .map((match) => match.group(0)!)
+        .where((word) => !fileNameStopWords.contains(word.toLowerCase()))
+        .take(maxFileWords)
+        .toList();
+    return [for (final word in tokens) _titleCase(word)];
+  }
+
+  /// The topic with every markup layer removed.
+  static String _normaliseTopic(String title) {
+    var text = title;
+    // A duplicate download marker carried by the title (`… Model_1`) is not a
+    // word of the topic.
+    text = text.replaceFirst(_duplicateMarker, '');
+    // Fenced code, HTML and HTML entities.
+    text = text.replaceAll(RegExp(r'```[\s\S]*?```'), ' ');
+    text = text.replaceAll(RegExp(r'<[^>]*>'), ' ');
+    text = text.replaceAll(RegExp(r'&[a-zA-Z]{2,8};|&#\d{1,5};'), ' ');
+    // LaTeX: display math, inline math, commands and the leftover delimiters.
+    text = text.replaceAll(RegExp(r'\$\$[\s\S]*?\$\$'), ' ');
+    text = text.replaceAll(RegExp(r'\\\[[\s\S]*?\\\]'), ' ');
+    text = text.replaceAll(RegExp(r'\\\([\s\S]*?\\\)'), ' ');
+    text = text.replaceAll(RegExp(r'\$[^$]*\$'), ' ');
+    text = text.replaceAll(RegExp(r'\\[a-zA-Z]+\*?'), ' ');
+    // Markdown emphasis, links (`[text](url)` keeps `text`) and table pipes.
+    text = text.replaceAllMapped(
+      RegExp(r'!?\[([^\]]*)\]\([^)]*\)'),
+      (match) => match.group(1) ?? ' ',
+    );
+    text = text.replaceAll(RegExp(r'[*_`#>|{}\\^~$]+'), ' ');
+    // Arabic diacritics and tatweel never belong in a file name.
+    text = text.replaceAll(RegExp(r'[\u064B-\u0652\u0640]'), '');
+    // Characters Android and Windows refuse, plus the non-breaking space.
+    text = ResearchText.foldLatinAccents(
+      text.replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1F\u00A0]'), ' '),
+    );
+    return text;
   }
 
   static final RegExp _slugWord = RegExp(r'[\p{L}\p{N}]+', unicode: true);
@@ -137,31 +253,73 @@ class ResearchExportService {
   static final RegExp _duplicateMarker = RegExp(r'(?<=[^\W_])_[1-9]$',
       unicode: true);
 
-  /// Filesystem-safe slug: Latin accents are folded (`Lévy` → `Levy`), Arabic
-  /// letters are kept as they are, every run of other characters becomes one
-  /// `_`, and the result is truncated at [maxFileNameSlug] characters without
-  /// cutting a word in half.
-  @visibleForTesting
-  static String topicSlug(String title) {
-    final cleaned = ResearchText.foldLatinAccents(
-      title
-          .replaceAll(RegExp(r'[*_`#]+'), ' ')
-          .replaceAll(RegExp(r'[<>:"/\\|?\x00-\x1F]'), ' '),
-    );
-    final words = _slugWord
-        .allMatches(cleaned)
-        .map((m) => m.group(0)!)
-        .toList();
+  static final RegExp _windowsReservedName = RegExp(
+    r'^(con|prn|aux|nul|com[1-9]|lpt[1-9])$',
+    caseSensitive: false,
+  );
+
+  /// Title_Case for Latin, unchanged for anything that already carries meaning:
+  /// acronyms (`MCMC`, `PV`, `GDP`), mixed case (`PyMC`) and numerals.
+  static String _titleCase(String word) {
+    if (word.isEmpty) return word;
+    final runes = word.runes.toList();
+    // Numerals, acronyms and mixed case keep the shape that carries meaning.
+    if (RegExp(r'[0-9]').hasMatch(word)) return word;
+    if (word == word.toUpperCase()) return word;
+    final innerCapital = runes.skip(1).any((rune) {
+      final char = String.fromCharCode(rune);
+      return char != char.toLowerCase();
+    });
+    if (innerCapital) return word;
+    final first = String.fromCharCode(runes.first).toUpperCase();
+    final rest = String.fromCharCodes(runes.skip(1)).toLowerCase();
+    return '$first$rest';
+  }
+
+  /// Joins the words with one `_`, capped at [maxFileNameSlug] on a word
+  /// boundary; a single word longer than the cap is the only exception, and it
+  /// is truncated at a rune boundary so no surrogate pair is split.
+  static String _fitSlug(List<String> words) {
     if (words.isEmpty) return '';
-    final buffer = StringBuffer();
+    final kept = <String>[];
+    var length = 0;
     for (final word in words) {
-      final next = buffer.isEmpty ? word : '_$word';
-      if (buffer.length + next.length > maxFileNameSlug) break;
-      buffer.write(next);
+      final next = kept.isEmpty ? word.length : length + 1 + word.length;
+      if (next > maxFileNameSlug) break;
+      kept.add(word);
+      length = next;
     }
-    return buffer.isEmpty
-        ? words.first.substring(0, maxFileNameSlug.clamp(0, words.first.length))
-        : buffer.toString();
+    if (kept.isNotEmpty) return kept.join('_');
+    final runes = words.first.runes.toList();
+    return String.fromCharCodes(
+      runes.length > maxFileNameSlug ? runes.sublist(0, maxFileNameSlug) : runes,
+    );
+  }
+
+  /// Filesystem-safe slug of [title]: `Levy` for `Lévy`, Arabic letters kept,
+  /// one `_` per separator run, no leading or trailing `_`.
+  @visibleForTesting
+  static String topicSlug(String title) =>
+      _tidyName(_fitSlug(significantWords(title)));
+
+  /// Removes what a filesystem refuses and collapses the separators.
+  static String _tidyName(String name) {
+    var output = name
+        .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1F]'), '')
+        .replaceAll(RegExp(r'_{2,}'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+    // `CON`, `PRN`, `NUL` … are device names on Windows, never files.
+    final dot = output.indexOf('.');
+    final base = dot < 0 ? output : output.substring(0, dot);
+    if (_windowsReservedName.hasMatch(base)) output = 'Report_$output';
+    return output;
+  }
+
+  /// `<yyyyMMdd_HHmm>`, the only suffix a collision may add.
+  static String _minuteStamp(DateTime time) {
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${time.year}${two(time.month)}${two(time.day)}_'
+        '${two(time.hour)}${two(time.minute)}';
   }
 
   static String _timestamp(DateTime time) {

@@ -740,9 +740,10 @@ focused test file.
   venue + snippet *before* reading a score. A refused reference is `OFF_TOPIC`
   (`CitationRejection.offTopic`), all of its markers leave the document, it
   leaves the bibliography and the violation records the score with both term
-  sets. The gate is active only when the research topic itself carries an
-  ontology term, so an energy ontology never rejects a medical paper's sources.
-  Test: `test/topic_alignment_gate_test.dart`.
+  sets. The gate is active whenever the research topic is inside the catalogue:
+  `TopicAlignment.classify()` scores nine built-in lexicons and the research
+  domain comes from the locked topic first, the plan second. Test:
+  `test/topic_alignment_gate_test.dart`, `test/multi_domain_lexicon_test.dart`.
 - **Sentence repair after a marker removal (G2)** —
   `lib/services/citation_sentence_repair.dart` (`CitationSentenceRepair`).
   Removing a marker is a text edit and owns the grammar: (a) a surviving marker
@@ -806,6 +807,38 @@ focused test file.
   paragraph, the three off-topic references (cited drops to 2), the "36 verified
   sources" summary, the percentage claims and the "nothing failed in this run"
   verdict.
+- **Multi-domain lexicon (G1 follow-up)** — `TopicAlignment` carries one
+  `DomainLexicon` per discipline in `domainOrder`: `energy_power`, `physics`,
+  `economics_finance`, `medicine_health`, `computer_science`, `education`,
+  `environment`, `social_sciences`, `life_sciences`. `classify(text)` returns
+  `DomainClassification(domain, score, terms)` — every lexicon is matched with
+  word boundaries over the canonical terms and their aliases, the domain with the
+  most distinct hits wins, `score` is its share of the hits and `domainOrder`
+  breaks a tie, so the result never depends on map iteration.
+  `researchDomain(topic, plan)` lets the locked topic decide and falls back to
+  the plan only. `evaluate()` judges a dataset or a reference against the
+  research domain (same domain ⇒ on topic even with different wording; another
+  domain ⇒ off-topic), and the macro-economic deny-list still overrides
+  alignment — scoped to `physicalDomains` (`energy_power`, `environment`) so an
+  economics study can research GDP without refusing its own sources. Test:
+  `test/multi_domain_lexicon_test.dart`.
+- **Export file name from the topic** — `ResearchExportService.exportFileName()`
+  builds `<Stem>_Standard.pdf` / `_Luxury.pdf` / `<Stem>.doc` from the locked
+  topic, never from a counter and never `Academic_Research_Report` while the
+  topic has a usable word. `significantWords()` strips fenced code, HTML and
+  entities, display/inline math, LaTeX commands, markdown links/emphasis and
+  Arabic diacritics; drops `fileNameStopWords` (English + Arabic function words
+  and the academic filler `research/report/paper/study`); keeps the first
+  `maxFileWords = 8`; Title_Cases Latin while acronyms (`MCMC`, `GDP`), mixed
+  case (`PyMC`) and numerals keep their shape, and Arabic is untouched.
+  `_fitSlug()` joins with one `_`, caps at `maxFileNameSlug = 65` on a word
+  boundary (a single longer word is cut at a rune boundary), `_tidyName()`
+  collapses separators, drops the Android/Windows illegal characters and escapes
+  the reserved device names. Fewer than two usable words gives
+  `<Domain>_<Year>`, none gives `Research_Report_<yyyyMMdd_HHmmss>`. A fresh
+  export is never numbered: `exportPdf`/`exportWord` pass an `exists` predicate
+  and only a real collision adds `_<yyyyMMdd_HHmm>`. Test:
+  `test/export_file_name_from_topic_test.dart`.
 
 Developer diagnostics (violations, scores, ledger rows, audit findings) go to
 the progress line, the run metadata (`integrity`), the in-app audit log
