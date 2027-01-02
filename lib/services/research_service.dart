@@ -2036,6 +2036,7 @@ class ResearchService {
     var engineFourExecuted = false;
     var certificate = EvidenceCertificate.theoretical;
     var claimAudit = ClaimAuditReport.empty;
+    var claimLedger = ClaimLedgerReport.empty;
     var symbolGuard = SymbolGuardReport.clean;
     if (isAcademicHigh) {
       progress(
@@ -3527,10 +3528,37 @@ class ResearchService {
       ...?integrity,
       'sourceReconciliation': reconciliation.toJson(),
     };
+    var appendixText = '';
     if (isAcademicHigh) {
-      text =
-          '${text.trimRight()}\n\n---\n\n'
-          '${const AcademicHighAppendix().build(topic: prompt, cards: cards, queries: working.queries, isEnglish: isEnglishReport, protocolStats: working.protocolStats, reconciliation: reconciliation)}';
+      appendixText = const AcademicHighAppendix().build(
+        topic: prompt,
+        cards: cards,
+        queries: working.queries,
+        isEnglish: isEnglishReport,
+        protocolStats: working.protocolStats,
+        reconciliation: reconciliation,
+      );
+      text = '${text.trimRight()}\n\n---\n\n$appendixText';
+    }
+    // F8 — claim / evidence ledger: every claim sentence must bind to a verified
+    // citation, to an executed measurement or to an appendix table. An unbound
+    // numeric claim gets one deterministic marker and is recorded.
+    final ledger = const ClaimEvidenceLedger().audit(
+      text,
+      isEnglish: isEnglishReport,
+      theoretical: certificate.level == EvidenceLevel.theoretical,
+      verifiedCitations: citationAudit.supportedNumbers.toSet(),
+      runtimeNumbers: ClaimEvidenceLedger.payloadNumbers(protocolMetrics),
+      appendixText: appendixText,
+    );
+    text = ledger.text;
+    claimLedger = ledger.report;
+    if (claimLedger.entries.isNotEmpty) {
+      progress(claimLedger.summary(isEnglish: isEnglishReport));
+    }
+    integrity = {...?integrity, 'claimLedger': claimLedger.toJson()};
+    for (final failure in claimLedger.failures.take(12)) {
+      AppLog.info('claims', failure.describe());
     }
     // Pinned bibliography: always the very last section, after the appendices.
     text = drawer.appendReferences(

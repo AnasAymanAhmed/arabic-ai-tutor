@@ -2,6 +2,7 @@ import 'package:arabic_ai_tutor/models/evidence_level.dart';
 import 'package:arabic_ai_tutor/models/research_evidence_drawer.dart';
 import 'package:arabic_ai_tutor/models/source_reconciliation.dart';
 import 'package:arabic_ai_tutor/services/academic_high_appendix.dart';
+import 'package:arabic_ai_tutor/services/claim_evidence_ledger.dart';
 import 'package:arabic_ai_tutor/services/doi_resolver.dart';
 import 'package:arabic_ai_tutor/services/engines/experiments_engine.dart';
 import 'package:arabic_ai_tutor/services/research_error_registry.dart';
@@ -412,6 +413,60 @@ The solar irradiance forecast improves the energy yield by 9% [1].
       );
       expect(broken.isConsistent, isFalse);
       expect(broken.failure(isEnglish: true), contains('13'));
+    });
+  });
+
+  group('F8 · claim / evidence ledger', () {
+    test('an unbound numeric claim is marked, a bound one is not', () {
+      const engine = ClaimEvidenceLedger();
+      const chapter = '''
+## 6. Results
+
+The model reduces error by 12%.
+
+| Metric | Value |
+| --- | ---: |
+| RMSE | 0.1234 |
+''';
+
+      final unbound = engine.audit(
+        chapter,
+        isEnglish: true,
+        theoretical: false,
+      );
+      expect(
+        unbound.text,
+        contains('reduces error by 12% (modelled estimate).'),
+      );
+      expect(unbound.report.repaired, 1);
+      expect(unbound.report.failures, hasLength(1));
+      expect(unbound.report.failures.single.binding, ClaimBinding.none);
+      expect(unbound.report.failures.single.claim, contains('reduces error'));
+
+      // The same sentence bound to the executed metric keeps no marker.
+      final bound = engine.audit(
+        chapter,
+        isEnglish: true,
+        theoretical: false,
+        runtimeNumbers: const {'12'},
+      );
+      expect(bound.text, contains('reduces error by 12%.'));
+      expect(bound.text, isNot(contains('(modelled estimate)')));
+      expect(bound.report.repaired, 0);
+      expect(bound.report.failures, isEmpty);
+      expect(bound.report.boundCount, 1);
+
+      // A theoretical certificate uses its own marker.
+      final theoretical = engine.audit(
+        chapter,
+        isEnglish: true,
+        theoretical: true,
+      );
+      expect(
+        theoretical.text,
+        contains('reduces error by 12% (theoretical, not executed).'),
+      );
+      expect(theoretical.text, isNot(contains('(modelled estimate)')));
     });
   });
 }
