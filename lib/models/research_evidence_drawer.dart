@@ -319,24 +319,66 @@ class ResearchEvidenceDrawer {
   /// cite Arabic-language papers. Only known non-academic hosts are dropped,
   /// and if that would empty the list every curated card is kept, so valid
   /// sources are never wiped out.
-  String bibliographyFor({required bool isEnglish}) {
-    if (cards.isEmpty) return '';
-    final filtered = isEnglish
-        ? cards.where((card) => !_isLowQualityHost(card.uri)).toList()
-        : cards;
-    final selected = filtered.isEmpty ? cards : filtered;
-    final lines = <String>[];
-    final seenUrls = <String>{};
-    for (final card in selected) {
-      final url = card.uri?.trim();
-      if (url != null && url.isNotEmpty) {
-        if (!seenUrls.add(url.toLowerCase())) continue;
-      }
-      final num = lines.length + 1;
-      lines.add(
-        card.copyWith(number: num).toReference(markdownLink: !isEnglish),
-      );
+  /// The bibliography in print order plus the body-number remap.
+  ///
+  /// [onlyNumbers] restricts the list to the cited entries (F7); the survivors
+  /// are renumbered `1..k`, and a citation of a duplicate URL or of a filtered
+  /// host is remapped onto the entry that is actually printed.
+  ({List<ResearchEvidenceCard> entries, Map<int, int> remap}) bibliographyPlan({
+    required bool isEnglish,
+    Set<int>? onlyNumbers,
+  }) {
+    if (cards.isEmpty) {
+      return (entries: const [], remap: const {});
     }
+    final cited = (onlyNumbers == null || onlyNumbers.isEmpty)
+        ? null
+        : onlyNumbers;
+    final base = cited == null
+        ? (isEnglish
+              ? cards.where((card) => !_isLowQualityHost(card.uri)).toList()
+              : [...cards])
+        : [
+            for (final card in cards)
+              if (cited.contains(card.number)) card,
+          ];
+    final pool = base.isEmpty ? cards : base;
+    final entries = <ResearchEvidenceCard>[];
+    final remap = <int, int>{};
+    final seenUrls = <String, int>{};
+    for (final card in pool) {
+      final url = (card.uri ?? '').trim().toLowerCase();
+      if (url.isNotEmpty) {
+        final kept = seenUrls[url];
+        if (kept != null) {
+          remap[card.number] = kept;
+          continue;
+        }
+      }
+      final number = entries.length + 1;
+      if (url.isNotEmpty) seenUrls[url] = number;
+      if (number != card.number) remap[card.number] = number;
+      entries.add(card.copyWith(number: number));
+    }
+    return (entries: entries, remap: remap);
+  }
+
+  /// Bibliography generated from the curated cards.
+  ///
+  /// Source language is never a filter: an English report may legitimately
+  /// cite Arabic-language papers. Only known non-academic hosts are dropped,
+  /// and if that would empty the list every curated card is kept, so valid
+  /// sources are never wiped out.
+  String bibliographyFor({required bool isEnglish, Set<int>? onlyNumbers}) {
+    final plan = bibliographyPlan(
+      isEnglish: isEnglish,
+      onlyNumbers: onlyNumbers,
+    );
+    if (plan.entries.isEmpty) return '';
+    final lines = [
+      for (final card in plan.entries)
+        card.toReference(markdownLink: !isEnglish),
+    ];
     final heading = isEnglish
         ? '## References & Verified Sources'
         : '## 📚 قائمة المصادر والمراجع الموثقة';
@@ -379,18 +421,51 @@ class ResearchEvidenceDrawer {
   /// `## References` heading must never swallow Appendices A–C.
   String stripReferences(String text) => _stripReferences(text);
 
-  String appendReferences(String text, {bool stripExisting = true}) {
+  String appendReferences(
+    String text, {
+    bool stripExisting = true,
+    Set<int>? onlyNumbers,
+  }) {
     if (cards.isEmpty) return text.trimRight();
-    final withoutReferences = stripExisting
-        ? _stripReferences(text)
-        : text.trimRight();
-    final latin = RegExp(r'[A-Za-z]').allMatches(withoutReferences).length;
-    final arabic = RegExp(r'[\u0600-\u06FF]').allMatches(withoutReferences).length;
+    final scoped = stripExisting ? _stripReferences(text) : text.trimRight();
+    final latin = RegExp(r'[A-Za-z]').allMatches(scoped).length;
+    final arabic = RegExp(r'[\u0600-\u06FF]').allMatches(scoped).length;
     final total = latin + arabic;
     final isEn = total > 0 && (latin / total) > 0.60;
-    final bib = bibliographyFor(isEnglish: isEn);
-    if (bib.isEmpty) return withoutReferences.trimRight();
-    return '${withoutReferences.trimRight()}\n\n---\n\n$bib\n';
+    final plan = bibliographyPlan(isEnglish: isEn, onlyNumbers: onlyNumbers);
+    if (plan.entries.isEmpty) return scoped.trimRight();
+    final withoutReferences = plan.remap.isEmpty
+        ? scoped
+        : ResearchText.remapCitations(scoped, plan.remap);
+    final lines = [
+      for (final card in plan.entries)
+        card.toReference(markdownLink: !isEn),
+    ];
+    final heading = isEn
+        ? '## References & Verified Sources'
+        : '## 📚 قائمة المصادر والمراجع الموثقة';
+    return '${withoutReferences.trimRight()}\n\n---\n\n'
+        '$heading\n\n${lines.join('\n\n')}\n';
+  }
+
+  /// The reference numbers a finished document cites (`[n]`, fenced code and
+  /// `[n](url)` links excluded, a 4-digit year is not a citation).
+  static Set<int> citedNumbersIn(String text) {
+    final numbers = <int>{};
+    var inFence = false;
+    for (final line in text.replaceAll('\r\n', '\n').split('\n')) {
+      if (line.trimLeft().startsWith('```')) {
+        inFence = !inFence;
+        continue;
+      }
+      if (inFence) continue;
+      for (final match in RegExp(r'\[(\d{1,4})\](?!\()').allMatches(line)) {
+        final value = int.tryParse(match.group(1)!) ?? 0;
+        if (value >= 1900 && value <= 2100) continue;
+        numbers.add(value);
+      }
+    }
+    return numbers;
   }
 
   /// The strip is anchored to a real heading (`#` required) and stops at the

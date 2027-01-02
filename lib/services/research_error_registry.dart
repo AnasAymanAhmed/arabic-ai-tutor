@@ -814,11 +814,7 @@ class ResearchErrorRegistry {
     if (RegExp(r'\[H\d{1,4}\]').hasMatch(text)) {
       fail('E7', 'internal evidence id leaked into the document');
     }
-    if (RegExp(
-      r'\[(?:\s*synthetic\s*|اصطناعي)\]',
-      caseSensitive: false,
-      unicode: true,
-    ).hasMatch(text)) {
+    if (ResearchText.hasStraySyntheticTag(text)) {
       fail('E7', 'synthetic execution tag leaked into the document');
     }
     final lower = text.toLowerCase();
@@ -1563,12 +1559,9 @@ class ResearchErrorRegistry {
   }
 
   static String _cleanText(String text) {
-    var output = text
-        .replaceAll(RegExp(r'\[H\d{1,4}\]'), '')
-        .replaceAll(
-          RegExp(r'\[\s*(?:synthetic|اصطناعي)\s*\]', caseSensitive: false),
-          '',
-        );
+    var output = ResearchText.stripStraySyntheticTags(
+      text.replaceAll(RegExp(r'\[H\d{1,4}\]'), ''),
+    );
     output = _dropLeakSentences(output);
     output = _stripLatex(output);
     // The two repairs below must run even when the text node carries no

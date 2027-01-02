@@ -1,4 +1,5 @@
 import '../models/research_evidence_drawer.dart';
+import '../models/source_reconciliation.dart';
 import '../utils/html_text.dart';
 import 'research_search_providers.dart';
 
@@ -17,6 +18,7 @@ class AcademicHighAppendix {
     required List<String> queries,
     required bool isEnglish,
     SearchProtocolStats? protocolStats,
+    SourceReconciliation? reconciliation,
   }) {
     final stats = _SourceStats.from(cards);
     return [
@@ -28,7 +30,12 @@ class AcademicHighAppendix {
         protocolStats: protocolStats,
         isEnglish: isEnglish,
       ),
-      _sourceLedger(cards: cards, stats: stats, isEnglish: isEnglish),
+      _sourceLedger(
+        cards: cards,
+        stats: stats,
+        isEnglish: isEnglish,
+        reconciliation: reconciliation,
+      ),
     ].join('\n\n---\n\n');
   }
 
@@ -203,6 +210,7 @@ class AcademicHighAppendix {
     required List<ResearchEvidenceCard> cards,
     required _SourceStats stats,
     required bool isEnglish,
+    SourceReconciliation? reconciliation,
   }) {
     final buffer = StringBuffer();
     buffer.writeln(
@@ -211,6 +219,10 @@ class AcademicHighAppendix {
           : '## الملحق ب — سجل مصدر الأدلة وجودتها',
     );
     buffer.writeln();
+    if (reconciliation != null) {
+      buffer.writeln(reconciliation.header(isEnglish: isEnglish));
+      buffer.writeln();
+    }
     buffer.writeln(
       isEnglish
           ? 'Median citations per source: ${stats.medianCitations ?? '—'}; '

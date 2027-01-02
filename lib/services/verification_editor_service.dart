@@ -664,8 +664,6 @@ class VerificationEditorService {
     r'\bno\s+executed\s+outcomes?\b',
     r'\ball\s+numeric\s+values\s+are\s+tagged\b',
     r'\bnumeric\s+values\s+are\s+tagged\b',
-    r'\[\s*synthetic\s*\]',
-    r'\(\s*synthetic\s*\)',
     r'\bnot\s+executed\b',
     r'\bsynthetic\s+unless\s+a\s+real\b',
     r'\b(?:every|all)\s+simulation\s+(?:number|numbers|values?)\s+(?:is|are)\s+synthetic\b',
@@ -675,7 +673,6 @@ class VerificationEditorService {
     r'غير\s+منفذ',
     r'لا\s+توجد\s+نتائج\s+منفذة',
     r'لم\s+تُسجل\s+نتائج\s+منفذة',
-    r'\[\s*اصطناعي\s*\]',
     r'القيم\s+الرقمية\s+موسومة',
     r'وُسمت\s+جميع\s+القيم',
     // Chapter meta-commentary: a paper states its subject, it never describes
@@ -811,7 +808,11 @@ class VerificationEditorService {
       if (rebuilt.isEmpty) continue;
       output.add(rebuilt);
     }
-    return output.join('\n').replaceAll(RegExp(r'\n{3,}'), '\n\n').trim();
+    // A `[Synthetic]` label that annotates a value is a code-applied marker and
+    // survives; only a stray tag in prose is removed (F5).
+    return ResearchText.stripStraySyntheticTags(
+      output.join('\n').replaceAll(RegExp(r'\n{3,}'), '\n\n'),
+    ).trim();
   }
 
   /// `Notation`, `Notation Table`, `Symbol Table`, `الرموز`, `جدول الرموز`.

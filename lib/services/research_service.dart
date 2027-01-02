@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../models/chat_attachment.dart';
+import '../models/evidence_level.dart';
 import '../models/research_evidence_drawer.dart';
 import '../models/research_mission.dart';
 import '../models/research_topic_profile.dart';
@@ -14,7 +15,10 @@ import '../storage/app_storage.dart';
 import '../utils/app_log.dart';
 import '../utils/research_text.dart';
 import 'academic_high_pipeline.dart';
+import 'claim_evidence_ledger.dart';
 import 'curriculum_context_service.dart';
+import 'dataset_alignment_auditor.dart';
+import 'doi_resolver.dart';
 import 'academic_high_appendix.dart';
 import 'engines/engine_checkpoint.dart';
 import 'engines/critic_actor.dart';
@@ -34,6 +38,9 @@ import 'engines/verification_engine.dart';
 import 'math_formalism_validator.dart';
 import 'pdf_exporter.dart';
 import 'python_runner_service.dart';
+import '../models/source_reconciliation.dart';
+import 'semantic_citation_auditor.dart';
+import 'synthetic_number_labeller.dart';
 import 'verification_editor_service.dart';
 import 'research_audit.dart';
 import 'research_cancellation.dart';
@@ -419,6 +426,9 @@ class ResearchResult {
   final ResearchRecoveryState? recovery;
   final Map<String, dynamic>? integrity;
 
+  /// The run's evidence certificate: what the report may claim to have done.
+  final EvidenceCertificate certificate;
+
   const ResearchResult({
     required this.text,
     this.sources = const [],
@@ -429,6 +439,7 @@ class ResearchResult {
     this.log = const [],
     this.recovery,
     this.integrity,
+    this.certificate = EvidenceCertificate.theoretical,
   });
 
   Map<String, dynamic> toMetadata() => {
@@ -440,6 +451,8 @@ class ResearchResult {
     if (log.isNotEmpty) 'researchLog': log,
     if (recovery != null) 'researchRecovery': recovery!.toJson(),
     if (integrity != null) ...integrity!,
+    'evidenceLevel': certificate.level.name,
+    'evidenceCertificate': certificate.toJson(),
   };
 }
 
@@ -2021,8 +2034,11 @@ class ResearchService {
     Map<String, String> hypothesisVerdicts = const {};
     List<String> engineLintIssues = const [];
     String engineDataSource = '';
+    List<DatasetAlignmentViolation> datasetAlignmentViolations = const [];
     var engineFourExecuted = false;
+    var certificate = EvidenceCertificate.theoretical;
     var claimAudit = ClaimAuditReport.empty;
+    var claimLedger = ClaimLedgerReport.empty;
     var symbolGuard = SymbolGuardReport.clean;
     if (isAcademicHigh) {
       progress(
@@ -2709,6 +2725,22 @@ class ResearchService {
           stationIndex: ResearchStation.writing,
           chapter: experimentIndex + 1,
         );
+        // The harvest is bound only when it is about this topic: a World Bank
+        // macro indicator is never the dataset of an energy study (F1).
+        final datasetBinding = ExperimentDataSource.bindWithAudit(
+          _harvestDocuments,
+          topic: prompt,
+        );
+        datasetAlignmentViolations = datasetBinding.violations;
+        for (final violation in datasetBinding.violations) {
+          progress(
+            isEnglishReport
+                ? '⛔ Dataset alignment audit — ${violation.summary}'
+                : '⛔ تدقيق محاذاة البيانات — ${violation.summary}',
+            stationIndex: ResearchStation.writing,
+            chapter: experimentIndex + 1,
+          );
+        }
         final run = await _experiments.execute(
           sectionText: experimentDraft,
           contract: modelContract,
@@ -2717,7 +2749,7 @@ class ResearchService {
           sectionNumber: experimentIndex + 1,
           ir: researchIr,
           spec: codeSpec,
-          data: ExperimentDataSource.fromDocuments(_harvestDocuments),
+          data: datasetBinding.data,
           onProgress: (message) => progress(
             message,
             stationIndex: ResearchStation.writing,
@@ -2795,8 +2827,27 @@ class ResearchService {
         engineFourExecuted = run.executed;
         protocolMetrics = run.protocolMetrics;
         hypothesisVerdicts = run.verdicts;
+        for (final violation in run.verdictViolations) {
+          progress(
+            isEnglishReport
+                ? '⚖️ Verdict recomputed in Dart — $violation'
+                : '⚖️ أُعيد حساب الحكم في Dart — $violation',
+            stationIndex: ResearchStation.writing,
+            chapter: experimentIndex + 1,
+          );
+        }
         engineLintIssues = run.lintIssues;
         engineDataSource = run.dataSource;
+        // One certificate per run, computed in Dart from the facts Engine 4
+        // produced plus the dataset alignment verdict (F2).
+        certificate = _experiments.certificateFor(run);
+        progress(
+          isEnglishReport
+              ? '🧾 ${certificate.line(isEnglish: true)}'
+              : '🧾 ${certificate.line(isEnglish: false)}',
+          stationIndex: ResearchStation.writing,
+          chapter: experimentIndex + 1,
+        );
         // Keep the captured PNG buffers addressable so a `fig_N.png` marker in
         // the report resolves to the real chart during PDF/Word export.
         if (run.figures.isNotEmpty) {
@@ -2805,10 +2856,17 @@ class ResearchService {
         // The figures belong to the experiment section: append their markers
         // right below the simulation code/results so every export template
         // embeds Figure 1–3 inside the chapter that produced them.
-        final executedSection = PdfExporter.attachFigureMarkers(
-          run.sectionText,
-          run.figures,
-          isEnglish: isEnglishReport,
+        final executedSection = SyntheticNumberLabeller.label(
+          PdfExporter.attachFigureMarkers(
+            certificate.applyToChapter(
+              run.sectionText,
+              isEnglish: isEnglishReport,
+            ),
+            run.figures,
+            isEnglish: isEnglishReport,
+          ),
+          // Only an aligned real series makes the numbers non-synthetic.
+          isSynthetic: !run.dataAligned,
         );
         if (executedSection != experimentDraft) {
           drafts[experimentIndex] = executedSection;
@@ -2849,11 +2907,32 @@ class ResearchService {
             'metrics': run.metrics,
             'protocolMetrics': run.protocolMetrics,
             'verdicts': run.verdicts,
+            'verdictViolations': run.verdictViolations,
             'figures': run.figures.keys.toList(growable: false),
             'dataSource': run.dataSource,
+            'dataAligned': run.dataAligned,
+            'datasetAlignment': [
+              for (final violation in datasetAlignmentViolations)
+                violation.summary,
+            ],
             'lintIssues': run.lintIssues,
             'note': run.note,
+            'evidenceLevel': certificate.level.name,
+            'evidenceCertificate': certificate.toJson(),
           },
+        );
+      }
+    }
+
+    // The certificate is stamped on the experiments chapter even when Engine 4
+    // produced no run, so the export gate (Q38) knows what the report may claim.
+    if (isAcademicHigh) {
+      final stampIndex = chapterCount >= 11 ? 6 : 5;
+      final stampDraft = stampIndex < chapterCount ? drafts[stampIndex] : null;
+      if (stampDraft != null && stampDraft.trim().isNotEmpty) {
+        drafts[stampIndex] = certificate.applyToChapter(
+          stampDraft,
+          isEnglish: isEnglishReport,
         );
       }
     }
@@ -3393,18 +3472,120 @@ class ResearchService {
         'researchIntegrityWarnings': audit.warnings,
       };
     }
+    // F6 — deterministic semantic citation audit on the finished chapters: a
+    // marker whose reference shares almost nothing with the carrying sentence is
+    // removed, and both directions of the mismatch are recorded.
+    var citationAudit = CitationAuditReport.empty;
+    if (isAcademicHigh && cards.isNotEmpty) {
+      final citation = const SemanticCitationAuditor().audit(
+        text,
+        references: [
+          for (final card in cards)
+            CitationReference(
+              number: card.number,
+              title: card.title,
+              snippet: card.excerpt ?? card.abstractText ?? '',
+            ),
+        ],
+      );
+      text = citation.text;
+      citationAudit = citation.report;
+      if (citationAudit.citationsChecked > 0) {
+        progress(citationAudit.summary(isEnglish: isEnglishReport));
+      }
+      if (!citationAudit.isClean) {
+        integrity = {...?integrity, 'citationAudit': citationAudit.toJson()};
+      }
+    }
     // Strip any model-written bibliography BEFORE the deterministic appendices
     // are appended: a stray "## References" heading used to delete everything
     // after it, including Appendices A–B.
     text = drawer.stripReferences(text);
     text = _sanitizeReferences(text, resolvedSources);
+    // F7 — reconcile the three source counts: Appendix B lists the harvest, the
+    // bibliography lists exactly the cited accepted entries, numbered 1..k. An
+    // assembly that cannot be reconciled is refused.
+    final acceptedNumbers = {for (final card in cards) card.number};
+    final citedNumbers = ResearchEvidenceDrawer.citedNumbersIn(
+      text,
+    ).where(acceptedNumbers.contains).toSet();
+    final bibliographyNumbers = citedNumbers.isEmpty
+        ? acceptedNumbers
+        : citedNumbers;
+    final reconciliation = SourceReconciliation.from(
+      harvested: [
+        cards.length,
+        working.protocolStats?.rawRecords ?? 0,
+        working.protocolStats?.deduplicatedRecords ?? 0,
+      ].reduce((current, next) => current > next ? current : next),
+      accepted: cards.length,
+      citedNumbers: bibliographyNumbers,
+    );
+    if (!reconciliation.isConsistent) {
+      throw SourceReconciliationException(
+        reconciliation.failure(isEnglish: isEnglishReport),
+      );
+    }
+    integrity = {
+      ...?integrity,
+      'sourceReconciliation': reconciliation.toJson(),
+    };
+    var appendixText = '';
     if (isAcademicHigh) {
-      text =
-          '${text.trimRight()}\n\n---\n\n'
-          '${const AcademicHighAppendix().build(topic: prompt, cards: cards, queries: working.queries, isEnglish: isEnglishReport, protocolStats: working.protocolStats)}';
+      appendixText = const AcademicHighAppendix().build(
+        topic: prompt,
+        cards: cards,
+        queries: working.queries,
+        isEnglish: isEnglishReport,
+        protocolStats: working.protocolStats,
+        reconciliation: reconciliation,
+      );
+      text = '${text.trimRight()}\n\n---\n\n$appendixText';
+    }
+    // F8 — claim / evidence ledger: every claim sentence must bind to a verified
+    // citation, to an executed measurement or to an appendix table. An unbound
+    // numeric claim gets one deterministic marker and is recorded.
+    final ledger = const ClaimEvidenceLedger().audit(
+      text,
+      isEnglish: isEnglishReport,
+      theoretical: certificate.level == EvidenceLevel.theoretical,
+      verifiedCitations: citationAudit.supportedNumbers.toSet(),
+      runtimeNumbers: ClaimEvidenceLedger.payloadNumbers(protocolMetrics),
+      appendixText: appendixText,
+    );
+    text = ledger.text;
+    claimLedger = ledger.report;
+    if (claimLedger.entries.isNotEmpty) {
+      progress(claimLedger.summary(isEnglish: isEnglishReport));
+    }
+    integrity = {...integrity, 'claimLedger': claimLedger.toJson()};
+    for (final failure in claimLedger.failures.take(12)) {
+      AppLog.info('claims', failure.describe());
     }
     // Pinned bibliography: always the very last section, after the appendices.
-    text = drawer.appendReferences(text, stripExisting: false);
+    text = drawer.appendReferences(
+      text,
+      stripExisting: false,
+      onlyNumbers: bibliographyNumbers,
+    );
+    // F3 — DOI existence verification. Only cited DOIs are queried, the pass is
+    // fail-open (a timeout keeps the reference) and a 404 drops the entry and
+    // remaps the in-text citations into a contiguous 1..k bibliography.
+    var doiAudit = DoiAuditReport.empty;
+    if (hasDoiReference(text)) {
+      final pruned = await pruneUnresolvableDoiReferences(
+        text,
+        isEnglish: isEnglishReport,
+      );
+      text = pruned.text;
+      doiAudit = pruned.report;
+      if (doiAudit.checked > 0) {
+        progress(doiAudit.summary(isEnglish: isEnglishReport));
+      }
+      if (doiAudit.dropped.isNotEmpty) {
+        integrity = {...integrity, 'doiAudit': doiAudit.toJson()};
+      }
+    }
     // Station 4 — the zero-LLM deterministic compiler runs last, after writing
     // and right before export: it repairs citation markers, unifies the section
     // numbering/TOC/appendix labels and cleans any LaTeX residue.
@@ -3459,6 +3640,7 @@ class ResearchService {
       log: log,
       recovery: recovery,
       integrity: integrity,
+      certificate: certificate,
     );
   }
 

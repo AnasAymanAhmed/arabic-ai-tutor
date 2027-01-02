@@ -2,8 +2,10 @@ import 'dart:convert';
 
 import '../../constants/engine_figures.dart';
 import '../../constants/research_limits.dart';
+import '../../models/evidence_level.dart';
 import '../../utils/research_text.dart';
 import '../academic_high_pipeline.dart';
+import '../dataset_alignment_auditor.dart';
 import '../math_formalism_validator.dart';
 import '../python_runner_service.dart';
 import '../research_fulltext_harvester.dart';
@@ -16,6 +18,7 @@ class ExperimentDataSource {
     required this.real,
     this.values = const [],
     this.channel = '',
+    this.dataAligned = false,
   });
 
   static const ExperimentDataSource syntheticSeries = ExperimentDataSource(
@@ -30,6 +33,11 @@ class ExperimentDataSource {
   final List<double> values;
   final String channel;
 
+  /// True only when a real harvested series passed the topic alignment audit
+  /// ([DatasetAlignmentAuditor]); it is what turns a runtime result into
+  /// empirical validation.
+  final bool dataAligned;
+
   int get points => values.length;
 
   /// Python list literal embedded in the protocol script.
@@ -37,14 +45,47 @@ class ExperimentDataSource {
       ? 'None'
       : '[${[for (final value in values) value.toStringAsFixed(6)].join(', ')}]';
 
-  /// Binds the real Open-Meteo or World Bank arrays harvested by Engine 1.
-  /// Returns `null` when neither channel carries enough numeric points, in
-  /// which case the caller keeps the synthetic generator.
+  /// The generator used when the harvest exists but is about another subject:
+  /// the label names the refused indicator so the report cannot imply that the
+  /// model was measured on real data.
+  static ExperimentDataSource syntheticForMisalignment(
+    DatasetAlignmentViolation violation,
+  ) => ExperimentDataSource(
+    label: 'Synthetic generator (misaligned harvest: '
+        '${violation.indicator.isEmpty ? violation.channel : violation.indicator})',
+    real: false,
+  );
+
+  /// The bound series only — the audit verdicts are dropped. Callers that must
+  /// report a refused harvest use [bindWithAudit].
   static ExperimentDataSource? fromDocuments(
     Iterable<HarvestedDocument> documents, {
+    String topic = '',
+    int maxPoints = 96,
+    int minPoints = 12,
+  }) => bindWithAudit(
+    documents,
+    topic: topic,
+    maxPoints: maxPoints,
+    minPoints: minPoints,
+  ).data;
+
+  /// Binds the real Open-Meteo or World Bank arrays harvested by Engine 1, but
+  /// only when the series is about [topic]: a misaligned harvest is recorded in
+  /// [violations] and demoted to the synthetic generator. A topic-less call is
+  /// the legacy binding — nothing was audited, so `dataAligned` stays false.
+  static ({
+    ExperimentDataSource? data,
+    List<DatasetAlignmentViolation> violations,
+  })
+  bindWithAudit(
+    Iterable<HarvestedDocument> documents, {
+    String topic = '',
     int maxPoints = 96,
     int minPoints = 12,
   }) {
+    final violations = <DatasetAlignmentViolation>[];
+    ExperimentDataSource? misaligned;
     for (final channel in const ['open-meteo', 'worldbank']) {
       for (final document in documents) {
         if (document.channel != channel) continue;
@@ -52,15 +93,39 @@ class ExperimentDataSource {
             ? _openMeteoValues(document.text)
             : _worldBankValues(document.text);
         if (values.length < minPoints) continue;
-        return ExperimentDataSource(
-          label: '${document.source} (${values.length} real points)',
-          real: true,
-          values: _downsample(values, maxPoints),
-          channel: channel,
+        final alignment = topic.trim().isEmpty
+            ? null
+            : DatasetAlignmentAuditor.assess(
+                topic: topic,
+                document: document,
+              );
+        if (alignment != null && !alignment.aligned) {
+          final violation = DatasetAlignmentViolation(
+            channel: channel,
+            source: document.source,
+            indicator: alignment.indicator,
+            topicTerms: alignment.topicTerms,
+            indicatorTerms: alignment.indicatorTerms,
+            deniedTerm: alignment.deniedTerm,
+            points: values.length,
+          );
+          violations.add(violation);
+          misaligned ??= syntheticForMisalignment(violation);
+          continue;
+        }
+        return (
+          data: ExperimentDataSource(
+            label: '${document.source} (${values.length} real points)',
+            real: true,
+            values: _downsample(values, maxPoints),
+            channel: channel,
+            dataAligned: alignment != null,
+          ),
+          violations: violations,
         );
       }
     }
-    return null;
+    return (data: misaligned, violations: violations);
   }
 
   static List<double> _openMeteoValues(String text) => [
@@ -126,6 +191,12 @@ class ExperimentRun {
   /// The data source the executed protocol bound (real or synthetic).
   final String dataSource;
 
+  /// True only when the bound series passed the topic alignment audit.
+  final bool dataAligned;
+
+  /// Hypotheses whose printed verdict the Dart recomputation contradicted.
+  final List<String> verdictViolations;
+
   const ExperimentRun({
     required this.sectionText,
     this.executed = false,
@@ -144,11 +215,63 @@ class ExperimentRun {
     this.lintIssues = const [],
     this.protocolExecuted = false,
     this.dataSource = '',
+    this.dataAligned = false,
+    this.verdictViolations = const [],
   });
 
   bool get hasFigures => figures.isNotEmpty || (pngBase64 ?? '').isNotEmpty;
 
   bool get hasProtocolMetrics => protocolMetrics.isNotEmpty;
+}
+
+/// The decision Dart reaches from the numbers a hypothesis printed.
+enum VerdictDecision {
+  confirmed('CONFIRMED'),
+  falsified('FALSIFIED'),
+
+  /// Never printed as CONFIRMED: a missing or NaN number is not evidence.
+  undetermined('UNVERIFIED');
+
+  const VerdictDecision(this.label);
+
+  final String label;
+}
+
+/// One recomputed hypothesis row of the `__METRICS_JSON__` contract.
+class HypothesisVerdict {
+  const HypothesisVerdict({
+    required this.id,
+    required this.test,
+    required this.statistic,
+    required this.pValue,
+    required this.effectSize,
+    required this.alpha,
+    required this.decision,
+    required this.scriptDecision,
+  });
+
+  final String id;
+  final String test;
+  final double? statistic;
+  final double? pValue;
+  final double? effectSize;
+  final double alpha;
+  final VerdictDecision decision;
+
+  /// What the Python protocol printed for this hypothesis.
+  final String scriptDecision;
+
+  String get label => decision.label;
+
+  bool get contradictsScript =>
+      scriptDecision.isNotEmpty &&
+      scriptDecision != label &&
+      !(scriptDecision == 'UNDETERMINED' && label == 'UNVERIFIED');
+
+  String describe() =>
+      '$id: script printed ${scriptDecision.isEmpty ? '—' : scriptDecision}, '
+      'recomputed $label (p = ${pValue ?? '—'}, '
+      '|effect| = ${effectSize?.abs() ?? '—'}, alpha = $alpha)';
 }
 
 /// Asks the model to patch a failing Python script given the exact runtime
@@ -189,6 +312,17 @@ class ExperimentsEngine {
     r'^\s*([A-Za-z][A-Za-z0-9 _\-/]{1,40})\s*[:=]\s*'
     r'(-?\d+(?:\.\d+)?(?:[eE][+\-]?\d+)?)\s*$',
   );
+
+  /// The evidence certificate of one run: computed once, in Dart, from what the
+  /// engine actually produced plus the dataset alignment verdict.
+  EvidenceCertificate certificateFor(ExperimentRun? run) =>
+      EvidenceCertificate.fromFacts(
+        hasRun: run != null,
+        unavailable: run?.unavailable ?? false,
+        executed: run?.executed ?? false,
+        dataAligned: run?.dataAligned ?? false,
+        lintPassed: (run?.lintIssues ?? const <String>[]).isEmpty,
+      );
 
   String promptSuffix({required bool isEnglish}) => isEnglish
       ? 'EXPERIMENTS & CODE RULES: ship one runnable NumPy/SciPy/Matplotlib '
@@ -702,7 +836,10 @@ def main():
         verdicts.append({'id': hypothesis['id'], 'metric': hypothesis['metric'],
                          'value': float(proposed), 'reference': float(reference),
                          'relative_improvement': float(improvement),
-                         'verdict': verdict,
+                         'effect_size': float(improvement),
+                         'test': test_name, 'statistic': float(statistic),
+                         'p_value': float(p_value), 'alpha': 0.05,
+                         'decision': verdict, 'verdict': verdict,
                          'statement': hypothesis['statement']})
         print('[%s] %s — %s %.4f vs reference %.4f (relative improvement '
               '%.2f%%, threshold %.1f%%)'
@@ -859,18 +996,81 @@ if __name__ == '__main__':
     return const {};
   }
 
-  Map<String, String> verdictsFrom(Map<String, dynamic> payload) {
+  /// The locked significance level and the minimum effect size a hypothesis
+  /// needs before Dart certifies it as CONFIRMED.
+  static const double defaultAlpha = 0.05;
+  static const double minEffectSize = 0.1;
+
+  /// Recomputes every hypothesis decision from the numbers the protocol
+  /// printed. The printed verdict is a claim; only `p_value`, `effect_size` and
+  /// `alpha` decide.
+  ({
+    Map<String, String> verdicts,
+    List<HypothesisVerdict> rows,
+    List<String> violations,
+  })
+  recomputeVerdicts(Map<String, dynamic> payload) {
     final verdicts = <String, String>{};
+    final rows = <HypothesisVerdict>[];
+    final violations = <String>[];
     final hypotheses = payload['hypotheses'];
-    if (hypotheses is! List) return verdicts;
+    if (hypotheses is! List) {
+      return (verdicts: verdicts, rows: rows, violations: violations);
+    }
     for (final entry in hypotheses) {
       if (entry is! Map) continue;
       final id = entry['id']?.toString().trim() ?? '';
-      final verdict = entry['verdict']?.toString().trim() ?? '';
-      if (id.isEmpty || verdict.isEmpty) continue;
-      verdicts[id] = verdict;
+      if (id.isEmpty) continue;
+      final pValue = _finite(entry['p_value']);
+      final effectSize = _finite(
+        entry['effect_size'] ?? entry['relative_improvement'],
+      );
+      final alpha = _finite(entry['alpha']) ?? defaultAlpha;
+      final scriptDecision =
+          (entry['decision'] ?? entry['verdict'])
+              ?.toString()
+              .trim()
+              .toUpperCase() ??
+          '';
+      final VerdictDecision decision;
+      if (pValue == null || !pValue.isFinite || effectSize == null) {
+        decision = VerdictDecision.undetermined;
+      } else if (pValue > alpha) {
+        decision = VerdictDecision.falsified;
+      } else if (effectSize.abs() >= minEffectSize) {
+        decision = VerdictDecision.confirmed;
+      } else {
+        decision = VerdictDecision.undetermined;
+      }
+      final row = HypothesisVerdict(
+        id: id,
+        test: entry['test']?.toString().trim() ?? '',
+        statistic: _finite(entry['statistic']),
+        pValue: pValue,
+        effectSize: effectSize,
+        alpha: alpha,
+        decision: decision,
+        scriptDecision: scriptDecision,
+      );
+      rows.add(row);
+      verdicts[id] = row.label;
+      if (row.contradictsScript) violations.add(row.describe());
     }
-    return verdicts;
+    return (verdicts: verdicts, rows: rows, violations: violations);
+  }
+
+  /// Hypothesis id → the Dart-recomputed decision label.
+  Map<String, String> verdictsFrom(Map<String, dynamic> payload) =>
+      recomputeVerdicts(payload).verdicts;
+
+  /// A finite double from a JSON scalar, or null for a missing / NaN / infinite
+  /// value (a NaN is never evidence).
+  static double? _finite(Object? value) {
+    final number = value is num
+        ? value.toDouble()
+        : double.tryParse(value?.toString().trim() ?? '');
+    if (number == null || !number.isFinite) return null;
+    return number;
   }
 
   /// Flattens the structured payload into the label → value rows of the
@@ -1061,6 +1261,7 @@ if __name__ == '__main__':
         timedOut: result.timedOut,
         outcomes: outcome,
         dataSource: source.label,
+        dataAligned: source.dataAligned,
       );
       if (fallback != null) return fallback;
       final note = result.unavailable
@@ -1094,6 +1295,7 @@ if __name__ == '__main__':
         lintIssues: lintIssues,
         protocolExecuted: script == protocol,
         dataSource: source.label,
+        dataAligned: source.dataAligned,
       );
     }
 
@@ -1103,7 +1305,8 @@ if __name__ == '__main__':
     );
     final fallbackMetrics = parseMetrics(result.stdout);
     final metrics = flatMetricsFrom(payload, fallback: fallbackMetrics);
-    final verdicts = verdictsFrom(payload);
+    final verdictAudit = recomputeVerdicts(payload);
+    final verdicts = verdictAudit.verdicts;
     final heading = isEnglish
         ? '### Automatically executed results'
         : '### النتائج المنفذة آليًا';
@@ -1163,11 +1366,13 @@ if __name__ == '__main__':
       metrics: metrics,
       protocolMetrics: payload,
       verdicts: verdicts,
+      verdictViolations: verdictAudit.violations,
       healAttempts: healed,
       figureName: figureName,
       lintIssues: lintIssues,
       protocolExecuted: script == protocol,
       dataSource: source.label,
+      dataAligned: source.dataAligned,
     );
   }
 
@@ -1185,6 +1390,7 @@ if __name__ == '__main__':
     required bool timedOut,
     required PythonHealingOutcome outcomes,
     required String dataSource,
+    required bool dataAligned,
   }) async {
     if (unavailable || timedOut || script == protocol) return null;
     final fallbackResult = await service.run(
@@ -1202,7 +1408,8 @@ if __name__ == '__main__':
       payload,
       fallback: parseMetrics(fallbackResult.stdout),
     );
-    final verdicts = verdictsFrom(payload);
+    final verdictAudit = recomputeVerdicts(payload);
+    final verdicts = verdictAudit.verdicts;
     final buffer = StringBuffer()
       ..writeln(
         isEnglish
@@ -1249,11 +1456,13 @@ if __name__ == '__main__':
       metrics: metrics,
       protocolMetrics: payload,
       verdicts: verdicts,
+      verdictViolations: verdictAudit.violations,
       healAttempts: outcomes.healAttempts,
       lastError: outcomes.errors.isEmpty ? null : outcomes.errors.last,
       figureName: figureName,
       protocolExecuted: true,
       dataSource: dataSource,
+      dataAligned: dataAligned,
     );
   }
 
@@ -1362,7 +1571,7 @@ if __name__ == '__main__':
       for (final entry in hypotheses) {
         if (entry is! Map) continue;
         final id = entry['id']?.toString() ?? '';
-        final verdict = entry['verdict']?.toString() ?? '';
+        final verdict = verdicts[id] ?? VerdictDecision.undetermined.label;
         final change = _numeric(entry['relative_improvement']);
         buffer.writeln(
           '| $id | ${entry['metric'] ?? ''} | '
@@ -1376,8 +1585,7 @@ if __name__ == '__main__':
       for (final entry in hypotheses) {
         if (entry is! Map) continue;
         final id = entry['id']?.toString() ?? '';
-        final verdict = verdicts[id] ?? entry['verdict']?.toString() ?? '';
-        if (verdict.isEmpty) continue;
+        final verdict = verdicts[id] ?? VerdictDecision.undetermined.label;
         buffer.writeln('- **[$verdict]** $id — ${entry['statement'] ?? ''}');
       }
       buffer.writeln();
