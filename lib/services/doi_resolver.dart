@@ -259,7 +259,7 @@ class DoiReferencePruner {
       return (text: markdown, report: report);
     }
     final rebuilt = StringBuffer()
-      ..write(_remapBodyCitations(head, remap, removed))
+      ..write(ResearchText.remapCitations(head, remap, removed: removed))
       ..write(headingLine)
       ..writeln()
       ..writeln();
@@ -304,42 +304,6 @@ class DoiReferencePruner {
       }
     }
     return numbers;
-  }
-
-  /// Applies [remap] to the in-text markers; a citation of a dropped reference
-  /// loses its marker (the claim stays, the missing evidence does not).
-  static String _remapBodyCitations(
-    String body,
-    Map<int, int> remap,
-    Set<int> removed,
-  ) {
-    final lines = body.replaceAll('\r\n', '\n').split('\n');
-    var inFence = false;
-    for (var index = 0; index < lines.length; index++) {
-      final line = lines[index];
-      if (line.trimLeft().startsWith('```')) {
-        inFence = !inFence;
-        continue;
-      }
-      if (inFence) continue;
-      var droppedAny = false;
-      final rewritten = line.replaceAllMapped(_citation, (match) {
-        final value = int.tryParse(match.group(1)!) ?? 0;
-        if (value >= 1900 && value <= 2100) return match.group(0)!;
-        if (removed.contains(value)) {
-          droppedAny = true;
-          return '';
-        }
-        final target = remap[value];
-        if (target != null) return '[$target]';
-        // A survivor that kept its number leaves no remap entry.
-        return match.group(0)!;
-      });
-      lines[index] = droppedAny
-          ? rewritten.replaceAll(RegExp(r'[ \t]+([.,;:])'), r'$1')
-          : rewritten;
-    }
-    return lines.join('\n');
   }
 
   /// Rewrites the leading `[n]` of an entry to [number].

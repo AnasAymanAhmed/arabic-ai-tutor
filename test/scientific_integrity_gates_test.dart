@@ -1,8 +1,12 @@
 import 'package:arabic_ai_tutor/models/evidence_level.dart';
+import 'package:arabic_ai_tutor/models/research_evidence_drawer.dart';
+import 'package:arabic_ai_tutor/models/source_reconciliation.dart';
+import 'package:arabic_ai_tutor/services/academic_high_appendix.dart';
 import 'package:arabic_ai_tutor/services/doi_resolver.dart';
 import 'package:arabic_ai_tutor/services/engines/experiments_engine.dart';
 import 'package:arabic_ai_tutor/services/research_error_registry.dart';
 import 'package:arabic_ai_tutor/services/research_fulltext_harvester.dart';
+import 'package:arabic_ai_tutor/services/semantic_citation_auditor.dart';
 import 'package:arabic_ai_tutor/services/synthetic_number_labeller.dart';
 import 'package:arabic_ai_tutor/services/verification_editor_service.dart';
 import 'package:arabic_ai_tutor/utils/research_text.dart';
@@ -344,6 +348,70 @@ The solar irradiance forecast improves the energy yield by 9% [1].
       expect(result.report.supportedNumbers, contains(2));
       // The reverse direction: a reference no sentence cites.
       expect(result.report.neverCited, contains(3));
+    });
+  });
+
+  group('F7 · source count reconciliation', () {
+    List<ResearchEvidenceCard> cards(int count) => [
+      for (var index = 1; index <= count; index++)
+        ResearchEvidenceCard(
+          number: index,
+          title: 'Solar irradiance nowcasting study $index',
+          uri: 'https://doi.org/10.1000/source$index',
+          authors: ['Author $index'],
+          year: 2020,
+          type: 'academic',
+        ),
+    ];
+
+    test('the ledger states harvested/accepted/cited, list stays 1..k', () {
+      final accepted = cards(12);
+      final cited = {for (var index = 1; index <= 8; index++) index};
+      final reconciliation = SourceReconciliation.from(
+        harvested: 20,
+        accepted: accepted.length,
+        citedNumbers: cited,
+      );
+      expect(reconciliation.isConsistent, isTrue);
+      expect(reconciliation.counts(), 'harvested 20 · accepted 12 · cited 8');
+
+      final appendix = const AcademicHighAppendix().build(
+        topic: 'Solar irradiance nowcasting',
+        cards: accepted,
+        queries: const ['solar irradiance nowcasting'],
+        isEnglish: true,
+        reconciliation: reconciliation,
+      );
+      expect(appendix, contains('harvested 20 · accepted 12 · cited 8'));
+
+      final body = StringBuffer('# 3. Data\n\n');
+      for (final number in cited) {
+        body.writeln('The record follows series [$number].\n');
+      }
+      final document = ResearchEvidenceDrawer(accepted).appendReferences(
+        '$body',
+        onlyNumbers: cited,
+        stripExisting: false,
+      );
+
+      // Exactly the eight cited entries, contiguous 1..8.
+      for (var number = 1; number <= 8; number++) {
+        expect(document, contains('[$number]'));
+      }
+      expect(document, isNot(contains('[9]')));
+      expect(
+        RegExp(r'^\[\d+\]', multiLine: true).allMatches(document).length,
+        8,
+      );
+
+      // A citation of a source that is not in the accepted set fails.
+      final broken = SourceReconciliation.from(
+        harvested: 20,
+        accepted: 12,
+        citedNumbers: {1, 2, 13},
+      );
+      expect(broken.isConsistent, isFalse);
+      expect(broken.failure(isEnglish: true), contains('13'));
     });
   });
 }

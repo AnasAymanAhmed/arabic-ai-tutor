@@ -471,6 +471,46 @@ class ResearchText {
     return buffer.toString();
   }
 
+  static final RegExp _inTextCitation = RegExp(r'\[(\d{1,4})\](?!\()');
+
+  /// Rewrites the in-text `[n]` markers of [body] to their new numbers.
+  ///
+  /// A number in [removed] loses its marker (the claim stays, the missing
+  /// evidence does not); fenced code and `[n](url)` links are never rewritten,
+  /// and a 4-digit year is not a citation.
+  static String remapCitations(
+    String body,
+    Map<int, int> remap, {
+    Set<int> removed = const {},
+  }) {
+    if (remap.isEmpty && removed.isEmpty) return body;
+    final lines = body.replaceAll('\r\n', '\n').split('\n');
+    var inFence = false;
+    for (var index = 0; index < lines.length; index++) {
+      final line = lines[index];
+      if (line.trimLeft().startsWith('```')) {
+        inFence = !inFence;
+        continue;
+      }
+      if (inFence) continue;
+      var droppedAny = false;
+      final rewritten = line.replaceAllMapped(_inTextCitation, (match) {
+        final value = int.tryParse(match.group(1)!) ?? 0;
+        if (value >= 1900 && value <= 2100) return match.group(0)!;
+        if (removed.contains(value)) {
+          droppedAny = true;
+          return '';
+        }
+        final target = remap[value];
+        return target == null ? match.group(0)! : '[$target]';
+      });
+      lines[index] = droppedAny
+          ? rewritten.replaceAll(RegExp(r'[ \t]+([.,;:])'), r'$1')
+          : rewritten;
+    }
+    return lines.join('\n');
+  }
+
   /// A `[Synthetic]` label the code appends right after a value (`0.1234
   /// [Synthetic]`) is a deliberate marker, unlike a stray internal tag in prose.
   static final RegExp valueAnnotatingSynthetic = RegExp(

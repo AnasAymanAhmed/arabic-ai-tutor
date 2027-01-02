@@ -36,6 +36,7 @@ import 'engines/verification_engine.dart';
 import 'math_formalism_validator.dart';
 import 'pdf_exporter.dart';
 import 'python_runner_service.dart';
+import '../models/source_reconciliation.dart';
 import 'semantic_citation_auditor.dart';
 import 'synthetic_number_labeller.dart';
 import 'verification_editor_service.dart';
@@ -3498,13 +3499,45 @@ class ResearchService {
     // after it, including Appendices A–B.
     text = drawer.stripReferences(text);
     text = _sanitizeReferences(text, resolvedSources);
+    // F7 — reconcile the three source counts: Appendix B lists the harvest, the
+    // bibliography lists exactly the cited accepted entries, numbered 1..k. An
+    // assembly that cannot be reconciled is refused.
+    final acceptedNumbers = {for (final card in cards) card.number};
+    final citedNumbers = ResearchEvidenceDrawer.citedNumbersIn(
+      text,
+    ).where(acceptedNumbers.contains).toSet();
+    final bibliographyNumbers = citedNumbers.isEmpty
+        ? acceptedNumbers
+        : citedNumbers;
+    final reconciliation = SourceReconciliation.from(
+      harvested: [
+        cards.length,
+        working.protocolStats?.rawRecords ?? 0,
+        working.protocolStats?.deduplicatedRecords ?? 0,
+      ].reduce((current, next) => current > next ? current : next),
+      accepted: cards.length,
+      citedNumbers: bibliographyNumbers,
+    );
+    if (!reconciliation.isConsistent) {
+      throw SourceReconciliationException(
+        reconciliation.failure(isEnglish: isEnglishReport),
+      );
+    }
+    integrity = {
+      ...?integrity,
+      'sourceReconciliation': reconciliation.toJson(),
+    };
     if (isAcademicHigh) {
       text =
           '${text.trimRight()}\n\n---\n\n'
-          '${const AcademicHighAppendix().build(topic: prompt, cards: cards, queries: working.queries, isEnglish: isEnglishReport, protocolStats: working.protocolStats)}';
+          '${const AcademicHighAppendix().build(topic: prompt, cards: cards, queries: working.queries, isEnglish: isEnglishReport, protocolStats: working.protocolStats, reconciliation: reconciliation)}';
     }
     // Pinned bibliography: always the very last section, after the appendices.
-    text = drawer.appendReferences(text, stripExisting: false);
+    text = drawer.appendReferences(
+      text,
+      stripExisting: false,
+      onlyNumbers: bibliographyNumbers,
+    );
     // F3 — DOI existence verification. Only cited DOIs are queried, the pass is
     // fail-open (a timeout keeps the reference) and a 404 drops the entry and
     // remaps the in-text citations into a contiguous 1..k bibliography.
