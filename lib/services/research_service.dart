@@ -16,6 +16,7 @@ import '../utils/app_log.dart';
 import '../utils/research_text.dart';
 import 'academic_high_pipeline.dart';
 import 'curriculum_context_service.dart';
+import 'doi_resolver.dart';
 import 'academic_high_appendix.dart';
 import 'engines/engine_checkpoint.dart';
 import 'engines/critic_actor.dart';
@@ -3463,6 +3464,24 @@ class ResearchService {
     }
     // Pinned bibliography: always the very last section, after the appendices.
     text = drawer.appendReferences(text, stripExisting: false);
+    // F3 — DOI existence verification. Only cited DOIs are queried, the pass is
+    // fail-open (a timeout keeps the reference) and a 404 drops the entry and
+    // remaps the in-text citations into a contiguous 1..k bibliography.
+    var doiAudit = DoiAuditReport.empty;
+    if (hasDoiReference(text)) {
+      final pruned = await pruneUnresolvableDoiReferences(
+        text,
+        isEnglish: isEnglishReport,
+      );
+      text = pruned.text;
+      doiAudit = pruned.report;
+      if (doiAudit.checked > 0) {
+        progress(doiAudit.summary(isEnglish: isEnglishReport));
+      }
+      if (doiAudit.dropped.isNotEmpty) {
+        integrity = {...?integrity, 'doiAudit': doiAudit.toJson()};
+      }
+    }
     // Station 4 — the zero-LLM deterministic compiler runs last, after writing
     // and right before export: it repairs citation markers, unifies the section
     // numbering/TOC/appendix labels and cleans any LaTeX residue.

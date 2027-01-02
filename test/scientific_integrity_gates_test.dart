@@ -1,8 +1,21 @@
 import 'package:arabic_ai_tutor/models/evidence_level.dart';
+import 'package:arabic_ai_tutor/services/doi_resolver.dart';
 import 'package:arabic_ai_tutor/services/engines/experiments_engine.dart';
 import 'package:arabic_ai_tutor/services/research_error_registry.dart';
 import 'package:arabic_ai_tutor/services/research_fulltext_harvester.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+/// A verifier with fixed verdicts: `true` exists, `false` 404, `null` unknown
+/// (timeout / transport error).
+class _FakeDoiVerifier implements DoiVerifier {
+  _FakeDoiVerifier(this.verdicts);
+
+  final Map<String, bool?> verdicts;
+
+  @override
+  Future<bool?> exists(String doi) async =>
+      verdicts[DoiResolver.normalise(doi)];
+}
 
 /// One focused case per scientific-integrity gate.
 ///
@@ -127,6 +140,59 @@ void main() {
         ResearchErrorRegistry.audit(empirical).failedRuleIds,
         isNot(contains('Q38')),
       );
+    });
+  });
+
+  group('F3 · DOI existence verification', () {
+    const document = '''
+# 6. Experiments
+
+The forecast improves on the baseline [1] and the calibration holds [2]. The
+nowcast follows the measured irradiance [3].
+
+## References & Verified Sources
+
+[1] Smith, J. (2020). Load forecasting with LSTMs. *Energy Journal*. https://doi.org/10.1000/real.1
+
+[2] Doe, A. (2021). GDP growth and energy demand. *Macro Letters*. https://doi.org/10.1000/missing.2
+
+[3] Roe, B. (2019). Solar irradiance nowcasting. *Solar Energy*. https://doi.org/10.1000/real.3
+''';
+
+    test('a 404 reference is dropped and its citations remapped', () async {
+      final pruned = await DoiReferencePruner(
+        verifier: _FakeDoiVerifier({
+          '10.1000/real.1': true,
+          '10.1000/missing.2': false,
+          '10.1000/real.3': true,
+        }),
+      ).prune(document, isEnglish: true);
+
+      expect(pruned.report.checked, 3);
+      expect(pruned.report.missing, 1);
+      expect(pruned.report.dropped, contains('10.1000/missing.2'));
+      expect(pruned.report.remap, {3: 2});
+
+      expect(pruned.text, isNot(contains('10.1000/missing.2')));
+      // The surviving bibliography is contiguous 1..2 and the third claim now
+      // points at entry 2.
+      expect(pruned.text, contains('[1] Smith'));
+      expect(pruned.text, contains('[2] Roe'));
+      expect(pruned.text, isNot(contains('[3] Roe')));
+      expect(pruned.text, contains('follows the measured irradiance [2]'));
+      expect(pruned.text, contains('the calibration holds.'));
+
+      // Fail-open: a timeout keeps the reference and reports it as unverified.
+      final timedOut = await DoiReferencePruner(
+        verifier: _FakeDoiVerifier({
+          '10.1000/real.1': true,
+          '10.1000/missing.2': null,
+          '10.1000/real.3': true,
+        }),
+      ).prune(document, isEnglish: true);
+      expect(timedOut.report.missing, 0);
+      expect(timedOut.report.unverified, 1);
+      expect(timedOut.text, document);
     });
   });
 }
