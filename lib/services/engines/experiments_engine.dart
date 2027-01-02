@@ -359,7 +359,7 @@ class ExperimentsEngine {
     final specObjective = (spec?.logPosterior ?? '').trim().isEmpty
         ? 'negative log-likelihood of the locked observation equation'
         : spec!.logPosterior.trim();
-    return '''"""Engine 4 — 10-pillar autonomous scientific lab.
+    return '''"""Reproducible experiment protocol for the locked contract.
 
 Model contract : ${contract.modelForm.isEmpty ? 'additive' : contract.modelForm}
 Observation    : ${equation.isEmpty ? 'y_t = theta_t + epsilon_t' : equation}

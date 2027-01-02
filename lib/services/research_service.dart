@@ -612,9 +612,13 @@ class ResearchService {
   final Map<String, ResearchTopicProfile> _topicProfiles = {};
   final _ProviderHealth _health = _ProviderHealth();
 
-  void _beginRun() {
+  /// [keepFigures] leaves the figures Engine 4 already captured in place: a
+  /// resume that rewrites a single chapter never re-executes the experiments
+  /// station, and wiping the registry left the exported document with
+  /// `fig_N.png` markers and no image to resolve them to.
+  void _beginRun({bool keepFigures = false}) {
     _health.reset();
-    PdfExporter.clearEngineFigures();
+    if (!keepFigures) PdfExporter.clearEngineFigures();
   }
 
   /// The academic deep path is one automatic three-engine pipeline, so the level
@@ -1613,7 +1617,7 @@ class ResearchService {
     String? runId,
   }) async {
     _ensureKeys(keys);
-    _beginRun();
+    _beginRun(keepFigures: existingDrafts.isNotEmpty || onlyChapterIndices != null);
     final savedCheckpoint = runId == null
         ? null
         : await _checkpoints.load(runId);

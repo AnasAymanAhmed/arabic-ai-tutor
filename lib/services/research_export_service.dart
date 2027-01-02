@@ -111,7 +111,9 @@ class ResearchExportService {
     bool word = false,
     DateTime? now,
   }) {
-    final slug = topicSlug(title);
+    // A duplicate marker carried by the title itself (`…_1`) never reaches the
+    // file name; the storage layer adds its own suffix on a name collision.
+    final slug = topicSlug(title).replaceFirst(_duplicateMarker, '');
     final variant = word
         ? ''
         : style == ResearchPdfStyle.luxury
@@ -125,6 +127,10 @@ class ResearchExportService {
   }
 
   static final RegExp _slugWord = RegExp(r'[\p{L}\p{N}]+', unicode: true);
+
+  /// `_1`, `_2` … `_9` left at the end of a slug by a duplicate download.
+  static final RegExp _duplicateMarker = RegExp(r'(?<=[^\W_])_[1-9]$',
+      unicode: true);
 
   /// Filesystem-safe slug: Latin accents are folded (`Lévy` → `Levy`), Arabic
   /// letters are kept as they are, every run of other characters becomes one
@@ -467,11 +473,26 @@ class ResearchExportService {
           .replaceAll(_arabicChars, '')
           .replaceAll(RegExp(r'\s+'), ' ')
           .trim();
-      return fallbackClean.isNotEmpty
-          ? sanitizeTextForPdf(fallbackClean)
-          : 'Academic Research Report';
+      if (fallbackClean.isNotEmpty) return sanitizeTextForPdf(fallbackClean);
+      // An Arabic-only topic still names the report better than the generic
+      // placeholder: `topicSlug` keeps Arabic letters, so the file name follows
+      // the research topic instead of `Academic_Research_Report_Luxury.pdf`.
+      if (strippedFallback.isNotEmpty) {
+        return sanitizeTextForPdf(strippedFallback);
+      }
+      return 'Academic Research Report';
     }
-    return sanitizeTextForPdf(strippedFallback);
+    final fallback = sanitizeTextForPdf(strippedFallback);
+    final generic = fallback.trim().isEmpty ||
+        fallback.trim().toLowerCase() == 'academic research report';
+    if (!generic) return fallback;
+    // A body that is not English still names itself: the first H1 is the
+    // report title, and the generic placeholder is never a title.
+    final h1 = _firstTopLevelHeading(markdown)?.trim() ?? '';
+    if (h1.isNotEmpty && h1.toLowerCase() != 'academic research report') {
+      return sanitizeTextForPdf(h1);
+    }
+    return fallback.trim().isEmpty ? 'Academic Research Report' : fallback;
   }
 
   /// A leading chapter number, Latin or Arabic-Indic, with or without a space

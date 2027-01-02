@@ -52,6 +52,8 @@ const List<QualityRule> qualityRules = [
   (id: 'Q33', title: 'Duplicate title in the body', blocks: false),
   (id: 'Q34', title: 'Export metadata', blocks: true),
   (id: 'Q35', title: 'Font resource does not resolve', blocks: true),
+  (id: 'Q36', title: 'Table with a header row and no data rows', blocks: false),
+  (id: 'Q37', title: 'Internal engine label in the export', blocks: false),
 ];
 
 /// The embedded text family the export declares for the body.
@@ -138,6 +140,9 @@ abstract final class ResearchQualityRules {
     output = _guardCodeOverflow(output); // Q16
     output = _wrapLongTokens(output); // Q17
     output = _repairTableRows(output); // Q18, Q19, Q20
+    output = _dropEmptyTables(output); // Q36
+    output = _dropEmptyListItems(output); // stray `2.` numbering shell
+    output = _dropEngineLabels(output); // Q37
     output = _guardOrphanHeadings(output); // Q21
     output = _captionFigures(output); // Q22
     output = _normaliseNumbers(output); // Q25
@@ -178,7 +183,8 @@ abstract final class ResearchQualityRules {
     _auditReadiness(html, fail); // Q15
     _auditCodeOverflow(html, fail); // Q16
     _auditLongTokens(prose, fail); // Q17
-    _auditTables(html, fail); // Q18, Q19, Q20
+    _auditTables(html, fail); // Q18, Q19, Q20, Q36
+    _auditEngineLabels(html, fail); // Q37
     _auditOrphanHeadings(html, fail); // Q21
     _auditFigures(html, fail); // Q22
     _auditPlaceholders(prose, fail); // Q23
@@ -575,7 +581,12 @@ abstract final class ResearchQualityRules {
     return current.replaceAll('&lt;nbsp&gt;', ' ');
   });
 
-  static String _normaliseCharacters(String html) => _mapText(html, (text) {
+  // A math span is authored by the math renderer: its glyphs are never
+  // rewritten or dropped here, only the text around them is normalised.
+  static String _normaliseCharacters(String html) =>
+      _mapText(html, _normaliseTextNode, skipMath: true);
+
+  static String _normaliseTextNode(String text) {
     final buffer = StringBuffer();
     final mathRun = StringBuffer();
     void flushMath() {
@@ -610,8 +621,11 @@ abstract final class ResearchQualityRules {
           mathRun.writeCharCode(rune);
           continue;
         }
-        // Q11: no safe equivalent and no fallback glyph -> strip.
         flushMath();
+        // Q11: a glyph can only be proven missing when the font coverage is
+        // known. Without it (the asset bundle did not load) every non-ASCII
+        // code point used to be deleted — Greek letters and operators included.
+        if (_coverage.isEmpty) buffer.writeCharCode(rune);
         continue;
       }
       flushMath();
@@ -619,7 +633,7 @@ abstract final class ResearchQualityRules {
     }
     flushMath();
     return buffer.toString();
-  });
+  }
 
   /// True when the embedded math font supplies a glyph for [rune].
   static bool _mathCovers(int rune) {
@@ -1378,6 +1392,152 @@ abstract final class ResearchQualityRules {
       if (rows.length > 12 && !body.contains('<thead')) {
         fail('Q20', 'a long table has no repeating header');
       }
+      if (!_tableHasDataRows(table.group(0)!)) {
+        fail('Q36', 'table with a header row and no data rows');
+      }
+    }
+  }
+
+  // --------------------------------------------------------------------- Q36 --
+
+  static final RegExp _tableBody = RegExp(
+    r'<tbody\b[^>]*>([\s\S]*?)</tbody>',
+    caseSensitive: false,
+  );
+
+  /// True when a `<table>` carries at least one data row: a row inside
+  /// `<tbody>`, or (no tbody) a row that has a `<td>` and not only `<th>`.
+  static bool _tableHasDataRows(String table) {
+    final body = _tableBody.firstMatch(table);
+    if (body != null) return _row.hasMatch(body.group(1)!);
+    for (final row in _row.allMatches(table)) {
+      if (RegExp(r'<td\b', caseSensitive: false).hasMatch(row.group(0)!)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Q36: a header row with no data rows is a placeholder the writer emitted
+  /// for a table it never filled. The table, its caption and the wrapper the
+  /// short-table pass left behind are dropped together.
+  static String _dropEmptyTables(String html) {
+    if (!html.contains('<table')) return html;
+    var output = html;
+    for (var pass = 0; pass < 5; pass++) {
+      final buffer = StringBuffer();
+      var index = 0;
+      var dropped = false;
+      while (true) {
+        final start = output.indexOf('<table', index);
+        if (start < 0) {
+          buffer.write(output.substring(index));
+          break;
+        }
+        final end = output.indexOf('</table>', start);
+        if (end < 0) {
+          buffer.write(output.substring(index));
+          break;
+        }
+        final table = output.substring(start, end + 8);
+        if (_tableHasDataRows(table)) {
+          buffer.write(output.substring(index, end + 8));
+          index = end + 8;
+          continue;
+        }
+        final caption = _trailingTableCaption(output.substring(index, start));
+        buffer.write(
+          output.substring(index, caption == null ? start : start - caption.length),
+        );
+        index = end + 8;
+        dropped = true;
+      }
+      final cleaned = buffer.toString();
+      if (!dropped) return output;
+      output = cleaned;
+    }
+    return output;
+  }
+
+  static final RegExp _captionParagraph = RegExp(
+    r'<p\b[^>]*>(?:(?!</p>)[\s\S])*?</p>\s*(?:<div\b[^>]*>\s*)?$',
+    caseSensitive: false,
+  );
+
+  static final RegExp _captionText = RegExp(
+    r'^(?:table|tabla|tableau|جدول|الجدول)\s*[:.]?\s*[0-9]',
+    caseSensitive: false,
+  );
+
+  static String? _trailingTableCaption(String prefix) {
+    final match = _captionParagraph.firstMatch(prefix);
+    if (match == null) return null;
+    final block = match.group(0)!;
+    final text = block.replaceAll(RegExp(r'<[^>]+>'), ' ').trim();
+    final isCaption =
+        _captionText.hasMatch(text) ||
+        RegExp(
+          r'class="[^"]*table-caption',
+          caseSensitive: false,
+        ).hasMatch(block);
+    return isCaption ? block : null;
+  }
+
+  // --------------------------------------------------------------- numbered --
+
+  static final RegExp _emptyListItem = RegExp(
+    r'<li\b[^>]*>(?:\s|&nbsp;|<br\s*/?>)*</li>',
+    caseSensitive: false,
+  );
+
+  static final RegExp _emptyList = RegExp(
+    r'<(ol|ul)\b[^>]*>(?:\s|&nbsp;|<br\s*/?>)*</\1>',
+    caseSensitive: false,
+  );
+
+  /// A markdown `2.` line becomes `<ol start="2"><li></li></ol>`: an empty
+  /// numbered shell that prints as a bare `2.` in the PDF.
+  static String _dropEmptyListItems(String html) {
+    var output = html;
+    for (var pass = 0; pass < 3; pass++) {
+      final cleaned = output
+          .replaceAll(_emptyListItem, '')
+          .replaceAll(_emptyList, '');
+      if (cleaned == output) return output;
+      output = cleaned;
+    }
+    return output;
+  }
+
+  // --------------------------------------------------------------------- Q37 --
+
+  /// Internal pipeline labels that must never reach a reader. They usually sit
+  /// inside the generated protocol docstring, so this repair deliberately
+  /// inspects code as well: the label is bookkeeping, not science.
+  static final RegExp _engineLabelPhrase = RegExp(
+    r'(?:engine\s*4\s*[—–-]\s*)?10[\s-]*pillar\s+autonomous\s+'
+    r'scientific\s+lab(?:oratory)?\.?',
+    caseSensitive: false,
+  );
+
+  static final RegExp _engineLabelLine = RegExp(
+    r'^[ \t]*[#>*]*[ \t]*'
+    r'(?:engine\s*4\s*[—–-]\s*)?10[\s-]*pillar\s+autonomous\s+'
+    r'scientific\s+lab(?:oratory)?\.?[ \t]*\n',
+    caseSensitive: false,
+    multiLine: true,
+  );
+
+  static String _dropEngineLabels(String html) => html
+      .replaceAll(_engineLabelLine, '')
+      .replaceAll(_engineLabelPhrase, '');
+
+  static void _auditEngineLabels(
+    String html,
+    void Function(String, String) fail,
+  ) {
+    if (_engineLabelPhrase.hasMatch(html)) {
+      fail('Q37', 'internal engine label leaked into the export');
     }
   }
 

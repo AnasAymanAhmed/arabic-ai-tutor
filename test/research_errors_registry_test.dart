@@ -502,7 +502,7 @@ void main() {
     });
   });
 
-  group('quality rules (Part 3, Q1–Q35)', () {
+  group('quality rules (Part 3, Q1–Q37)', () {
     /// Audits the raw defect first (the check must not be vacuous), then the
     /// repair, then the clean document.
     void repairs(
@@ -813,6 +813,67 @@ void main() {
       );
       expect(ResearchErrorRegistry.audit(raw).failedRuleIds, contains('Q35'));
       expect(ResearchErrorRegistry.ruleFor('Q35')?.blocks, isTrue);
+    });
+
+    test('Q36: a header-only table and its caption are dropped', () {
+      final healed = ResearchErrorRegistry.enforceDocument(
+        _auditDocument(
+          '<p>Table 3 summarises the calibrated regime.</p>'
+          '<div class="short-table"><table><thead><tr><th>Symbol</th>'
+          '<th>Shape</th></tr></thead><tbody></tbody></table></div>'
+          '<p>Table 4 keeps its data rows.</p>'
+          '<table><thead><tr><th>Symbol</th><th>Shape</th></tr></thead>'
+          '<tbody><tr><td>x</td><td>(T, 1)</td></tr></tbody></table>',
+        ),
+      ).html;
+
+      expect(healed, isNot(contains('Table 3')));
+      expect(healed, contains('Table 4'));
+      expect(healed, contains('(T, 1)'));
+      expect(
+        ResearchErrorRegistry.audit(healed).failedRuleIds,
+        isNot(contains('Q36')),
+      );
+    });
+
+    test('Q37: the engine label never survives inside a code block', () {
+      final raw = _auditDocument(
+        '<div class="code-block"><pre dir="ltr"><code class="language-python">'
+        '&quot;&quot;&quot;Engine 4 — 10-pillar autonomous scientific lab.'
+        '\n\nSEED = 42\n&quot;&quot;&quot;\n</code></pre></div>',
+      );
+      expect(ResearchErrorRegistry.audit(raw).failedRuleIds, contains('Q37'));
+      final healed = ResearchErrorRegistry.enforceDocument(raw).html;
+      expect(healed.toLowerCase(), isNot(contains('10-pillar')));
+      expect(healed, contains('SEED = 42'));
+    });
+
+    test('math glyphs survive a run with no registered font coverage', () {
+      ResearchQualityRules.registerCoverage(const []);
+      addTearDown(() => ResearchQualityRules.registerCoverage(const []));
+      final healed = ResearchErrorRegistry.enforceDocument(
+        _auditDocument(
+          '<p>The penalty needs <span class="math">Ψ &gt; 0</span> while '
+          '<span class="math">∂ θ / ∂ ε</span> stays bounded and '
+          '<span class="math">π</span> is stationary.</p>',
+        ),
+      ).html;
+
+      expect(healed, contains('Ψ'));
+      expect(healed, contains('θ'));
+      expect(healed, contains('ε'));
+      expect(healed, contains('π'));
+      expect(healed, contains('∂'));
+    });
+
+    test('Q36: an empty numbered shell never prints a bare 2.', () {
+      final healed = ResearchErrorRegistry.enforceDocument(
+        _auditDocument('<p>Body text of the report.</p>'
+            '<ol start="2">\n<li dir="auto"></li>\n</ol>'),
+      ).html;
+      expect(healed, isNot(contains('<ol')));
+      expect(healed, isNot(contains('<li')));
+      expect(healed, contains('Body text of the report.'));
     });
   });
 }
