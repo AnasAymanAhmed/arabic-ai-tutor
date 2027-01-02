@@ -454,3 +454,43 @@ reintroduced anywhere else under `lib/` fails
   carry a `// Kept local:` line naming the difference (PDF exporter and registry
   entity decoders, registry escape, audit cell, the verification-engine and
   mathematics-engine `_baseSymbol`, both `_normalize`/`_clean`/`_xmlText` pairs).
+
+## Quality rules Q1–Q34, embedded fonts and the math readiness gate (task 2)
+
+`lib/services/research_quality_rules.dart` is the executable form of the Q rules
+and `docs/RESEARCH_ERRORS_AND_PREVENTION.md` Part 3 is their specification
+(`### Qn - Title` headings, same ids, same order; the test suite parses them).
+Every rule is either a deterministic repair or a BLOCK — a warn-only rule is
+forbidden.
+
+- `ResearchQualityRules.repair(html)` then `audit(html, fail)` run inside
+  `ResearchErrorRegistry.healUntilClean()` (before any bytes are written) and
+  again in `buildWordHtml()`. Both skip `<pre>`, `<code>`, `<style>` and
+  `<script>` so no text rule can match code, CSS or the capture script.
+- Math: `ResearchQualityRules.renderInlineMath(markdown)` converts `$…$`,
+  `\(…\)` and `\[…\]` into `.math` spans *before* the E5 sanitiser strips stray
+  `$` (Q1/Q2); `_augmentMathDelimiters` adds the delimiters the runtime script
+  needs (Q15); `_wrapNonLatinInMath` switches an Arabic/CJK run inside a math
+  span back to the text family (Q13/R3).
+- Characters: `lib/services/research_character_audit.dart` parses the cmap
+  (formats 4 and 12) of the bundled TTFs and reports every code point without a
+  glyph; `ResearchQualityRules._normaliseCharacters` applies the safe
+  replacements (U+2212, curly quotes, dashes, NBSP, ZWSP, soft hyphen) and Q10
+  characters are dropped, never forwarded.
+- Fonts: `ResearchPdfTemplate.registerEmbeddedTextFonts()` /
+  `registerEmbeddedMathFont()` / `registerKatex()` are registries filled from
+  `assets/fonts/` and `assets/katex/` at export time (no Flutter asset lookup
+  inside the renderer). The embedded text family
+  (`ResearchQualityRules.embeddedTextFamily`) leads every body, table and
+  heading stack; `'NotoSansMath'` is declared only on `.math`, `.frac`,
+  `.katex`. A missing text font is a **BLOCK** (Q12), never a bare family.
+- KaTeX is bundled (`assets/katex/`), inlined into the export HTML and never
+  fetched from a CDN (Q14: any `http`/`https` resource is a BLOCK). The capture
+  gate is the synchronous `data-math-ready` attribute set by
+  `ResearchPdfTemplate.luxuryMathBootstrap()`, awaited before any screenshot
+  (Q15); `_wrapHtmlDocument` only emits it when the body carries a math span.
+- Tests: `test/research_errors_registry_test.dart` (one case per rule),
+  `test/character_coverage_audit_test.dart` (bundled fonts),
+  `test/export_font_embedding_test.dart` (base64 `@font-face` in both sheets,
+  no network resource, embedded family first) and the end-to-end Q1/Q6/Q21/Q31
+  case in `test/proactive_pdf_guard_test.dart`.

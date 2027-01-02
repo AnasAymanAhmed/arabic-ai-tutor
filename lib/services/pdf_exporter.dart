@@ -6,6 +6,7 @@ import 'package:pdf/widgets.dart' as pw;
 import '../constants/engine_figures.dart';
 import 'verification_editor_service.dart';
 import '../utils/html_text.dart';
+import 'research_quality_rules.dart';
 
 /// The publication figures of Engine 4, in caption order.
 ///
@@ -343,10 +344,33 @@ class PdfExporter {
 
   /// Injects the math font rule into the document head (and makes it the first
   /// family of the body stack).
-  static String injectMathFont(String html, {Uint8List? fontBytes}) {
+  static String injectMathFont(String html, {Uint8List? fontBytes}) =>
+      injectEmbeddedFonts(html, mathFontBytes: fontBytes);
+
+  /// Embeds the text, bold and math fonts as base64 `@font-face` rules (Q12).
+  /// The HTML engine the PDF renders with cannot see Flutter assets, so an
+  /// unembedded family silently falls back to a device font — disconnected
+  /// Arabic letters, tofu boxes and lost accents.
+  static String injectEmbeddedFonts(
+    String html, {
+    Uint8List? textFontBytes,
+    Uint8List? boldFontBytes,
+    Uint8List? mathFontBytes,
+  }) {
     if (html.isEmpty) return html;
-    final rule = mathFontFaceCss(fontBytes: fontBytes);
-    final style = '<style>\n$rule\n</style>';
+    ResearchQualityRules.registerFontBytes(
+      text: textFontBytes,
+      bold: boldFontBytes,
+      math: mathFontBytes,
+    );
+    final rules = StringBuffer();
+    final embedded = ResearchQualityRules.fontFaceCss();
+    if (embedded.isNotEmpty) {
+      rules.writeln(embedded);
+    } else {
+      rules.writeln(mathFontFaceCss(fontBytes: mathFontBytes));
+    }
+    final style = '<style>\n$rules</style>';
     if (html.contains('</head>')) {
       return html.replaceFirst('</head>', '  $style\n</head>');
     }

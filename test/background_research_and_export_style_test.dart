@@ -341,10 +341,12 @@ void main() {
         markdown,
       );
 
-      expect(html, contains('<body class="standard">'));
-      expect(html, isNot(contains('katex')));
+      expect(html, contains('<body class="standard"'));
       expect(html, isNot(contains('callout callout-')));
-      expect(html, isNot(contains('renderMathInElement')));
+      expect(html, isNot(contains('linear-gradient')));
+      expect(html, isNot(contains('cdn.jsdelivr.net')));
+      // Both sheets carry the local math readiness gate (Q15).
+      expect(html, contains('data-math-ready'));
       expect(html, contains('#143252'));
     });
 
@@ -355,9 +357,11 @@ void main() {
         style: ResearchPdfStyle.luxury,
       );
 
-      expect(html, contains('<body class="luxury">'));
+      expect(html, contains('<body class="luxury"'));
       expect(html, contains(ResearchPdfTemplate.navy));
-      expect(html, contains('katex.min.css'));
+      // KaTeX is bundled and inlined, never fetched from a CDN.
+      expect(html, contains('.katex'));
+      expect(html, isNot(contains('cdn.jsdelivr.net')));
       expect(html, contains('renderMathInElement'));
       expect(html, contains('tbody tr:nth-child(even)'));
       expect(html, contains('callout callout-theorem'));

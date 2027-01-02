@@ -1,4 +1,5 @@
 import '../models/research_pdf_style.dart';
+import 'research_quality_rules.dart';
 
 /// The institutional HTML + CSS template of the luxury PDF export.
 ///
@@ -10,11 +11,29 @@ import '../models/research_pdf_style.dart';
 class ResearchPdfTemplate {
   ResearchPdfTemplate._();
 
-  /// KaTeX version pinned for deterministic rendering. The MathML/CSS fallback
-  /// below keeps every formula legible if the stylesheet cannot be fetched.
+  /// KaTeX version bundled under `assets/katex/` (Q14: the export never loads a
+  /// network resource, so the library is inlined from the bundle).
   static const String katexVersion = '0.16.11';
-  static const String katexBaseUrl =
-      'https://cdn.jsdelivr.net/npm/katex@$katexVersion/dist';
+
+  /// The inlined KaTeX payload, registered by the export service before the
+  /// document is assembled. Empty when the bundle could not be read; the CSS
+  /// math fallback then keeps every formula legible.
+  static String katexCss = '';
+  static String katexJs = '';
+  static String katexAutoRenderJs = '';
+
+  static void registerKatex({
+    required String css,
+    required String js,
+    required String autoRender,
+  }) {
+    katexCss = css;
+    katexJs = js;
+    katexAutoRenderJs = autoRender;
+  }
+
+  static bool get hasKatex =>
+      katexJs.isNotEmpty && katexAutoRenderJs.isNotEmpty;
 
   /// Institutional palette: calm navy headers over slate text.
   static const String navy = '#1E3A8A';
@@ -38,6 +57,13 @@ class ResearchPdfTemplate {
           pageSize: pageSize,
         );
 
+  /// The leading families of every body, table and heading stack: the embedded
+  /// family first when its bytes are registered, so the renderer never falls
+  /// back to a device font (Q12/P12).
+  static String _textStack() => ResearchQualityRules.hasTextFont
+      ? "'$embeddedTextFamily', Cairo, 'Noto Sans', 'DejaVu Sans',"
+      : "Cairo, 'Noto Sans', 'DejaVu Sans',";
+
   /// Classic monochrome academic typesetting.
   static String standardStylesheet({
     required bool isEn,
@@ -45,11 +71,12 @@ class ResearchPdfTemplate {
     required String align,
     required String pageSize,
   }) {
+    final textStack = _textStack();
     final borderSide = isEn ? 'border-left' : 'border-right';
     final marginSide = isEn ? 'margin-left' : 'margin-right';
     return '''
     @page { size: $pageSize; margin: 18mm 16mm; mso-page-orientation: ${pageSize.contains('landscape') ? 'landscape' : 'portrait'}; }
-    body { direction: $dir; text-align: $align; font-family: Cairo, 'Noto Sans', 'DejaVu Sans', 'Noto Sans Symbols 2', 'Segoe UI', 'Segoe UI Symbol', 'Arial Unicode MS', Arial, sans-serif; line-height: 1.75; font-size: 10.5pt; color: #1e293b; }
+    body { direction: $dir; text-align: $align; font-family: $textStack 'Noto Sans Symbols 2', 'Segoe UI', 'Segoe UI Symbol', 'Arial Unicode MS', Arial, sans-serif; line-height: 1.75; font-size: 10.5pt; color: #1e293b; }
     .cover { text-align: center; padding-top: 2.4cm; page-break-after: auto; }
     .cover-card { border: 1.5pt solid #1e3a5f; border-radius: 10pt; padding: 28pt 24pt; margin: 0 auto; max-width: 85%; background: #f8fafc; }
     .cover h1 { font-size: 24pt; color: #143252; margin: 0 0 14pt 0; line-height: 1.35; }
@@ -57,11 +84,11 @@ class ResearchPdfTemplate {
     .cover .date { color: #64748b; font-size: 10pt; margin: 0; }
     .chapter-break { page-break-before: always; }
     .slide { page-break-after: always; padding: 14pt; }
-    h1, h2, h3, h4 { color: #143252; page-break-after: avoid; }
+    h1, h2, h3, h4, h5, h6 { color: #143252; page-break-after: avoid; font-family: $textStack 'Segoe UI', Arial, sans-serif; }
     h2 { font-size: 15.5pt; border-bottom: 1pt solid #cbd5e1; padding-bottom: 4pt; margin-top: 4pt; }
     h3 { font-size: 12.5pt; margin-top: 12pt; }
     p, li, blockquote { unicode-bidi: plaintext; }
-    table { border-collapse: collapse; width: 100%; direction: $dir; margin: 10pt 0; font-size: 9pt; page-break-inside: auto; }
+    table { border-collapse: collapse; width: 100%; direction: $dir; margin: 10pt 0; font-size: 9pt; page-break-inside: auto; font-family: $textStack 'Segoe UI', Arial, sans-serif; }
     table.short-table, .short-table { page-break-inside: avoid; }
     thead { display: table-header-group; }
     tr { page-break-inside: avoid; page-break-after: auto; }
@@ -76,6 +103,8 @@ class ResearchPdfTemplate {
     a { color: #0b5cad; text-decoration: none; word-break: break-all; }
     .ref-url { word-break: break-all; overflow-wrap: anywhere; unicode-bidi: plaintext; }
     .math, .math-callout, .frac { font-family: 'NotoSansMath', 'Noto Sans Math', 'DejaVu Sans', serif; }
+    /* Arabic or any other non-Latin run inside math keeps the text font. */
+    .math .math-text, .frac .math-text, .katex .math-text { font-family: $textStack 'Segoe UI', Arial, sans-serif; }
     /* The canonical "N." prefix already lives in the item text, so the list
        marker is off and page 1 never prints a number twice. */
     ol.toc { list-style: none; list-style-type: none; margin: 0; padding: 0; }
@@ -111,11 +140,12 @@ class ResearchPdfTemplate {
     required String align,
     required String pageSize,
   }) {
+    final textStack = _textStack();
     final accentSide = isEn ? 'left' : 'right';
     final marginSide = isEn ? 'margin-left' : 'margin-right';
     return '''
     @page { size: $pageSize; margin: 20mm 17mm 18mm 17mm; mso-page-orientation: ${pageSize.contains('landscape') ? 'landscape' : 'portrait'}; }
-    body { direction: $dir; text-align: $align; font-family: Cairo, 'Noto Sans', 'DejaVu Sans', 'Segoe UI', Arial, sans-serif; line-height: 1.8; font-size: 11pt; color: $slate; background: #ffffff; }
+    body { direction: $dir; text-align: $align; font-family: $textStack 'Segoe UI', Arial, sans-serif; line-height: 1.8; font-size: 11pt; color: $slate; background: #ffffff; }
     .cover { text-align: center; padding: 1.6cm 0 0.6cm 0; page-break-after: auto; }
     .cover-card { border: 0; border-radius: 14pt; padding: 34pt 26pt; margin: 0 auto; max-width: 92%; color: #ffffff; background: linear-gradient(135deg, $navy 0%, #274a9c 62%, #3b6ea5 100%); box-shadow: 0 6pt 18pt rgba(30, 58, 138, 0.24); }
     .cover h1 { font-size: 25pt; color: #ffffff; margin: 0 0 16pt 0; line-height: 1.3; letter-spacing: 0.2pt; }
@@ -123,12 +153,12 @@ class ResearchPdfTemplate {
     .cover .date { color: #bfdbfe; font-size: 10pt; margin: 0; }
     .chapter-break { page-break-before: always; }
     .slide { page-break-after: always; padding: 16pt; }
-    h1, h2, h3, h4 { color: $navy; page-break-after: avoid; }
+    h1, h2, h3, h4, h5, h6 { color: $navy; page-break-after: avoid; font-family: $textStack 'Segoe UI', Arial, sans-serif; }
     h1 { font-size: 19pt; letter-spacing: 0.2pt; }
     h2 { font-size: 15.5pt; border-$accentSide: 5pt solid $navy; $marginSide: 0; padding: 2pt 0 4pt 10pt; margin-top: 14pt; background: linear-gradient(90deg, rgba(30, 58, 138, 0.07), rgba(255, 255, 255, 0)); }
     h3 { font-size: 12.5pt; color: #1e40af; margin-top: 13pt; }
     p, li, blockquote { unicode-bidi: plaintext; }
-    table { border-collapse: collapse; width: 100%; direction: $dir; margin: 12pt 0; font-size: 9.5pt; page-break-inside: auto; box-shadow: 0 1pt 4pt rgba(15, 23, 42, 0.08); }
+    table { border-collapse: collapse; width: 100%; direction: $dir; margin: 12pt 0; font-size: 9.5pt; page-break-inside: auto; font-family: $textStack 'Segoe UI', Arial, sans-serif; box-shadow: 0 1pt 4pt rgba(15, 23, 42, 0.08); }
     table.short-table, .short-table { page-break-inside: avoid; }
     thead { display: table-header-group; }
     tr { page-break-inside: avoid; page-break-after: auto; }
@@ -149,6 +179,7 @@ class ResearchPdfTemplate {
     a { color: #1d4ed8; text-decoration: none; border-bottom: 0.5pt dotted #93c5fd; word-break: break-all; }
     .ref-url { word-break: break-all; overflow-wrap: anywhere; unicode-bidi: plaintext; }
     .math, .math-callout, .frac, .katex { font-family: 'NotoSansMath', 'Noto Sans Math', 'KaTeX_Main', 'DejaVu Sans', serif; }
+    .math .math-text, .frac .math-text, .katex .math-text { font-family: $textStack 'Segoe UI', Arial, sans-serif; }
     .katex-display { margin: 10pt 0; page-break-inside: avoid; }
     /* No automatic marker on top of the canonical "N." prefix (E2). */
     ol.toc { list-style: none; list-style-type: none; margin: 0; padding: 0; }
@@ -177,41 +208,51 @@ class ResearchPdfTemplate {
 ''';
   }
 
-  /// Head additions of the luxury document: KaTeX stylesheet, its auto-render
-  /// script and the `renderMathInElement` bootstrap. Everything degrades to the
-  /// CSS math fallback when the CDN is unreachable.
-  static String luxuryHeadAssets() =>
-      '''
-  <link rel="stylesheet" href="$katexBaseUrl/katex.min.css">
-  <script defer src="$katexBaseUrl/katex.min.js"></script>
-  <script defer src="$katexBaseUrl/contrib/auto-render.min.js"></script>''';
+  /// Head additions of the luxury document: the bundled KaTeX stylesheet and
+  /// its scripts, inlined so no network request is ever issued (Q14). The
+  /// stylesheet's own `@font-face` blocks are dropped: the embedded math font
+  /// supplies the glyphs.
+  static String luxuryHeadAssets() {
+    if (!hasKatex) return '';
+    final buffer = StringBuffer();
+    if (katexCss.isNotEmpty) {
+      final stripped = katexCss.replaceAll(
+        RegExp(r'@font-face\{[^}]*\}'),
+        '',
+      );
+      buffer.writeln('  <style>$stripped</style>');
+    }
+    buffer.writeln('  <script>$katexJs</script>');
+    buffer.writeln('  <script>$katexAutoRenderJs</script>');
+    return buffer.toString();
+  }
 
   /// Rendered at the end of `<body>`: renders `\(…\)`, `\[…\]` and `$$…$$`
-  /// with KaTeX once the library is available.
+  /// with KaTeX and sets the readiness flag the capture gate waits for.
   static String luxuryMathBootstrap() => r"""
 <script>
 (function () {
   function renderMath() {
-    if (typeof renderMathInElement !== 'function') return;
     try {
-      renderMathInElement(document.body, {
-        delimiters: [
-          {left: '$$', right: '$$', display: true},
-          {left: '\\[', right: '\\]', display: true},
-          {left: '\\(', right: '\\)', display: false}
-        ],
-        throwOnError: false,
-        ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code']
-      });
+      if (typeof renderMathInElement === 'function') {
+        renderMathInElement(document.body, {
+          delimiters: [
+            {left: '$$', right: '$$', display: true},
+            {left: '\\[', right: '\\]', display: true},
+            {left: '\\(', right: '\\)', display: false}
+          ],
+          throwOnError: false,
+          ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code']
+        });
+      }
     } catch (error) {
       /* the CSS math fallback keeps every formula legible */
     }
+    document.documentElement.setAttribute('data-math-ready', '1');
   }
-  if (document.readyState === 'complete') {
-    renderMath();
-  } else {
-    window.addEventListener('load', renderMath);
-  }
+  // Synchronous on purpose: the capture gate only reads the flag after the
+  // parser has finished, so the flag must never depend on a load event.
+  renderMath();
 })();
 </script>""";
 }

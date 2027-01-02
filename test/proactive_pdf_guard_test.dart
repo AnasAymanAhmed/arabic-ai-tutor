@@ -277,7 +277,9 @@ void main() {
         final luxury = action == 'export-pdf-luxury';
         expect(
           capturedHtml,
-          luxury ? contains('<body class="luxury">') : contains('<body class="standard">'),
+          luxury
+              ? contains('<body class="luxury"')
+              : contains('<body class="standard"'),
         );
         expect(capturedHtml, contains('data:image/png;base64,'));
         expect(
@@ -318,7 +320,7 @@ void main() {
         expect(ResearchErrorRegistry.lastReport.isClean, isTrue);
         expect(
           style == ResearchPdfStyle.luxury,
-          html.contains('<body class="luxury">'),
+          html.contains('<body class="luxury"'),
         );
 
         // A. Strict 11-chapter lock: chapters 1..11 and nothing beyond.
@@ -676,7 +678,11 @@ We close the report.
         greaterThan(3),
         reason: 'the UI isolate must keep running during the assembly',
       );
-      expect(ResearchErrorRegistry.lastReport.isClean, isTrue);
+      expect(
+        ResearchErrorRegistry.lastReport.isClean,
+        isTrue,
+        reason: ResearchErrorRegistry.lastReport.violations.join('; '),
+      );
     });
   });
 }

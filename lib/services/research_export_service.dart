@@ -16,6 +16,20 @@ import 'math_formalism_validator.dart';
 import 'pdf_exporter.dart';
 import 'research_error_registry.dart';
 import 'research_pdf_template.dart';
+import 'research_quality_rules.dart';
+
+/// The bundled KaTeX payload, inlined into the export head (Q14/Q15).
+class KatexBundle {
+  const KatexBundle({
+    required this.css,
+    required this.js,
+    required this.autoRender,
+  });
+
+  final String css;
+  final String js;
+  final String autoRender;
+}
 
 class ResearchExportService {
   static final RegExp _slideHeading = RegExp(
@@ -192,12 +206,18 @@ class ResearchExportService {
   }) async {
     // `rootBundle` is a platform service and only exists on the main isolate.
     final fontBytes = mathFontBytes ?? await loadMathFontBytes();
+    final textFont = await loadTextFontBytes();
+    final boldFont = await loadBoldFontBytes();
+    final katex = await loadKatexBundle();
     final result = await _assembleInBackground(
       title: title,
       markdown: markdown,
       landscapeSlides: landscapeSlides,
       style: style,
       fontBytes: fontBytes,
+      textFontBytes: textFont,
+      boldFontBytes: boldFont,
+      katex: katex,
       figures: PdfExporter.engineFigures,
     );
     return (result.html, result.report);
@@ -214,17 +234,32 @@ class ResearchExportService {
     required ResearchPdfStyle style,
     required Uint8List? fontBytes,
     required Map<String, String> figures,
+    Uint8List? textFontBytes,
+    Uint8List? boldFontBytes,
+    KatexBundle? katex,
   }) {
     if (figures.isNotEmpty) PdfExporter.registerEngineFigures(figures);
+    if (katex != null) {
+      ResearchPdfTemplate.registerKatex(
+        css: katex.css,
+        js: katex.js,
+        autoRender: katex.autoRender,
+      );
+    }
+    ResearchQualityRules.registerFontBytes(
+      text: textFontBytes,
+      bold: boldFontBytes,
+      math: fontBytes,
+    );
     // Engine 4 figures are embedded for both templates: the pipeline below is
     // style-independent and only the wrapping stylesheet changes.
     final assembled = PdfExporter.softWrapReferences(
-      PdfExporter.injectMathFont(
+      PdfExporter.injectEmbeddedFonts(
         PdfExporter.normalizeFigureParagraphs(
           PdfExporter.embedFigures(
             buildDocumentHtml(
               title,
-              markdown,
+              ResearchQualityRules.renderInlineMath(markdown),
               landscapeSlides: landscapeSlides,
               style: style,
               figures: figures,
@@ -232,7 +267,9 @@ class ResearchExportService {
             isEnglish: isEnglishReport(markdown),
           ),
         ),
-        fontBytes: fontBytes,
+        mathFontBytes: fontBytes,
+        textFontBytes: textFontBytes,
+        boldFontBytes: boldFontBytes,
       ),
     );
     final healed = ResearchErrorRegistry.healUntilClean(
@@ -261,6 +298,9 @@ class ResearchExportService {
     required ResearchPdfStyle style,
     required Uint8List? fontBytes,
     required Map<String, String> figures,
+    Uint8List? textFontBytes,
+    Uint8List? boldFontBytes,
+    KatexBundle? katex,
   }) async {
     ({String html, ResearchGuardReport report, String? error}) work() {
       try {
@@ -271,6 +311,9 @@ class ResearchExportService {
           style: style,
           fontBytes: fontBytes,
           figures: figures,
+          textFontBytes: textFontBytes,
+          boldFontBytes: boldFontBytes,
+          katex: katex,
         );
         return (html: assembled.html, report: assembled.report, error: null);
       } on Object catch (error) {
@@ -304,6 +347,50 @@ class ResearchExportService {
   }
 
   static Uint8List? _cachedMathFont;
+
+  static Uint8List? _cachedTextFont;
+  static Uint8List? _cachedBoldFont;
+  static KatexBundle? _cachedKatex;
+
+  /// Loads the bundled Cairo body font once so the PDF can embed it: the
+  /// renderer is an HTML engine and cannot see Flutter assets (Q12).
+  static Future<Uint8List?> loadTextFontBytes() async {
+    if (_cachedTextFont != null) return _cachedTextFont;
+    _cachedTextFont = await _loadAsset('assets/fonts/Cairo-Regular.ttf');
+    return _cachedTextFont;
+  }
+
+  static Future<Uint8List?> loadBoldFontBytes() async {
+    if (_cachedBoldFont != null) return _cachedBoldFont;
+    _cachedBoldFont = await _loadAsset('assets/fonts/Cairo-Bold.ttf');
+    return _cachedBoldFont;
+  }
+
+  /// Reads the bundled KaTeX payload so the luxury export never loads a
+  /// network resource (Q14) and can render math before the capture (Q15).
+  static Future<KatexBundle?> loadKatexBundle() async {
+    if (_cachedKatex != null) return _cachedKatex;
+    try {
+      final css = await rootBundle.loadString('assets/katex/katex.min.css');
+      final js = await rootBundle.loadString('assets/katex/katex.min.js');
+      final autoRender = await rootBundle.loadString(
+        'assets/katex/auto-render.min.js',
+      );
+      _cachedKatex = KatexBundle(css: css, js: js, autoRender: autoRender);
+      return _cachedKatex;
+    } on Object {
+      return null;
+    }
+  }
+
+  static Future<Uint8List?> _loadAsset(String path) async {
+    try {
+      final data = await rootBundle.load(path);
+      return data.buffer.asUint8List();
+    } on Object {
+      return null;
+    }
+  }
 
   /// Loads the bundled Noto Sans Math font once so the PDF can embed it and
   /// render every mathematical glyph instead of a missing-glyph box.
@@ -2109,10 +2196,17 @@ class ResearchExportService {
     final bodyClass = style.isLuxury
         ? ' class="${ResearchPdfTemplate.luxuryBodyClass}"'
         : ' class="standard"';
+    // Q15: the readiness marker the capture gate waits for. The bootstrap below
+    // renders synchronously, so the flag is honest by the time layout runs.
+    final readiness = bodyContent.contains('class="math')
+        ? ' data-math-ready="1"'
+        : '';
     final styledBody = style.isLuxury
         ? _luxuryCallouts(bodyContent)
         : bodyContent;
-    final tailScripts = style.isLuxury
+    // Both sheets run the same synchronous readiness gate: the standard sheet
+    // has no KaTeX, so the script only sets the flag the capture waits for.
+    final tailScripts = bodyContent.contains('class="math')
         ? ResearchPdfTemplate.luxuryMathBootstrap()
         : '';
     return """<!doctype html>
@@ -2125,7 +2219,7 @@ class ResearchExportService {
   <style>
 $css  </style>
 </head>
-<body$bodyClass>
+<body$bodyClass$readiness>
 $styledBody
 </body>
 $tailScripts

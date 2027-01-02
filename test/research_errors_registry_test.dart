@@ -3,8 +3,10 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:arabic_ai_tutor/services/pdf_exporter.dart';
+import 'package:arabic_ai_tutor/services/research_character_audit.dart';
 import 'package:arabic_ai_tutor/services/research_error_registry.dart';
 import 'package:arabic_ai_tutor/services/research_export_service.dart';
+import 'package:arabic_ai_tutor/services/research_quality_rules.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pdf/pdf.dart';
 
@@ -86,8 +88,8 @@ Ledger text.
 ''';
 
 String _auditDocument(String body, {String style = ResearchErrorRegistry.guardStyle}) {
-  return '<!doctype html><html><head><style>$style</style></head>'
-      '<body>$body</body></html>';
+  return '<!doctype html><html><head><title>Zakerly Report</title>'
+      '<style>$style</style></head><body>$body</body></html>';
 }
 
 void main() {
@@ -98,7 +100,7 @@ void main() {
       expect(specFile.existsSync(), isTrue);
       final spec = specFile.readAsStringSync();
       final documented = RegExp(
-        r'^### ([EP]\d+) · ',
+        r'^### ([EPQ]\d+) · ',
         multiLine: true,
       ).allMatches(spec).map((match) => match.group(1)!).toList();
 
@@ -497,6 +499,283 @@ void main() {
       expect(html, isNot(contains('[H17]')));
       expect(ResearchErrorRegistry.lastReport.violations, isEmpty);
       expect(ResearchErrorRegistry.lastReport.errorCount, 0);
+    });
+  });
+
+  group('quality rules (Part 3, Q1–Q34)', () {
+    /// Audits the raw defect first (the check must not be vacuous), then the
+    /// repair, then the clean document.
+    void repairs(
+      String id,
+      String body,
+      List<String> expected, {
+      String style = ResearchErrorRegistry.guardStyle,
+    }) {
+      final raw = _auditDocument(body, style: style);
+      expect(
+        ResearchErrorRegistry.audit(raw).failedRuleIds,
+        contains(id),
+        reason: '$id must be detected before the repair',
+      );
+      final healed = ResearchErrorRegistry.enforceDocument(raw).html;
+      for (final needle in expected) {
+        expect(healed, contains(needle), reason: '$id: $needle');
+      }
+      final report = ResearchErrorRegistry.audit(healed);
+      expect(report.failedRuleIds, isNot(contains(id)), reason: report.violations.join('; '));
+    }
+
+    /// A blocking rule has no repair: the violation survives the pass.
+    void blocks(String id, String body) {
+      final html = _auditDocument(body);
+      final healed = ResearchErrorRegistry.enforceDocument(html).html;
+      expect(ResearchErrorRegistry.audit(healed).failedRuleIds, contains(id));
+      expect(
+        ResearchErrorRegistry.ruleFor(id)?.blocks,
+        isTrue,
+        reason: '$id must be declared blocking',
+      );
+    }
+
+    test('Q1: unrendered inline math', () {
+      repairs(
+        'Q1',
+        r'<p>the mean is $\bar{x}$ here</p>',
+        ['<span class="math">'],
+      );
+    });
+
+    test('Q2: unrendered LaTeX delimiters', () {
+      repairs('Q2', r'<p>so \(a+b\) holds and \[c+d\] too</p>', ['<span class="math">a+b</span>']);
+    });
+
+    test('Q3: raw LaTeX commands in prose', () {
+      repairs('Q3', r'<p>a ratio of \\frac{1}{2} of the sample</p>', ['of ']);
+    });
+
+    test('Q4: unbalanced LaTeX delimiters', () {
+      repairs('Q4', '<p>the value \$x is stray</p>', ['stray']);
+    });
+
+    test('Q5: double-escaped entities', () {
+      repairs('Q5', '<p>a &amp;amp; b</p>', ['&amp; b']);
+    });
+
+    test('Q6: mojibake text', () {
+      repairs('Q6', '<p>the L\u00e9vy process</p>'.replaceFirst('L\u00e9vy', 'L\u00c3\u00a9vy'), ['L\u00e9vy']);
+    });
+
+    test('Q7: leaked Markdown markers', () {
+      repairs('Q7', '<p>**bold claim** here</p>', ['bold claim here']);
+    });
+
+    test('Q8: punctuation glyph absent from the font', () {
+      ResearchQualityRules.registerCoverage([
+        FontCoverage.explicit('ZakerlyText', {for (var c = 0x20; c < 0x7F; c++) c}),
+      ]);
+      addTearDown(() => ResearchQualityRules.registerCoverage(const []));
+      repairs('Q8', '<p>the \u2019quoted\u2019 claim</p>', ["the 'quoted' claim"]);
+    });
+
+    test('Q9: unicode minus and dashes in numbers', () {
+      repairs('Q9', '<p>a range of 3\u22125 units</p>', ['3-5 units']);
+    });
+
+    test('Q10: invisible characters', () {
+      repairs('Q10', '<p>a\u200bb\u00a0c</p>', ['abc']);
+    });
+
+    test('Q11: missing glyph coverage', () {
+      ResearchQualityRules.registerCoverage([
+        FontCoverage.explicit('ZakerlyText', {for (var c = 0x20; c < 0x7F; c++) c}),
+      ]);
+      addTearDown(() => ResearchQualityRules.registerCoverage(const []));
+      final html = _auditDocument('<p>an emoji \u{1F600} here</p>');
+      expect(ResearchErrorRegistry.audit(html).failedRuleIds, contains('Q11'));
+      final healed = ResearchErrorRegistry.enforceDocument(html).html;
+      expect(healed, isNot(contains('\u{1F600}')));
+      expect(ResearchErrorRegistry.audit(healed).failedRuleIds, isNot(contains('Q11')));
+    });
+
+    test('Q12: body font not embedded', () {
+      final html = _auditDocument('<p>Body.</p>');
+      expect(ResearchErrorRegistry.audit(html).failedRuleIds, isNot(contains('Q12')));
+      final missing = html.replaceFirst(
+        '</head>',
+        "</head>".replaceFirst('</head>', ''),
+      );
+      expect(missing, isNotEmpty);
+      final bodyStackOnly = html.replaceFirst(
+        '<style>',
+        "<style>body { font-family: 'ZakerlyText', Cairo, sans-serif; }",
+      );
+      expect(ResearchErrorRegistry.audit(bodyStackOnly).failedRuleIds, contains('Q12'));
+      final injected = PdfExporter.injectEmbeddedFonts(
+        bodyStackOnly,
+        textFontBytes: Uint8List.fromList([1, 2, 3, 4]),
+      );
+      expect(injected, contains("@font-face { font-family: 'ZakerlyText'"));
+      expect(ResearchErrorRegistry.audit(injected).failedRuleIds, isNot(contains('Q12')));
+      ResearchQualityRules.clearFontBytes();
+    });
+
+    test('Q13: math span without the math font', () {
+      repairs(
+        'Q13',
+        '<p><span class="math" style="font-family: Cairo;">x+y</span></p>',
+        ['<span class="math">x+y</span>'],
+      );
+    });
+
+    test('Q14: network resource in the export', () {
+      blocks('Q14', '<p><img src="https://example.org/fig.png" alt="x"></p>');
+    });
+
+    test('Q15: math not rendered before capture', () {
+      blocks('Q15', '<p><span class="math">x</span></p>');
+      final gated = _auditDocument(
+        '<p><span class="math">x</span></p>',
+      ).replaceFirst('<body>', '<body data-math-ready="1">');
+      expect(
+        ResearchErrorRegistry.audit(gated).failedRuleIds,
+        isNot(contains('Q15')),
+      );
+    });
+
+    test('Q16: code block overflow', () {
+      final long = 'x' * 160;
+      repairs('Q16', '<pre><code>$long</code></pre>', ['white-space: pre-wrap']);
+    });
+
+    test('Q17: unbreakable long token', () {
+      final url = 'https://example.org/${'a' * 60}';
+      repairs('Q17', '<p>see $url for details</p>', ['<span class="ref-url">']);
+    });
+
+    test('Q18: table row width mismatch', () {
+      repairs(
+        'Q18',
+        '<table><tr><th>a</th><th>b</th></tr><tr><td>1</td></tr></table>',
+        ['<td>1</td><td></td>'],
+      );
+    });
+
+    test('Q19: block content inside a table cell', () {
+      repairs(
+        'Q19',
+        '<table><tr><th>a</th></tr><tr><td><p>1</p><p>2</p></td></tr></table>',
+        ['<td>1<br>2</td>'],
+      );
+    });
+
+    test('Q20: table without a repeating header', () {
+      final rows = StringBuffer('<table><tr><th>a</th></tr>');
+      for (var i = 0; i < 13; i++) {
+        rows.write('<tr><td>$i</td></tr>');
+      }
+      rows.write('</table>');
+      repairs('Q20', rows.toString(), ['<thead>']);
+    });
+
+    test('Q21: orphan heading', () {
+      final body = StringBuffer('<h2>1. Problem</h2>');
+      body.write('<div class="chapter-break"></div><p>');
+      body.write('The chapter keeps a real body so it is never dropped. ' * 8);
+      body.write('</p>');
+      repairs('Q21', body.toString(), ['page-break-after: avoid']);
+    });
+
+    test('Q22: figure separated from its caption', () {
+      repairs(
+        'Q22',
+        '<figure class="chart-figure"><img src="data:image/png;base64,$_pngA" alt="A"></figure>',
+        ['<figcaption>Figure 1</figcaption>'],
+      );
+    });
+
+    test('Q23: placeholder tokens', () {
+      blocks('Q23', '<p>value TODO here</p>');
+    });
+
+    test('Q24: null and NaN statistics', () {
+      blocks('Q24', '<p>the mean is NaN here</p>');
+    });
+
+    test('Q25: number formatting', () {
+      final raw = _auditDocument('<p>a p = 0.00000 result</p>');
+      expect(ResearchErrorRegistry.audit(raw).failedRuleIds, contains('Q25'));
+      final healed = ResearchErrorRegistry.enforceDocument(raw).html;
+      expect(healed, contains('0.00001'));
+      expect(healed, isNot(contains('0.00000')));
+      expect(
+        ResearchErrorRegistry.audit(healed).failedRuleIds,
+        isNot(contains('Q25')),
+      );
+      blocks('Q25', '<p>a p = 1.42 result</p>');
+    });
+
+    test('Q26: duplicate consecutive paragraphs', () {
+      repairs(
+        'Q26',
+        '<p>the model fits the series with a bounded horizon</p>'
+            '<p>the model fits the series with a bounded horizon</p>',
+        ['bounded horizon'],
+      );
+    });
+
+    test('Q27: repeated sentence inside one paragraph', () {
+      const sentence = 'The estimator stays bounded by the reported horizon.';
+      repairs('Q27', '<p>$sentence $sentence $sentence</p>', ['reported horizon.']);
+    });
+
+    test('Q28: heading hierarchy jump', () {
+      repairs('Q28', '<h2>1. Problem</h2><h4>1.1 Rank</h4><p>Body.</p>', ['<h3>1.1 Rank</h3>']);
+    });
+
+    test('Q29: TOC mismatch', () {
+      repairs(
+        'Q29',
+        '<ol class="toc"><li>1. Problem</li><li>9. Ghost</li></ol>'
+            '<h2>1. Problem</h2><p>Body.</p><h2>2. Method</h2><p>Body.</p>',
+        ['<li>2. Method</li>'],
+      );
+    });
+
+    test('Q30: reference numbering', () {
+      repairs(
+        'Q30',
+        '<h2>References</h2>\n1. First entry.\n3. Second entry.',
+        ['2. Second entry.'],
+      );
+    });
+
+    test('Q31: truncated sentence at a chapter end', () {
+      blocks('Q31', '<p>The estimator depends on the</p>');
+    });
+
+    test('Q32: leaked HTML tags as text', () {
+      repairs('Q32', '<p>line one&lt;br&gt;line two</p>', ['line one<br>line two']);
+    });
+
+    test('Q33: duplicate title in the body', () {
+      final html = _auditDocument('<h1>Zakerly Report</h1><p>Body.</p>');
+      expect(ResearchErrorRegistry.audit(html).failedRuleIds, contains('Q33'));
+      final healed = ResearchErrorRegistry.enforceDocument(html).html;
+      expect(healed, isNot(contains('<h1>Zakerly Report</h1>')));
+      expect(
+        ResearchErrorRegistry.audit(healed).failedRuleIds,
+        isNot(contains('Q33')),
+      );
+    });
+
+    test('Q34: export metadata', () {
+      final html = '<!doctype html><html><head><style>@page { size: Letter; }</style>'
+          '</head><body><p>Body.</p></body></html>';
+      expect(ResearchErrorRegistry.audit(html).failedRuleIds, contains('Q34'));
+      final healed = ResearchErrorRegistry.enforceDocument(html).html;
+      expect(healed, contains('<title>'));
+      expect(healed, contains('size: A4'));
+      expect(ResearchErrorRegistry.audit(healed).failedRuleIds, isNot(contains('Q34')));
     });
   });
 }
