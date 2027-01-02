@@ -104,6 +104,7 @@ class ApiKeyParser {
 
   /// Drops sentence punctuation the token regex can capture (`AQ.…abc.`) while
   /// keeping the dots that belong to the key itself.
+  // Kept local: key-shape cleaning, unrelated to ResearchText.sanitize.
   static String _clean(String raw) {
     var key = raw.trim();
     while (key.endsWith('.') && key.length > 24) {

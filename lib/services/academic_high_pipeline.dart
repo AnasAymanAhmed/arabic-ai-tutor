@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import '../models/research_evidence_drawer.dart';
+import '../utils/html_text.dart';
 import '../utils/research_text.dart';
 import 'research_evidence_engine.dart';
 import 'research_integrity_validator.dart';
@@ -683,6 +684,7 @@ import numpy as np
 import pymc as pm
 import pytensor
 import pytensor.tensor as pt
+import '../utils/html_text.dart';
 
 RANDOM_SEED = 42
 SEED = 42
@@ -905,7 +907,7 @@ explicit Python loop.''';
         .trim();
     // The writer's own prose is kept: only the model code is swapped for the
     // guaranteed-compliant skeleton.
-    final body = _wordCount(prose) >= 120
+    final body = countWords(prose) >= 120
         ? prose
         : [method, prose].where((part) => part.isNotEmpty).join('\n\n');
     // Count markers in the prose only: `state_next[0]` inside Python is an
@@ -934,11 +936,6 @@ explicit Python loop.''';
   static final RegExp _methodPreamble = RegExp(r'###[\s\S]*?(?=```python)');
   static final RegExp _chapterHeading = RegExp(r'^##\s+\S.*$', multiLine: true);
 
-  static int _wordCount(String text) => text
-      .trim()
-      .split(RegExp(r'\s+'))
-      .where((word) => word.isNotEmpty)
-      .length;
 }
 
 // ---------------------------------------------------------------------------

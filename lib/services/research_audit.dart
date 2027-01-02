@@ -121,6 +121,7 @@ class EvidenceMatrix {
     return buffer.toString().trimRight();
   }
 
+  // Kept local: no truncation and '|' becomes '/', unlike htmlCellText.
   static String _cell(String value) =>
       value.replaceAll('|', '/').replaceAll(RegExp(r'\s+'), ' ').trim();
 }

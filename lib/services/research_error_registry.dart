@@ -1842,6 +1842,7 @@ class ResearchErrorRegistry {
           .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
           .trim();
 
+  // Kept local: decodes &amp; first, so &amp;lt; becomes < (see html_text.dart).
   static String _decodeEntities(String text) => text
       .replaceAll('&amp;', '&')
       .replaceAll('&lt;', '<')
@@ -1850,6 +1851,7 @@ class ResearchErrorRegistry {
       .replaceAll('&#39;', "'")
       .replaceAll('&nbsp;', ' ');
 
+  // Kept local: escapes only &, < and > so quotes stay literal in text nodes.
   static String _escape(String text) => text
       .replaceAll('&', '&amp;')
       .replaceAll('<', '&lt;')

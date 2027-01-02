@@ -6,6 +6,7 @@ import '../models/research_topic_profile.dart';
 import '../utils/research_text.dart';
 import 'curriculum_context_service.dart';
 import 'research_search_providers.dart';
+import '../utils/html_text.dart';
 
 typedef ResearchCompletion = Future<String> Function(
   String system,
@@ -2040,7 +2041,7 @@ class CriticalReviewer {
     final body = cleaned.where((part) => part.trim().isNotEmpty).join('\n\n');
     final title = plan.title.trim().isEmpty ? topic : plan.title.trim();
     final text = '# $title\n\n$body'.trim();
-    final words = _wordCount(text);
+    final words = countWords(text);
     return ReviewOutcome(
       text: text,
       notes: [
@@ -2115,6 +2116,4 @@ class CriticalReviewer {
     (match) => '## ${match.group(1)}',
   );
 
-  static int _wordCount(String text) =>
-      text.split(RegExp(r'\s+')).where((word) => word.trim().isNotEmpty).length;
 }

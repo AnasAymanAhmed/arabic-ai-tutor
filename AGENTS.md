@@ -423,3 +423,34 @@ fails on drift).
   (`\theta` → `0`). `_auditTextFontPrecedence()` /
   `_repairTextFontPrecedence()` enforce it; `AcademicHighAppendix._cell()` folds
   accents and truncates on runes so a slug never splits a surrogate pair.
+
+## Single source of truth (task 1)
+
+Four files own values that used to be re-typed across the pipeline. A literal
+reintroduced anywhere else under `lib/` fails
+`test/single_source_of_truth_test.dart`, which reads every file on disk:
+
+- `lib/constants/engine_figures.dart` — `EngineFigures` holds the three Engine 4
+  publication figure names (`forecastUncertainty`, `baselineAblation`,
+  `calibrationResiduals`) and the ordered `publication` list. The old top-level
+  names `publicationFigureNames` (python runner) and `engineFourFigureNames`
+  (PDF exporter) survive as forwarding aliases; the raw literals in
+  `ExperimentsEngine.captionFor()` are gone.
+- `lib/models/research_export_action.dart` — `ResearchExportAction` holds one
+  static const per research-card action id (`editPlan` … `shareFile`), used by
+  `main.dart`, `ChatController` and `MessageBubble`.
+- `lib/constants/research_limits.dart` — `ResearchLimits` owns every shared
+  wall-clock limit, `maxOutputTokens` (8192) and `seed` (42). The former
+  declarations forward to it: `ResearchService.defaultChapterTimeout` /
+  `generationTimeout` / `stallWatchdog` / `selfHealing*` / `maxOutputTokens`,
+  `MathFormalismValidator.timeout` / `maxTokens`, `MathematicsEngine.timeout`,
+  `ResearchIrCompiler.maxTokens`, `OfflineAiService._opTimeout`,
+  `PythonRunnerService.timeout`, the Tavily 45 s request, and
+  `ExperimentsEngine.timeout` / `executionTimeout`. `offlineOpTimeout` is a
+  separate member on purpose: same 45 s wall, a different operation.
+- `lib/utils/html_text.dart` — `decodeHtmlEntities`, `escapeHtmlText`,
+  `countWords`, `htmlCellText`, `truncateText`; `lib/utils/math_symbols.dart` —
+  `stripSymbolDecorations`. Copies that genuinely differ were **not** merged and
+  carry a `// Kept local:` line naming the difference (PDF exporter and registry
+  entity decoders, registry escape, audit cell, the verification-engine and
+  mathematics-engine `_baseSymbol`, both `_normalize`/`_clean`/`_xmlText` pairs).

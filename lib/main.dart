@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'models/chat_attachment.dart';
 import 'models/curriculum_subject.dart';
+import 'models/research_export_action.dart';
 import 'models/research_pdf_style.dart';
 import 'models/skill.dart';
 import 'controllers/chat_controller.dart';
@@ -559,39 +560,39 @@ class _ChatScreenState extends State<ChatScreen> {
     String action,
     Map<String, dynamic> message,
   ) async {
-    if (action == 'edit-plan') {
+    if (action == ResearchExportAction.editPlan) {
       unawaited(_editResearchPlan(message));
       return;
     }
-    if (action == 'execute-plan' || action == 'approve-plan') {
+    if (action == ResearchExportAction.executePlan || action == ResearchExportAction.approvePlan) {
       unawaited(_executeResearchPlan(message));
       return;
     }
-    if (action == 'stop-research') {
+    if (action == ResearchExportAction.stopResearch) {
       unawaited(_chatController.stopResearch(message));
       return;
     }
-    if (action == 'resume-missing') {
+    if (action == ResearchExportAction.resumeMissing) {
       unawaited(_resumeMissingChapters(message));
       return;
     }
-    if (action == 'extend-evidence') {
+    if (action == ResearchExportAction.extendEvidence) {
       unawaited(_extendResearchEvidence(message));
       return;
     }
     final isPdfDirect =
-        action == 'export-pdf-standard' || action == 'export-pdf-luxury';
-    final isPdfExport = isPdfDirect || action == 'export-pdf';
+        action == ResearchExportAction.exportPdfStandard || action == ResearchExportAction.exportPdfLuxury;
+    final isPdfExport = isPdfDirect || action == ResearchExportAction.exportPdf;
     ResearchPdfStyle? exportStyle;
     if (isPdfDirect) {
-      exportStyle = action == 'export-pdf-luxury'
+      exportStyle = action == ResearchExportAction.exportPdfLuxury
           ? ResearchPdfStyle.luxury
           : ResearchPdfStyle.standard;
-    } else if (action == 'export-pdf') {
+    } else if (action == ResearchExportAction.exportPdf) {
       exportStyle = await _choosePdfStyle();
       if (exportStyle == null) return;
     }
-    if (isPdfExport || action == 'export-word') {
+    if (isPdfExport || action == ResearchExportAction.exportWord) {
       final failures =
           (message['researchIntegrityFailures'] as List?)
               ?.whereType<String>()

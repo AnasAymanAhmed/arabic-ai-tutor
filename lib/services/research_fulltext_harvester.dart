@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import '../utils/research_text.dart';
 import 'research_query_angles.dart';
 import 'research_workspace_service.dart';
+import '../utils/html_text.dart';
 
 /// One harvested document: a full text when the source exposes one, otherwise
 /// the abstract/metadata record.
@@ -1004,20 +1005,12 @@ class FullTextHarvester {
     ].where((block) => block.isNotEmpty).toList(growable: false);
   }
 
+  // Kept local: returns '' on a miss, unlike the providers' _xmlText.
   static String _xmlText(String xml, String tag) {
     final blocks = _xmlBlocks(xml, tag);
     if (blocks.isEmpty) return '';
-    return _decodeEntities(blocks.first);
+    return decodeHtmlEntities(blocks.first);
   }
-
-  static String _decodeEntities(String value) => value
-      .replaceAll('&lt;', '<')
-      .replaceAll('&gt;', '>')
-      .replaceAll('&quot;', '"')
-      .replaceAll('&#39;', "'")
-      .replaceAll('&apos;', "'")
-      .replaceAll('&nbsp;', ' ')
-      .replaceAll('&amp;', '&');
 
   static int? _yearFromDate(String value) {
     final match = RegExp(r'(19|20)\d{2}').firstMatch(value);
@@ -1135,7 +1128,7 @@ class FullTextHarvester {
             caseSensitive: false), '\n')
         .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
         .replaceAll(RegExp(r'<[^>]+>'), ' ');
-    text = _decodeEntities(text)
+    text = decodeHtmlEntities(text)
         .replaceAll(RegExp(r'[ \t\u00a0]+'), ' ')
         .replaceAll(RegExp(r'\n\s*\n\s*\n+'), '\n\n')
         .trim();

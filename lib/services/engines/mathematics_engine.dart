@@ -1,4 +1,6 @@
 import '../academic_high_pipeline.dart';
+import '../../constants/research_limits.dart';
+import '../../utils/math_symbols.dart';
 
 class LatexValidation {
   final List<String> issues;
@@ -17,7 +19,7 @@ class MathematicsEngine {
   const MathematicsEngine();
 
   static const double temperature = 0.15;
-  static const Duration timeout = Duration(seconds: 240);
+  static const Duration timeout = ResearchLimits.chapterTimeout;
 
   static final RegExp _begin = RegExp(r'\\begin\{([^}]+)\}');
   static final RegExp _end = RegExp(r'\\end\{([^}]+)\}');
@@ -143,10 +145,8 @@ class MathematicsEngine {
   }
 
   static String _baseSymbol(String symbol) {
-    var base = symbol.trim();
-    base = base.replaceAll(RegExp(r'[_^]\{[^}]*\}'), '');
-    base = base.replaceAll(RegExp(r'[_^].*$'), '');
-    base = base.replaceAll(RegExp(r'[\\{}$]'), '').trim();
+    final base = stripSymbolDecorations(symbol);
+    // Deliberately different from ResearchIrCompiler: keep the raw symbol.
     return base.isEmpty ? symbol.trim() : base;
   }
 

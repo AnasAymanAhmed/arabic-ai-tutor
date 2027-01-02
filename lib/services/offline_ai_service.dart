@@ -7,6 +7,7 @@ import 'package:flutter_edge_ai_mediapipe/flutter_edge_ai_mediapipe.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../utils/assistant_text.dart';
+import '../constants/research_limits.dart';
 
 class OfflineAiService {
   static const String modelFilename = 'gemma-3n-E2B-it-int4.task';
@@ -15,7 +16,7 @@ class OfflineAiService {
   static const int _maxShortResponseTokens = 768;
   static const int _maxMediumResponseTokens = 1536;
   static const int _maxLongResponseTokens = 2048;
-  static const Duration _opTimeout = Duration(seconds: 45);
+  static const Duration _opTimeout = ResearchLimits.offlineOpTimeout;
   static const List<String> _stopTokens = ['<end_of_turn>', '<eos>'];
 
   static bool _isInitialized = false;

@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import '../../constants/engine_figures.dart';
+import '../../constants/research_limits.dart';
 import '../../utils/research_text.dart';
 import '../academic_high_pipeline.dart';
 import '../math_formalism_validator.dart';
@@ -170,8 +172,9 @@ class ExperimentsEngine {
   const ExperimentsEngine();
 
   static const double temperature = 0.15;
-  static const Duration timeout = Duration(seconds: 180);
-  static const Duration executionTimeout = Duration(seconds: 45);
+  static const Duration timeout = ResearchLimits.experimentsTimeout;
+  static const Duration executionTimeout =
+      ResearchLimits.experimentsExecutionTimeout;
 
   static const List<String> publicationFigures = publicationFigureNames;
 
@@ -210,15 +213,15 @@ class ExperimentsEngine {
 
   static String captionFor(String figureName, {required bool isEnglish}) {
     switch (figureName) {
-      case 'fig_1_forecast_uncertainty.png':
+      case EngineFigures.forecastUncertainty:
         return isEnglish
             ? 'Forecast with uncertainty (95% band, SEED = 42)'
             : 'التوقع مع نطاق عدم اليقين (95%، SEED = 42)';
-      case 'fig_2_baseline_ablation_bench.png':
+      case EngineFigures.baselineAblation:
         return isEnglish
             ? 'Locked baselines vs ablation variants (test RMSE)'
             : 'النماذج المرجعية المقفلة مقابل متغيرات الاستئصال (RMSE)';
-      case 'fig_3_calibration_residuals.png':
+      case EngineFigures.calibrationResiduals:
         return isEnglish
             ? 'Calibration and residuals of the proposed model'
             : 'المعايرة والبواقي للنموذج المقترح';
@@ -374,6 +377,7 @@ from scipy.optimize import check_grad, minimize
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
+import '../../constants/research_limits.dart';
 
 SEED = 42
 np.random.seed(SEED)

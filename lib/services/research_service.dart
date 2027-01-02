@@ -41,6 +41,7 @@ import 'research_integrity_validator.dart';
 import 'research_ir_compiler.dart';
 import 'research_quality_gates.dart';
 import 'research_search_providers.dart';
+import '../constants/research_limits.dart';
 
 export 'research_search_providers.dart' show ResearchProvider;
 
@@ -512,29 +513,29 @@ class ResearchRecoveryState {
 }
 
 class ResearchService {
-  static const defaultChapterTimeout = Duration(seconds: 240);
+  static const defaultChapterTimeout = ResearchLimits.chapterTimeout;
 
   /// Academic generation requests are allowed 240s: the mathematical and
   /// experimental engines routinely return 1500–2200 word derivations, and a
   /// 90s socket timeout used to be misread as an exhausted key.
-  static const generationTimeout = Duration(seconds: 240);
+  static const generationTimeout = ResearchLimits.generationTimeout;
 
   /// A single attempt that produces no byte for 90s is treated as a stall: the
   /// run immediately fails over to the next key of the *same* provider/tier
   /// before any cross-tier backup provider is considered.
-  static const stallWatchdog = Duration(seconds: 90);
+  static const stallWatchdog = ResearchLimits.stallWatchdog;
 
   /// A defective chapter is regenerated at most once, with a hard 90-second
   /// cap, and the whole pre-export healing pass is capped at 90 seconds too.
   /// Without these caps a permanently defective Section 10 used to retry across
   /// every provider and key, pushing a run to ~40 minutes.
-  static const selfHealingChapterTimeout = Duration(seconds: 90);
-  static const selfHealingBudget = Duration(seconds: 90);
+  static const selfHealingChapterTimeout = ResearchLimits.selfHealingTimeout;
+  static const selfHealingBudget = ResearchLimits.selfHealingTimeout;
   static const selfHealingMaxAttempts = 1;
 
   /// Every academic generation call now asks for the 8192-token ceiling so a
   /// single stage can return 5,000+ words without being clipped.
-  static const int maxOutputTokens = 8192;
+  static const int maxOutputTokens = ResearchLimits.maxOutputTokens;
 
   ResearchService({
     http.Client? client,

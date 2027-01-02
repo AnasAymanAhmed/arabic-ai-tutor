@@ -6,6 +6,8 @@ import 'package:http/http.dart' as http;
 import '../models/research_evidence_drawer.dart';
 import '../models/research_topic_profile.dart';
 import '../utils/research_text.dart';
+import '../constants/research_limits.dart';
+import '../utils/html_text.dart';
 
 /// The LLM provider pools a research run can draw from. Declared here so the
 /// router and the key store share one definition. The first three are the
@@ -795,7 +797,7 @@ class ResearchSearchProviders {
             headers: const {'Content-Type': 'application/json'},
             body: jsonEncode(body),
           )
-          .timeout(const Duration(seconds: 45));
+          .timeout(ResearchLimits.searchTimeout);
       final payload = _decode(response);
       final results = payload['results'];
       if (results is! List) return const [];
@@ -929,7 +931,7 @@ class ResearchSearchProviders {
             number: 1,
             title: title,
             uri: doi.isEmpty ? null : 'https://doi.org/$doi',
-            excerpt: _truncate(abstract, 1200),
+            excerpt: truncateText(_clean(abstract), 1200),
             type: 'academic',
             kind: 'abstract',
             authors: _crossrefAuthors(item['author']),
@@ -937,7 +939,7 @@ class ResearchSearchProviders {
             venue: venue,
             abstractText: abstract.isEmpty
                 ? null
-                : _truncate(abstract, researchCardContentBudget),
+                : truncateText(_clean(abstract), researchCardContentBudget),
             query: query,
             provider: 'crossref',
             citationCount: item['is-referenced-by-count'] is int
@@ -988,7 +990,7 @@ class ResearchSearchProviders {
             number: 1,
             title: title,
             uri: uriValue,
-            excerpt: _truncate(abstract, 1200),
+            excerpt: truncateText(_clean(abstract), 1200),
             type: 'academic',
             kind: 'abstract',
             authors: _semanticScholarAuthors(item['authors']),
@@ -996,7 +998,7 @@ class ResearchSearchProviders {
             venue: item['venue']?.toString(),
             abstractText: abstract.isEmpty
                 ? null
-                : _truncate(abstract, researchCardContentBudget),
+                : truncateText(_clean(abstract), researchCardContentBudget),
             query: query,
             provider: 'semanticscholar',
             citationCount: item['citationCount'] is int
@@ -1060,7 +1062,7 @@ class ResearchSearchProviders {
             number: 1,
             title: title,
             uri: _validUri(id),
-            excerpt: _truncate(abstract, 1200),
+            excerpt: truncateText(_clean(abstract), 1200),
             type: 'academic',
             kind: 'abstract',
             authors: authors,
@@ -1068,7 +1070,7 @@ class ResearchSearchProviders {
             publishedAt: published.isEmpty ? null : published,
             abstractText: abstract.isEmpty
                 ? null
-                : _truncate(abstract, researchCardContentBudget),
+                : truncateText(_clean(abstract), researchCardContentBudget),
             query: query,
             provider: 'arxiv',
           ),
@@ -1081,6 +1083,7 @@ class ResearchSearchProviders {
     }
   }
 
+  // Kept local: single block, null on a miss, unlike the harvester's _xmlText.
   static String _xmlText(String block, String tag) => _decodeXml(
     RegExp('<$tag[^>]*>([\\s\\S]*?)</$tag>').firstMatch(block)?.group(1) ?? '',
   ).replaceAll(RegExp(r'\s+'), ' ').trim();
@@ -1325,10 +1328,10 @@ class ResearchSearchProviders {
           ? item['title'].toString().trim()
           : url,
       uri: url,
-      excerpt: _truncate(snippet.isNotEmpty ? snippet : raw, 1200),
+      excerpt: truncateText(_clean(snippet.isNotEmpty ? snippet : raw), 1200),
       type: _hostType(url),
       kind: raw.isNotEmpty ? 'fulltext' : 'snippet',
-      fullText: raw.isEmpty ? null : _truncate(raw, researchCardContentBudget),
+      fullText: raw.isEmpty ? null : truncateText(_clean(raw), researchCardContentBudget),
       publishedAt: published,
       year: _yearFromDate(published),
       query: query,
@@ -1348,7 +1351,7 @@ class ResearchSearchProviders {
           ? item['title'].toString().trim()
           : 'عمل أكاديمي',
       uri: _openAlexUri(item),
-      excerpt: _truncate(abstract, 1200),
+      excerpt: truncateText(_clean(abstract), 1200),
       type: 'academic',
       kind: 'abstract',
       authors: _authors(item['authorships']),
@@ -1359,7 +1362,7 @@ class ResearchSearchProviders {
       publishedAt: item['publication_date']?.toString(),
       abstractText: abstract.isEmpty
           ? null
-          : _truncate(abstract, researchCardContentBudget),
+          : truncateText(_clean(abstract), researchCardContentBudget),
       query: query,
       provider: 'openalex',
       openAlexId: _openAlexWorkId(item['id']),
@@ -1480,14 +1483,7 @@ class ResearchSearchProviders {
     return ordered.map((position) => words[position]!).join(' ');
   }
 
-  String _truncate(String text, int limit) {
-    final normalized = _clean(text);
-    if (normalized.length <= limit) return normalized;
-    final cut = normalized.substring(0, limit);
-    final lastSpace = cut.lastIndexOf(' ');
-    return '${(lastSpace > limit * 0.7 ? cut.substring(0, lastSpace) : cut).trimRight()}…';
-  }
-
+  // Kept local: instance-level ResearchText.sanitize used by truncateText.
   String _clean(String text) => ResearchText.sanitize(text);
 
   bool _relevant(

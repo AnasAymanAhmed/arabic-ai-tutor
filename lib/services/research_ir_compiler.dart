@@ -5,6 +5,9 @@ import 'academic_high_pipeline.dart' show AgentCompletion;
 import 'engines/foundations_engine.dart';
 import 'evidence_dossier.dart';
 import 'research_evidence_engine.dart';
+import '../constants/research_limits.dart';
+import '../utils/html_text.dart';
+import '../utils/math_symbols.dart';
 
 /// Splits a shape contract such as `(T, D)` into `['T', 'D']`; `(T,)` becomes
 /// `['T']` and a malformed shape yields an empty list.
@@ -30,9 +33,6 @@ String _cleanShape(String raw) {
   if (dims.isEmpty) return '';
   return '(${dims.join(', ')}${dims.length == 1 ? ',' : ''})';
 }
-
-int _wordCount(String text) =>
-    text.trim().split(RegExp(r'\s+')).where((word) => word.isNotEmpty).length;
 
 String _normaliseKey(String raw) => raw
     .toLowerCase()
@@ -424,10 +424,10 @@ class ResearchIr {
     for (final symbol in symbols) {
       if (symbol.symbol.toLowerCase() == target) return symbol;
     }
-    final base = _baseSymbol(raw).toLowerCase();
+    final base = stripSymbolDecorations(raw).toLowerCase();
     if (base.isEmpty) return null;
     for (final symbol in symbols) {
-      if (_baseSymbol(symbol.symbol).toLowerCase() == base) return symbol;
+      if (stripSymbolDecorations(symbol.symbol).toLowerCase() == base) return symbol;
     }
     return null;
   }
@@ -544,7 +544,7 @@ class ResearchIr {
     final buffer = StringBuffer();
     var words = 0;
     for (final line in lines) {
-      final lineWords = _wordCount(line);
+      final lineWords = countWords(line);
       if (words > 0 && words + lineWords > maxWords) break;
       buffer.writeln(line);
       words += lineWords;
@@ -554,7 +554,7 @@ class ResearchIr {
 
   /// Word count of [toPromptBlock] for the `< 700 words` contract.
   int promptWordCount({bool isEnglish = false}) =>
-      _wordCount(toPromptBlock(isEnglish: isEnglish));
+      countWords(toPromptBlock(isEnglish: isEnglish));
 
   String toSummary({required bool isEnglish}) => [
     isEnglish ? 'ResearchIR v$version' : 'ResearchIR الإصدار $version',
@@ -567,13 +567,6 @@ class ResearchIr {
   /// Compact JSON contract handed to the downstream engines.
   String get summaryJson => jsonEncode(toJson());
 
-  static String _baseSymbol(String symbol) {
-    var base = symbol.trim();
-    base = base.replaceAll(RegExp(r'[_^]\{[^}]*\}'), '');
-    base = base.replaceAll(RegExp(r'[_^].*$'), '');
-    base = base.replaceAll(RegExp(r'[\\{}$]'), '').trim();
-    return base;
-  }
 }
 
 /// Outcome of one `ResearchIR` compilation.
@@ -614,7 +607,7 @@ class ResearchIrCompiler {
 
   static const double passATemperature = 0.10;
   static const double passBTemperature = 0.30;
-  static const int maxTokens = 8192;
+  static const int maxTokens = ResearchLimits.maxOutputTokens;
   static const int maxRepairAttempts = 1;
   static const int maxSymbols = 24;
   static const int minBaselines = 3;

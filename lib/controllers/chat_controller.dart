@@ -9,6 +9,7 @@ import '../models/chat_attachment.dart';
 import '../utils/assistant_text.dart';
 import '../models/chat_session.dart';
 import '../models/curriculum_subject.dart';
+import '../models/research_export_action.dart';
 import '../models/skill.dart';
 import '../models/answer_style.dart';
 import '../services/ai_service.dart';
@@ -527,8 +528,8 @@ class ChatController extends ChangeNotifier {
         await AppStorage.saveDraft('');
         final format =
             RegExp(r'word|وورد|doc', caseSensitive: false).hasMatch(text)
-            ? 'export-word'
-            : 'export-pdf';
+            ? ResearchExportAction.exportWord
+            : ResearchExportAction.exportPdf;
         await onExportRequest(format, previous.cast<String, dynamic>());
         return;
       }
@@ -1837,12 +1838,12 @@ class ChatController extends ChangeNotifier {
     ResearchPdfStyle? style,
     bool shareAfterExport = false,
   }) async {
-    if (action == 'export-pdf-standard') {
-      action = 'export-pdf';
+    if (action == ResearchExportAction.exportPdfStandard) {
+      action = ResearchExportAction.exportPdf;
       style = ResearchPdfStyle.standard;
       shareAfterExport = true;
-    } else if (action == 'export-pdf-luxury') {
-      action = 'export-pdf';
+    } else if (action == ResearchExportAction.exportPdfLuxury) {
+      action = ResearchExportAction.exportPdf;
       style = ResearchPdfStyle.luxury;
       shareAfterExport = true;
     }
@@ -1854,7 +1855,7 @@ class ChatController extends ChangeNotifier {
       _researchTitle(message, title),
       sourceMarkdown,
     );
-    if (action == 'export-word') {
+    if (action == ResearchExportAction.exportWord) {
       try {
         final file = await ResearchExportService.exportWord(
           title: exportTitle,
@@ -1875,7 +1876,7 @@ class ChatController extends ChangeNotifier {
       } catch (error) {
         showMessage('تعذر إنشاء ملف Word: $error');
       }
-    } else if (action == 'share-file') {
+    } else if (action == ResearchExportAction.shareFile) {
       final export = message['researchExport'];
       final filePath = export is Map ? export['path'] as String? : null;
       if (filePath == null || !await File(filePath).exists()) {
@@ -1883,7 +1884,7 @@ class ChatController extends ChangeNotifier {
         if (message['researchDirectPdf'] == true &&
             sourceMarkdown.trim().isNotEmpty) {
           await handleResearchExportAction(
-            'export-pdf',
+            ResearchExportAction.exportPdf,
             message,
             title: exportTitle,
             showMessage: showMessage,
@@ -1904,7 +1905,7 @@ class ChatController extends ChangeNotifier {
       } catch (error) {
         showMessage('تعذرت مشاركة الملف: $error');
       }
-    } else if (action == 'export-pdf') {
+    } else if (action == ResearchExportAction.exportPdf) {
       try {
         final markdown = _researchExportMarkdown(
           sourceMarkdown,

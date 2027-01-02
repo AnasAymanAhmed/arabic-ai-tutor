@@ -6,12 +6,14 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
+import '../constants/engine_figures.dart';
+import '../constants/research_limits.dart';
+
 /// The three publication figures the 10-pillar protocol must produce.
-const List<String> publicationFigureNames = [
-  'fig_1_forecast_uncertainty.png',
-  'fig_2_baseline_ablation_bench.png',
-  'fig_3_calibration_residuals.png',
-];
+///
+/// Forwarding alias kept for the existing call sites; the names live in
+/// [EngineFigures].
+const List<String> publicationFigureNames = EngineFigures.publication;
 
 /// Outcome of one headless Pyodide execution.
 class PythonExecutionResult {
@@ -318,7 +320,7 @@ class PythonHealingOutcome {
 /// the pipeline keeps the clean code block without failing.
 class PythonRunnerService {
   PythonRunnerService({Duration? timeout})
-    : timeout = timeout ?? const Duration(seconds: 45);
+    : timeout = timeout ?? ResearchLimits.pythonRunTimeout;
 
   static const String _pyodideVersion = '0.26.4';
   static const String _cdn =

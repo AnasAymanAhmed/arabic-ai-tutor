@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'research_ir_compiler.dart';
+import '../constants/research_limits.dart';
 
 /// One deterministic defect reported by the Engine 3 validators.
 class MathFormalismIssue {
@@ -1011,8 +1012,8 @@ class MathFormalismValidator {
   const MathFormalismValidator();
 
   static const double temperature = 0.10;
-  static const int maxTokens = 8192;
-  static const Duration timeout = Duration(seconds: 240);
+  static const int maxTokens = ResearchLimits.maxOutputTokens;
+  static const Duration timeout = ResearchLimits.chapterTimeout;
 
   static const int maxReportedIssues = 8;
 

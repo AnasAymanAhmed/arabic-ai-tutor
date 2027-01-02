@@ -1,5 +1,5 @@
 import '../models/research_evidence_drawer.dart';
-import '../utils/research_text.dart';
+import '../utils/html_text.dart';
 import 'research_search_providers.dart';
 
 /// Deterministic, code-generated appendices for Academic HIGH reports.
@@ -130,7 +130,7 @@ class AcademicHighAppendix {
       for (var i = 0; i < protocolStats.queryStats.length; i++) {
         final stat = protocolStats.queryStats[i];
         buffer.writeln(
-          '| ${i + 1} | ${stat.channel} | ${_cell(stat.query, 140)} '
+          '| ${i + 1} | ${stat.channel} | ${htmlCellText(stat.query, 140)} '
           '| ${stat.rawCount} |',
         );
       }
@@ -165,7 +165,7 @@ class AcademicHighAppendix {
                 (card.query ?? '').trim().toLowerCase() == query.toLowerCase(),
           )
           .length;
-      buffer.writeln('| ${i + 1} | ${_cell(query, 160)} | $count |');
+      buffer.writeln('| ${i + 1} | ${htmlCellText(query, 160)} | $count |');
     }
     buffer.writeln();
 
@@ -229,8 +229,8 @@ class AcademicHighAppendix {
     buffer.writeln('| ---: | --- | --- | --- | --- | ---: | --- |');
     for (final card in cards) {
       buffer.writeln(
-        '| ${card.number} | ${_authors(card)} | ${_cell(card.title, 90)} '
-        '| ${_cell(card.venue ?? '—', 60)} | ${_typeLabel(card.type, isEnglish)} '
+        '| ${card.number} | ${_authors(card)} | ${htmlCellText(card.title, 90)} '
+        '| ${htmlCellText(card.venue ?? '—', 60)} | ${_typeLabel(card.type, isEnglish)} '
         '| ${card.citationCount ?? '—'} | ${_identifier(card)} |',
       );
     }
@@ -273,7 +273,7 @@ class AcademicHighAppendix {
   static String _identifier(ResearchEvidenceCard card) {
     final uri = (card.uri ?? '').trim();
     if (uri.isEmpty) return '—';
-    return _cell(uri, 70);
+    return htmlCellText(uri, 70);
   }
 
   static String _typeLabel(String type, bool isEnglish) {
@@ -293,14 +293,6 @@ class AcademicHighAppendix {
     };
   }
 
-  static String _cell(String value, int limit) {
-    final compact = ResearchText.composeLatinDiacritics(
-      value.replaceAll(RegExp(r'\s+'), ' ').replaceAll('|', r'\|').trim(),
-    );
-    final runes = compact.runes.toList();
-    if (runes.length <= limit) return compact;
-    return '${String.fromCharCodes(runes.take(limit - 1)).trimRight()}…';
-  }
 }
 
 class _SourceStats {
