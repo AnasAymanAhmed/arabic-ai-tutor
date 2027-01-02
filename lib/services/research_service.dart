@@ -16,6 +16,7 @@ import '../utils/app_log.dart';
 import '../utils/research_text.dart';
 import 'academic_high_pipeline.dart';
 import 'claim_evidence_ledger.dart';
+import 'report_consistency_gate.dart';
 import 'curriculum_context_service.dart';
 import 'dataset_alignment_auditor.dart';
 import 'doi_resolver.dart';
@@ -3600,6 +3601,27 @@ class ResearchService {
         integrity = {...integrity, 'doiAudit': doiAudit.toJson()};
       }
     }
+    // G5/G6 — the executive summary must match the bibliography that was just
+    // pinned: the three real counts, the evidence level and, when the base is
+    // short, the limited-base sentence. An uncited entry leaves the list.
+    final citedCount = bibliographyNumbers.length - doiAudit.dropped.length;
+    final consistency = ReportConsistencyGate.apply(
+      text,
+      sections: chapterCount,
+      accepted: cards.length,
+      cited: citedCount < 0 ? 0 : citedCount,
+      level: certificate.level,
+      isEnglish: isEnglishReport,
+    );
+    text = consistency.text;
+    if (consistency.violations.isNotEmpty) {
+      progress(consistency.summary(isEnglish: isEnglishReport));
+      for (final violation in consistency.violations) {
+        AppLog.info('consistency', violation);
+      }
+    }
+    integrity = {...?integrity, 'reportConsistency': consistency.toJson()};
+
     // Station 4 — the zero-LLM deterministic compiler runs last, after writing
     // and right before export: it repairs citation markers, unifies the section
     // numbering/TOC/appendix labels and cleans any LaTeX residue.
