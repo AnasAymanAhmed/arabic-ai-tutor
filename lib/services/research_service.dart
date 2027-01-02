@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../models/chat_attachment.dart';
+import '../models/evidence_level.dart';
 import '../models/research_evidence_drawer.dart';
 import '../models/research_mission.dart';
 import '../models/research_topic_profile.dart';
@@ -419,6 +420,9 @@ class ResearchResult {
   final ResearchRecoveryState? recovery;
   final Map<String, dynamic>? integrity;
 
+  /// The run's evidence certificate: what the report may claim to have done.
+  final EvidenceCertificate certificate;
+
   const ResearchResult({
     required this.text,
     this.sources = const [],
@@ -429,6 +433,7 @@ class ResearchResult {
     this.log = const [],
     this.recovery,
     this.integrity,
+    this.certificate = EvidenceCertificate.theoretical,
   });
 
   Map<String, dynamic> toMetadata() => {
@@ -440,6 +445,8 @@ class ResearchResult {
     if (log.isNotEmpty) 'researchLog': log,
     if (recovery != null) 'researchRecovery': recovery!.toJson(),
     if (integrity != null) ...integrity!,
+    'evidenceLevel': certificate.level.name,
+    'evidenceCertificate': certificate.toJson(),
   };
 }
 
@@ -2023,6 +2030,7 @@ class ResearchService {
     String engineDataSource = '';
     List<DatasetAlignmentViolation> datasetAlignmentViolations = const [];
     var engineFourExecuted = false;
+    var certificate = EvidenceCertificate.theoretical;
     var claimAudit = ClaimAuditReport.empty;
     var symbolGuard = SymbolGuardReport.clean;
     if (isAcademicHigh) {
@@ -2814,6 +2822,16 @@ class ResearchService {
         hypothesisVerdicts = run.verdicts;
         engineLintIssues = run.lintIssues;
         engineDataSource = run.dataSource;
+        // One certificate per run, computed in Dart from the facts Engine 4
+        // produced plus the dataset alignment verdict (F2).
+        certificate = _experiments.certificateFor(run);
+        progress(
+          isEnglishReport
+              ? '🧾 ${certificate.line(isEnglish: true)}'
+              : '🧾 ${certificate.line(isEnglish: false)}',
+          stationIndex: ResearchStation.writing,
+          chapter: experimentIndex + 1,
+        );
         // Keep the captured PNG buffers addressable so a `fig_N.png` marker in
         // the report resolves to the real chart during PDF/Word export.
         if (run.figures.isNotEmpty) {
@@ -2823,7 +2841,10 @@ class ResearchService {
         // right below the simulation code/results so every export template
         // embeds Figure 1–3 inside the chapter that produced them.
         final executedSection = PdfExporter.attachFigureMarkers(
-          run.sectionText,
+          certificate.applyToChapter(
+            run.sectionText,
+            isEnglish: isEnglishReport,
+          ),
           run.figures,
           isEnglish: isEnglishReport,
         );
@@ -2875,7 +2896,22 @@ class ResearchService {
             ],
             'lintIssues': run.lintIssues,
             'note': run.note,
+            'evidenceLevel': certificate.level.name,
+            'evidenceCertificate': certificate.toJson(),
           },
+        );
+      }
+    }
+
+    // The certificate is stamped on the experiments chapter even when Engine 4
+    // produced no run, so the export gate (Q38) knows what the report may claim.
+    if (isAcademicHigh) {
+      final stampIndex = chapterCount >= 11 ? 6 : 5;
+      final stampDraft = stampIndex < chapterCount ? drafts[stampIndex] : null;
+      if (stampDraft != null && stampDraft.trim().isNotEmpty) {
+        drafts[stampIndex] = certificate.applyToChapter(
+          stampDraft,
+          isEnglish: isEnglishReport,
         );
       }
     }
@@ -3481,6 +3517,7 @@ class ResearchService {
       log: log,
       recovery: recovery,
       integrity: integrity,
+      certificate: certificate,
     );
   }
 

@@ -579,6 +579,20 @@ repairs skip `pre`, `code`, `style` and `script` without exception.
   sentence). The protocol script header no longer emits it either; the sanitiser
   skips code by design, so the label is removed at the source *and* here.
 
+### Q38 · Claim exceeds the evidence certificate
+
+* **Detection:** the document declares its own certificate (`Evidence level:
+  Runtime Verified (SEED = 42, Pyodide)` / `مستوى الدليل: …`) and a sentence
+  claims more than that level licenses — `validated`, `empirically validated`,
+  `confirmed on real data`, `verified experimentally`, `proves`, `تحقق تجريبيًا`,
+  `أثبت`, `نتائج مؤكدة`, `مُثبت عمليًا`.
+* **Repair:** soften the verb phrase deterministically to the certificate's own
+  wording (`proposed as a design hypothesis` at
+  `EvidenceLevel.theoretical`, `observed in the executed protocol run` /
+  `indicates` above it) — the rest of the sentence and the science are untouched.
+  BLOCK when a phrase still survives, e.g. because it was split across inline
+  markup. A document that carries no certificate line is out of scope.
+
 ## Enforcement matrix
 
 | Rule | Code | Test |
@@ -641,6 +655,7 @@ repairs skip `pre`, `code`, `style` and `script` without exception.
 | Q35 | `ResearchQualityRules` Q35 repair (inlines the bundled woff2, BLOCK when absent) | `Q35: font resource does not resolve` |
 | Q36 | `ResearchQualityRules._dropEmptyTables`, `_dropEmptyListItems`, `_tableHasDataRows` | `Q36: a header-only table and its caption are dropped` |
 | Q37 | `ResearchQualityRules._dropEngineLabels`, `ExperimentsEngine.buildProtocolScript` header | `Q37: the engine label never survives inside a code block` |
+| Q38 | `ResearchQualityRules._softenClaims`, `_auditClaimStrength`, `declaredLevel`, `EvidenceCertificate` | `F2 · evidence certificate` |
 
 ## Change protocol
 

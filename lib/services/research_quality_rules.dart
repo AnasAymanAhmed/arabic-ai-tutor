@@ -10,11 +10,15 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import '../models/evidence_level.dart';
 import '../utils/html_text.dart';
 import 'research_character_audit.dart';
 
 /// One entry of the Q rule catalogue.
 typedef QualityRule = ({String id, String title, bool blocks});
+
+/// A claim phrase and the evidence level it needs to be printed.
+typedef ClaimPhrase = ({String pattern, EvidenceLevel requires, String repair});
 
 const List<QualityRule> qualityRules = [
   (id: 'Q1', title: 'Unrendered inline math', blocks: false),
@@ -54,6 +58,7 @@ const List<QualityRule> qualityRules = [
   (id: 'Q35', title: 'Font resource does not resolve', blocks: true),
   (id: 'Q36', title: 'Table with a header row and no data rows', blocks: false),
   (id: 'Q37', title: 'Internal engine label in the export', blocks: false),
+  (id: 'Q38', title: 'Claim exceeds the evidence certificate', blocks: true),
 ];
 
 /// The embedded text family the export declares for the body.
@@ -143,6 +148,7 @@ abstract final class ResearchQualityRules {
     output = _dropEmptyTables(output); // Q36
     output = _dropEmptyListItems(output); // stray `2.` numbering shell
     output = _dropEngineLabels(output); // Q37
+    output = _softenClaims(output); // Q38
     output = _guardOrphanHeadings(output); // Q21
     output = _captionFigures(output); // Q22
     output = _normaliseNumbers(output); // Q25
@@ -185,6 +191,7 @@ abstract final class ResearchQualityRules {
     _auditLongTokens(prose, fail); // Q17
     _auditTables(html, fail); // Q18, Q19, Q20, Q36
     _auditEngineLabels(html, fail); // Q37
+    _auditClaimStrength(prose, fail); // Q38
     _auditOrphanHeadings(html, fail); // Q21
     _auditFigures(html, fail); // Q22
     _auditPlaceholders(prose, fail); // Q23
@@ -1540,6 +1547,135 @@ abstract final class ResearchQualityRules {
       fail('Q37', 'internal engine label leaked into the export');
     }
   }
+
+  // --------------------------------------------------------------------- Q38 --
+
+  /// The certificate a document declares about itself
+  /// (`Evidence level: Runtime Verified (SEED = 42, Pyodide)`).
+  static final RegExp _evidenceDeclaration = RegExp(
+    r'(?:evidence\s+level|مستوى\s+الدليل)\s*:\s*'
+    r'([A-Za-z][A-Za-z ]{2,40}?|[\u0600-\u06FF][\u0600-\u06FF\s]{2,40}?)'
+    r'\s*(?:\(|$)',
+    caseSensitive: false,
+    multiLine: true,
+  );
+
+  /// Claim phrases that need a level, longest first so `empirically validated`
+  /// is never half-replaced by the `validated` entry.
+  static const List<ClaimPhrase> claimPhrases = [
+    (
+      pattern: r'empirically\s+validated',
+      requires: EvidenceLevel.empiricallyValidated,
+      repair: 'observed in the executed protocol run',
+    ),
+    (
+      pattern: r'confirmed\s+on\s+real\s+data',
+      requires: EvidenceLevel.empiricallyValidated,
+      repair: 'observed in the executed protocol run',
+    ),
+    (
+      pattern: r'verified\s+experimentally',
+      requires: EvidenceLevel.runtimeVerified,
+      repair: 'observed in the executed protocol run',
+    ),
+    (
+      pattern: r'\bvalidated\b',
+      requires: EvidenceLevel.runtimeVerified,
+      repair: 'observed in the executed protocol run',
+    ),
+    (
+      pattern: r'\bproves\b',
+      requires: EvidenceLevel.runtimeVerified,
+      repair: 'indicates',
+    ),
+    (
+      pattern: r'تحقق\s+تجريبي[\u064B-\u0652]*ا',
+      requires: EvidenceLevel.empiricallyValidated,
+      repair: 'لوحظ في التشغيل المنفَّذ',
+    ),
+    (
+      pattern: r'نتائج\s+مؤكدة',
+      requires: EvidenceLevel.empiricallyValidated,
+      repair: 'نتائج محسوبة',
+    ),
+    (
+      pattern: r'م[\u064B-\u0652]*ثبت\s+عمليا[\u064B-\u0652]*',
+      requires: EvidenceLevel.empiricallyValidated,
+      repair: 'لوحظ في التشغيل المنفَّذ',
+    ),
+    (
+      pattern: r'أ[\u064B-\u0652]*ثبت',
+      requires: EvidenceLevel.runtimeVerified,
+      repair: 'يبيّن',
+    ),
+  ];
+
+  /// The level the certificate line in [text] declares, if any.
+  static EvidenceLevel? declaredLevel(String text) {
+    final flattened = decodeHtmlEntities(
+      text.replaceAll(RegExp(r'<[^>]*>'), ' '),
+    );
+    final match = _evidenceDeclaration.firstMatch(flattened);
+    if (match == null) return null;
+    return EvidenceLevel.tryParse(match.group(1));
+  }
+
+  static const String _theoreticalRepair = 'proposed as a design hypothesis';
+
+  /// Q38: a sentence may not claim more than the certificate allows. The
+  /// deterministic repair softens the verb phrase to the certificate's wording;
+  /// nothing else in the sentence is touched.
+  static String _softenClaims(String html) {
+    final level = declaredLevel(html);
+    if (level == null) return html;
+    return _mapText(html, (text) {
+      if (text.trim().isEmpty) return text;
+      return _splitSentences(text)
+          .map((sentence) => _softenSentence(sentence, level))
+          .join(' ');
+    }, skipMath: true);
+  }
+
+  static String _softenSentence(String sentence, EvidenceLevel level) {
+    var output = sentence;
+    for (final phrase in claimPhrases) {
+      if (level.allows(phrase.requires)) continue;
+      final pattern = RegExp(phrase.pattern, caseSensitive: false);
+      if (!pattern.hasMatch(output)) continue;
+      final replacement = level == EvidenceLevel.theoretical
+          ? _theoreticalRepair
+          : phrase.repair;
+      output = output.replaceAll(pattern, replacement);
+    }
+    return output;
+  }
+
+  static void _auditClaimStrength(
+    String prose,
+    void Function(String, String) fail,
+  ) {
+    final level = declaredLevel(prose);
+    if (level == null) return;
+    for (final sentence in _splitSentences(prose)) {
+      for (final phrase in claimPhrases) {
+        if (level.allows(phrase.requires)) continue;
+        if (!RegExp(phrase.pattern, caseSensitive: false).hasMatch(sentence)) {
+          continue;
+        }
+        final excerpt = sentence.trim();
+        fail(
+          'Q38',
+          'claim above ${level.label}: “${excerpt.length <= 120 ? excerpt : '${excerpt.substring(0, 120)}…'}”',
+        );
+        return;
+      }
+    }
+  }
+
+  static List<String> _splitSentences(String text) => [
+    for (final sentence in text.split(RegExp(r'(?<=[.!?؟])\s+')))
+      if (sentence.trim().isNotEmpty) sentence,
+  ];
 
   static void _auditOrphanHeadings(
     String html,

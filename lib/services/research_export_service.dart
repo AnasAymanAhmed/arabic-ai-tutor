@@ -2191,6 +2191,7 @@ class ResearchExportService {
   <div class="cover-card">
     <h1>${_escapeHtml(resolvedTitle)}</h1>
     <p class="subtitle">${isEn ? 'Prepared by Zakerly Research Engine' : 'بحث موثق من إعداد ذاكرلي'}</p>
+    ${_coverCertificate(markdown, isEn: isEn)}
     <p class="date">${_formatDate(DateTime.now())}</p>
   </div>
 </div>
@@ -2208,6 +2209,16 @@ class ResearchExportService {
       bodyContent: '$cover\n${contents.toString()}\n${body.toString()}',
       style: style,
     );
+  }
+
+  /// The evidence certificate line printed on the cover, taken from the
+  /// certificate the experiments chapter already declares (F2). A document
+  /// without a certificate prints nothing extra.
+  static String _coverCertificate(String markdown, {required bool isEn}) {
+    final level = ResearchQualityRules.declaredLevel(markdown);
+    if (level == null) return '';
+    return '<p class="evidence-level">'
+        '${_escapeHtml(level.line(isEnglish: isEn))}</p>';
   }
 
   static String _wrapHtmlDocument({

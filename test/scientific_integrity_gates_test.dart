@@ -1,4 +1,6 @@
+import 'package:arabic_ai_tutor/models/evidence_level.dart';
 import 'package:arabic_ai_tutor/services/engines/experiments_engine.dart';
+import 'package:arabic_ai_tutor/services/research_error_registry.dart';
 import 'package:arabic_ai_tutor/services/research_fulltext_harvester.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -65,6 +67,66 @@ void main() {
       expect(aligned.data!.real, isTrue);
       expect(aligned.data!.dataAligned, isTrue);
       expect(aligned.data!.points, greaterThanOrEqualTo(12));
+    });
+  });
+
+  group('F2 · evidence certificate', () {
+    /// The smallest document that declares a certificate and one claim.
+    String document(EvidenceLevel level, String claim) =>
+        '<!doctype html><html><head><title>Zakerly Report</title></head>'
+        '<body><h2>6. Experiments</h2>'
+        '<p>${level.line(isEnglish: true)}</p><p>$claim</p></body></html>';
+
+    test('the certificate bounds every claim the report may print', () {
+      EvidenceLevel levelOf({
+        bool hasRun = true,
+        bool unavailable = false,
+        bool executed = true,
+        bool dataAligned = false,
+        bool lintPassed = true,
+      }) => EvidenceCertificate.fromFacts(
+        hasRun: hasRun,
+        unavailable: unavailable,
+        executed: executed,
+        dataAligned: dataAligned,
+        lintPassed: lintPassed,
+      ).level;
+
+      expect(levelOf(hasRun: false), EvidenceLevel.theoretical);
+      expect(levelOf(unavailable: true, executed: false), EvidenceLevel.theoretical);
+      expect(levelOf(executed: false), EvidenceLevel.staticallyVerified);
+      expect(levelOf(executed: false, lintPassed: false), EvidenceLevel.theoretical);
+      expect(levelOf(), EvidenceLevel.runtimeVerified);
+      expect(levelOf(dataAligned: true), EvidenceLevel.empiricallyValidated);
+
+      const claim =
+          'The structural model is empirically validated on the held-out '
+          'window.';
+
+      final theoretical = document(EvidenceLevel.theoretical, claim);
+      expect(
+        ResearchErrorRegistry.audit(theoretical).failedRuleIds,
+        contains('Q38'),
+        reason: 'a theoretical report may not claim empirical validation',
+      );
+      final softened = ResearchErrorRegistry.enforceDocument(
+        theoretical,
+      ).html.toLowerCase();
+      expect(softened, isNot(contains('empirically validated')));
+      expect(softened, contains('proposed as a design hypothesis'));
+      expect(
+        ResearchErrorRegistry.audit(softened).failedRuleIds,
+        isNot(contains('Q38')),
+      );
+
+      final empirical = ResearchErrorRegistry.enforceDocument(
+        document(EvidenceLevel.empiricallyValidated, claim),
+      ).html;
+      expect(empirical, contains('empirically validated'));
+      expect(
+        ResearchErrorRegistry.audit(empirical).failedRuleIds,
+        isNot(contains('Q38')),
+      );
     });
   });
 }

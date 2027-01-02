@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../../constants/engine_figures.dart';
 import '../../constants/research_limits.dart';
+import '../../models/evidence_level.dart';
 import '../../utils/research_text.dart';
 import '../academic_high_pipeline.dart';
 import '../dataset_alignment_auditor.dart';
@@ -240,6 +241,17 @@ class ExperimentsEngine {
     r'^\s*([A-Za-z][A-Za-z0-9 _\-/]{1,40})\s*[:=]\s*'
     r'(-?\d+(?:\.\d+)?(?:[eE][+\-]?\d+)?)\s*$',
   );
+
+  /// The evidence certificate of one run: computed once, in Dart, from what the
+  /// engine actually produced plus the dataset alignment verdict.
+  EvidenceCertificate certificateFor(ExperimentRun? run) =>
+      EvidenceCertificate.fromFacts(
+        hasRun: run != null,
+        unavailable: run?.unavailable ?? false,
+        executed: run?.executed ?? false,
+        dataAligned: run?.dataAligned ?? false,
+        lintPassed: (run?.lintIssues ?? const <String>[]).isEmpty,
+      );
 
   String promptSuffix({required bool isEnglish}) => isEnglish
       ? 'EXPERIMENTS & CODE RULES: ship one runnable NumPy/SciPy/Matplotlib '
