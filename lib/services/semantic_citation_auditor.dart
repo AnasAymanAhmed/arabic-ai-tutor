@@ -1,0 +1,260 @@
+/// Deterministic semantic citation audit (no model call).
+///
+/// One synthesised digest is injected into every chapter prompt, so any sentence
+/// of the digest can be cited to support any claim. For every in-text `[n]` the
+/// carrying sentence is scored against the reference's own vocabulary; a marker
+/// whose reference shares almost nothing with the claim is removed from that
+/// sentence, and the removal is recorded for the developer report.
+///
+/// Score: `|sentence ∩ reference| / min(|sentence|, |reference|)` over stemmed
+/// content tokens (stop words dropped), i.e. how much of the reference the claim
+/// actually uses. A related pair scores ≥ 0.5; an unrelated pair scores 0.
+library;
+
+/// One bibliography entry as the auditor needs it.
+class CitationReference {
+  const CitationReference({
+    required this.number,
+    required this.title,
+    this.snippet = '',
+  });
+
+  final int number;
+  final String title;
+  final String snippet;
+}
+
+/// One citation the auditor refused.
+class CitationAuditHit {
+  const CitationAuditHit({
+    required this.reference,
+    required this.sentence,
+    required this.score,
+  });
+
+  final int reference;
+  final String sentence;
+  final double score;
+
+  String describe() {
+    final excerpt = sentence.trim();
+    final short = excerpt.length <= 140
+        ? excerpt
+        : '${excerpt.substring(0, 140)}…';
+    return '[$reference] score ${score.toStringAsFixed(2)} — "$short"';
+  }
+}
+
+/// The developer-facing outcome of one citation audit.
+class CitationAuditReport {
+  const CitationAuditReport({
+    this.citationsChecked = 0,
+    this.unsupported = const [],
+    this.neverCited = const [],
+    this.supportedNumbers = const [],
+  });
+
+  static const CitationAuditReport empty = CitationAuditReport();
+
+  final int citationsChecked;
+  final List<CitationAuditHit> unsupported;
+  final List<int> neverCited;
+  final List<int> supportedNumbers;
+
+  bool get isClean => unsupported.isEmpty && neverCited.isEmpty;
+
+  String summary({required bool isEnglish}) => isEnglish
+      ? 'Semantic citation audit: $citationsChecked checked · '
+            '${unsupported.length} unsupported (marker removed) · '
+            '${neverCited.length} never cited'
+      : 'تدقيق الإحالات الدلالي: $citationsChecked مفحوص · '
+            '${unsupported.length} غير مدعوم (أُزيل الوسم) · '
+            '${neverCited.length} غير مُستشهد به';
+
+  Map<String, dynamic> toJson() => {
+    'citationsChecked': citationsChecked,
+    'unsupported': [
+      for (final hit in unsupported)
+        {
+          'reference': hit.reference,
+          'score': double.parse(hit.score.toStringAsFixed(4)),
+          'sentence': hit.sentence,
+        },
+    ],
+    'neverCited': neverCited,
+    'supported': supportedNumbers,
+  };
+}
+
+class SemanticCitationAuditor {
+  const SemanticCitationAuditor({this.threshold = 0.30, this.snippetTokens = 60});
+
+  /// Minimum score a claim needs from its reference.
+  final double threshold;
+
+  /// Upper bound on snippet tokens, so a long harvest cannot dilute the score.
+  final int snippetTokens;
+
+  static final RegExp _fence = RegExp(r'^\s*```');
+  static final RegExp _citation = RegExp(r'\[(\d{1,4})\](?!\()');
+  static final RegExp _sentenceBreak = RegExp(r'(?<=[.!?؟])\s+');
+  static final RegExp _word = RegExp(r'[\p{L}\p{N}]+', unicode: true);
+
+  static const Set<String> stopWords = {
+    'the', 'and', 'for', 'with', 'that', 'this', 'these', 'those', 'from',
+    'were', 'was', 'are', 'has', 'have', 'had', 'not', 'but', 'its', 'their',
+    'they', 'them', 'than', 'then', 'when', 'which', 'while', 'into', 'such',
+    'also', 'can', 'may', 'more', 'most', 'using', 'used', 'use', 'one', 'two',
+    'our', 'you', 'your', 'all', 'any', 'each', 'per', 'via', 'been', 'both',
+    'about', 'over', 'under', 'between', 'shows', 'show', 'shown', 'based',
+    'propose', 'proposed', 'model', 'models', 'result', 'results',
+    'study', 'studies', 'paper', 'approach', 'method', 'methods',
+  };
+
+  /// Content tokens of [text], stemmed and lower-cased.
+  static Set<String> tokens(String text) {
+    final result = <String>{};
+    for (final match in _word.allMatches(text.toLowerCase())) {
+      final stem = _stem(match.group(0)!);
+      if (stem == null || stem.length <= 2 || stopWords.contains(stem)) {
+        continue;
+      }
+      result.add(stem);
+    }
+    return result;
+  }
+
+  /// A deliberately small, deterministic stemmer: plurals and the two suffixes
+  /// that separate a claim verb from a title noun.
+  static String? _stem(String raw) {
+    var word = raw;
+    if (word.length > 5 && word.endsWith('ing')) {
+      word = word.substring(0, word.length - 3);
+    } else if (word.length > 5 && word.endsWith('ies')) {
+      word = '${word.substring(0, word.length - 3)}y';
+    } else if (word.length > 4 && word.endsWith('ed')) {
+      word = word.substring(0, word.length - 2);
+    } else if (word.length > 4 && word.endsWith('es')) {
+      word = word.substring(0, word.length - 2);
+    } else if (word.length > 3 &&
+        word.endsWith('s') &&
+        !word.endsWith('ss') &&
+        !word.endsWith('us')) {
+      word = word.substring(0, word.length - 1);
+    }
+    return word.isEmpty ? null : word;
+  }
+
+  /// The reference vocabulary: its title plus a bounded snippet head.
+  Set<String> _referenceTokens(CitationReference reference) {
+    final title = tokens(reference.title);
+    if (title.length >= 3) return title;
+    final snippet = _word
+        .allMatches(reference.snippet.toLowerCase())
+        .take(snippetTokens)
+        .map((match) => match.group(0)!)
+        .join(' ');
+    return {...title, ...tokens(snippet)};
+  }
+
+  /// How much of the reference the sentence uses.
+  double score(String sentence, CitationReference reference) {
+    final claim = tokens(sentence);
+    final referenceTokens = _referenceTokens(reference);
+    if (claim.isEmpty || referenceTokens.isEmpty) return 0;
+    final shared = claim.where(referenceTokens.contains).length;
+    if (shared == 0) return 0;
+    final smaller = claim.length < referenceTokens.length
+        ? claim.length
+        : referenceTokens.length;
+    return (shared / smaller).clamp(0.0, 1.0);
+  }
+
+  /// Removes the markers a reference cannot support and reports both
+  /// directions of the mismatch.
+  ({String text, CitationAuditReport report}) audit(
+    String document, {
+    required List<CitationReference> references,
+  }) {
+    if (document.isEmpty || references.isEmpty) {
+      return (text: document, report: CitationAuditReport.empty);
+    }
+    final byNumber = {for (final ref in references) ref.number: ref};
+    final hits = <CitationAuditHit>[];
+    final supported = <int>{};
+    final cited = <int>{};
+    var checked = 0;
+    final lines = document.replaceAll('\r\n', '\n').split('\n');
+    var inFence = false;
+    for (var index = 0; index < lines.length; index++) {
+      final line = lines[index];
+      if (_fence.hasMatch(line)) {
+        inFence = !inFence;
+        continue;
+      }
+      if (inFence || line.trim().isEmpty) continue;
+      // A table cell is not a claim sentence.
+      if (line.trimLeft().startsWith('|')) {
+        for (final match in _citation.allMatches(line)) {
+          final number = int.tryParse(match.group(1)!) ?? 0;
+          if (byNumber.containsKey(number)) cited.add(number);
+        }
+        continue;
+      }
+      if (!_citation.hasMatch(line)) continue;
+      final sentences = line.split(_sentenceBreak);
+      final kept = <String>[];
+      for (final sentence in sentences) {
+        if (!_citation.hasMatch(sentence)) {
+          kept.add(sentence);
+          continue;
+        }
+        var repaired = sentence;
+        for (final match in _citation.allMatches(sentence)) {
+          final number = int.tryParse(match.group(1)!) ?? 0;
+          final reference = byNumber[number];
+          if (reference == null) continue;
+          cited.add(number);
+          checked++;
+          final value = score(sentence, reference);
+          if (value >= threshold) {
+            supported.add(number);
+            continue;
+          }
+          hits.add(
+            CitationAuditHit(
+              reference: number,
+              sentence: sentence.trim(),
+              score: value,
+            ),
+          );
+          repaired = repaired.replaceFirst(
+            RegExp('\\[${match.group(1)}\\]'),
+            '',
+          );
+        }
+        if (repaired != sentence) {
+          repaired = repaired
+              .replaceAll(RegExp(r'[ \t]+([.,;:])'), r'$1')
+              .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
+              .trim();
+        }
+        if (repaired.trim().isNotEmpty) kept.add(repaired);
+      }
+      lines[index] = kept.join(' ');
+    }
+    final neverCited = [
+      for (final reference in references)
+        if (!cited.contains(reference.number)) reference.number,
+    ];
+    return (
+      text: lines.join('\n'),
+      report: CitationAuditReport(
+        citationsChecked: checked,
+        unsupported: hits,
+        neverCited: neverCited,
+        supportedNumbers: supported.toList()..sort(),
+      ),
+    );
+  }
+}

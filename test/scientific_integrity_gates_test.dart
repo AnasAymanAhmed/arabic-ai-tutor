@@ -310,4 +310,40 @@ print('RMSE: 0.1234')
       );
     });
   });
+
+  group('F6 · deterministic semantic citation audit', () {
+    test('a GDP reference cannot carry an irradiance claim', () {
+      const chapter = '''
+## 3. Data and Evidence
+
+The solar irradiance nowcasting pipeline reproduces the measured irradiance series [2].
+
+The solar irradiance forecast improves the energy yield by 9% [1].
+''';
+      final result = const SemanticCitationAuditor().audit(
+        chapter,
+        references: const [
+          CitationReference(number: 1, title: 'GDP growth (annual %)'),
+          CitationReference(
+            number: 2,
+            title: 'Solar irradiance nowcasting for PV plants',
+          ),
+          CitationReference(number: 3, title: 'Grid tariff regulation review'),
+        ],
+      );
+
+      // The matching pair keeps its marker, the mismatched one loses it.
+      expect(result.text, contains('irradiance series [2]'));
+      expect(result.text, isNot(contains('energy yield by 9% [1]')));
+      expect(result.text, contains('energy yield by 9%.'));
+
+      expect(result.report.citationsChecked, 2);
+      expect(result.report.unsupported, hasLength(1));
+      expect(result.report.unsupported.single.reference, 1);
+      expect(result.report.unsupported.single.score, 0);
+      expect(result.report.supportedNumbers, contains(2));
+      // The reverse direction: a reference no sentence cites.
+      expect(result.report.neverCited, contains(3));
+    });
+  });
 }

@@ -36,6 +36,7 @@ import 'engines/verification_engine.dart';
 import 'math_formalism_validator.dart';
 import 'pdf_exporter.dart';
 import 'python_runner_service.dart';
+import 'semantic_citation_auditor.dart';
 import 'synthetic_number_labeller.dart';
 import 'verification_editor_service.dart';
 import 'research_audit.dart';
@@ -3466,6 +3467,31 @@ class ResearchService {
         'researchIntegrityFailures': audit.failures,
         'researchIntegrityWarnings': audit.warnings,
       };
+    }
+    // F6 — deterministic semantic citation audit on the finished chapters: a
+    // marker whose reference shares almost nothing with the carrying sentence is
+    // removed, and both directions of the mismatch are recorded.
+    var citationAudit = CitationAuditReport.empty;
+    if (isAcademicHigh && cards.isNotEmpty) {
+      final citation = const SemanticCitationAuditor().audit(
+        text,
+        references: [
+          for (final card in cards)
+            CitationReference(
+              number: card.number,
+              title: card.title,
+              snippet: card.excerpt ?? card.abstractText ?? '',
+            ),
+        ],
+      );
+      text = citation.text;
+      citationAudit = citation.report;
+      if (citationAudit.citationsChecked > 0) {
+        progress(citationAudit.summary(isEnglish: isEnglishReport));
+      }
+      if (!citationAudit.isClean) {
+        integrity = {...?integrity, 'citationAudit': citationAudit.toJson()};
+      }
     }
     // Strip any model-written bibliography BEFORE the deterministic appendices
     // are appended: a stray "## References" heading used to delete everything
