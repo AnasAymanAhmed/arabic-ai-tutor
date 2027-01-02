@@ -7,6 +7,69 @@
 /// the report model, the experiments chapter heading and the PDF cover.
 library;
 
+/// Why a run did not reach a runtime certificate.
+///
+/// "Theoretical (no executed run)" hid eight different causes: a station that
+/// was never requested, a device without Pyodide, a WebView that never mounted,
+/// a 45 s timeout, an exhausted self-healing loop, a blocking linter, a harvest
+/// with no aligned series and a writer that shipped no script. The reason is
+/// computed in Dart with the level and printed next to it.
+enum EvidenceReasonCode {
+  notRequested(
+    code: 'NOT_REQUESTED',
+    english: 'no execution was requested for this run',
+    arabic: 'لم يُطلب تنفيذ لهذه الحملة',
+  ),
+  pyodideUnavailable(
+    code: 'PYODIDE_UNAVAILABLE',
+    english: 'the Pyodide runtime is unavailable on this device',
+    arabic: 'محرك Pyodide غير متاح على هذا الجهاز',
+  ),
+  webViewUnavailable(
+    code: 'WEBVIEW_UNAVAILABLE',
+    english: 'the headless WebView could not be mounted',
+    arabic: 'تعذّر تركيب عارض WebView غير المرئي',
+  ),
+  timeout(
+    code: 'TIMEOUT',
+    english: 'execution exceeded its wall-clock limit',
+    arabic: 'تجاوز التنفيذ حده الزمني',
+  ),
+  healExhausted(
+    code: 'HEAL_EXHAUSTED',
+    english: 'the self-healing loop exhausted its repairs',
+    arabic: 'استُنفدت محاولات الإصلاح الذاتي',
+  ),
+  lintBlocked(
+    code: 'LINT_BLOCKED',
+    english: 'the pre-flight linter blocked the script',
+    arabic: 'أوقف المدقق القبلي السكربت',
+  ),
+  noAlignedData(
+    code: 'NO_ALIGNED_DATA',
+    english: 'no harvested series was aligned to the topic',
+    arabic: 'لا توجد سلسلة بيانات محاذية للموضوع',
+  ),
+  scriptMissing(
+    code: 'SCRIPT_MISSING',
+    english: 'the writer produced no runnable script',
+    arabic: 'لم يُنتج الكاتب سكربتًا قابلًا للتشغيل',
+  );
+
+  const EvidenceReasonCode({
+    required this.code,
+    required this.english,
+    required this.arabic,
+  });
+
+  /// The stable token printed next to the level (`reason: TIMEOUT`).
+  final String code;
+  final String english;
+  final String arabic;
+
+  String describe({required bool isEnglish}) => isEnglish ? english : arabic;
+}
+
 enum EvidenceLevel {
   theoretical(
     label: 'Theoretical',
@@ -89,6 +152,7 @@ class EvidenceCertificate {
     required this.level,
     this.dataAligned = false,
     this.reason = '',
+    this.reasonCode,
   });
 
   /// No run at all: the strictest level, used by an export that carries no
@@ -103,6 +167,10 @@ class EvidenceCertificate {
   /// Developer-facing explanation of the transition (never reader-facing).
   final String reason;
 
+  /// Why the run stopped below a runtime certificate (G4). Printed next to the
+  /// level, so the reader knows which of the eight causes applies.
+  final EvidenceReasonCode? reasonCode;
+
   /// The single deterministic computation of the certificate:
   ///
   /// * no run, `unavailable` or `!executed` → [EvidenceLevel.theoretical]
@@ -115,17 +183,20 @@ class EvidenceCertificate {
     required bool executed,
     required bool dataAligned,
     required bool lintPassed,
+    EvidenceReasonCode? reasonCode,
   }) {
     if (!hasRun) {
-      return const EvidenceCertificate(
+      return EvidenceCertificate(
         level: EvidenceLevel.theoretical,
         reason: 'no experiment run was produced',
+        reasonCode: reasonCode ?? EvidenceReasonCode.notRequested,
       );
     }
     if (unavailable) {
-      return const EvidenceCertificate(
+      return EvidenceCertificate(
         level: EvidenceLevel.theoretical,
         reason: 'headless execution is unavailable on this device',
+        reasonCode: reasonCode ?? EvidenceReasonCode.pyodideUnavailable,
       );
     }
     if (!executed) {
@@ -136,6 +207,11 @@ class EvidenceCertificate {
         reason: lintPassed
             ? 'the protocol passed the pre-flight linter and never executed'
             : 'the protocol failed the pre-flight linter and never executed',
+        reasonCode:
+            reasonCode ??
+            (lintPassed
+                ? EvidenceReasonCode.notRequested
+                : EvidenceReasonCode.lintBlocked),
       );
     }
     if (!dataAligned) {
@@ -151,22 +227,60 @@ class EvidenceCertificate {
     );
   }
 
-  String line({required bool isEnglish}) =>
-      level.line(isEnglish: isEnglish);
+  /// The single deterministic derivation of [EvidenceReasonCode] from the facts
+  /// Engine 4 records. `null` means the run reached a runtime certificate.
+  static EvidenceReasonCode? reasonFromFacts({
+    required bool hasRun,
+    required bool unavailable,
+    required bool executed,
+    required bool lintPassed,
+    required bool scriptPresent,
+    required bool misalignedHarvest,
+    int healAttempts = 0,
+    int maxHealAttempts = 3,
+    String note = '',
+  }) {
+    if (!hasRun) return EvidenceReasonCode.notRequested;
+    if (executed) return null;
+    if (unavailable) {
+      final lower = note.toLowerCase();
+      if (lower.contains('webview')) return EvidenceReasonCode.webViewUnavailable;
+      return EvidenceReasonCode.pyodideUnavailable;
+    }
+    final lower = note.toLowerCase();
+    if (lower.contains('timeout') || lower.contains('timed out')) {
+      return EvidenceReasonCode.timeout;
+    }
+    if (healAttempts >= maxHealAttempts) return EvidenceReasonCode.healExhausted;
+    if (!lintPassed) return EvidenceReasonCode.lintBlocked;
+    if (misalignedHarvest) return EvidenceReasonCode.noAlignedData;
+    if (!scriptPresent) return EvidenceReasonCode.scriptMissing;
+    return EvidenceReasonCode.notRequested;
+  }
+
+  /// `Evidence level: Theoretical (no executed run) — reason: NO_ALIGNED_DATA`.
+  String line({required bool isEnglish}) {
+    final base = level.line(isEnglish: isEnglish);
+    final code = reasonCode;
+    if (code == null) return base;
+    return isEnglish
+        ? '$base — reason: ${code.code}'
+        : '$base — السبب: ${code.code}';
+  }
 
   /// Inserts the certificate line right below the chapter heading (or at the
   /// top of a heading-less section). Idempotent.
   String applyToChapter(String chapter, {required bool isEnglish}) {
     final text = chapter.trimRight();
     if (text.trim().isEmpty) return chapter;
-    final marker = level.line(isEnglish: true);
-    final arabic = level.line(isEnglish: false);
+    final marker = line(isEnglish: true);
+    final arabic = line(isEnglish: false);
     if (text.contains(marker) || text.contains(arabic)) return text;
     final heading = RegExp(r'^#{1,6}[^\n]*\n').firstMatch(text);
-    final line = level.line(isEnglish: isEnglish);
-    if (heading == null) return '$line\n\n$text';
+    final certificateLine = line(isEnglish: isEnglish);
+    if (heading == null) return '$certificateLine\n\n$text';
     final end = heading.end;
-    return '${text.substring(0, end)}\n$line\n${text.substring(end)}';
+    return '${text.substring(0, end)}\n$certificateLine\n${text.substring(end)}';
   }
 
   Map<String, dynamic> toJson() => {
@@ -175,5 +289,9 @@ class EvidenceCertificate {
     'rank': level.rank(),
     'dataAligned': dataAligned,
     'reason': reason,
+    'reasonCode': reasonCode?.code,
+    'reasonDetail': reasonCode == null
+        ? null
+        : reasonCode!.describe(isEnglish: true),
   };
 }
