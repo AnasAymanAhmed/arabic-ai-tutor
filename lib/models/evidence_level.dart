@@ -290,8 +290,6 @@ class EvidenceCertificate {
     'dataAligned': dataAligned,
     'reason': reason,
     'reasonCode': reasonCode?.code,
-    'reasonDetail': reasonCode == null
-        ? null
-        : reasonCode!.describe(isEnglish: true),
+    'reasonDetail': reasonCode?.describe(isEnglish: true),
   };
 }

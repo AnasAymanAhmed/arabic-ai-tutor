@@ -102,12 +102,12 @@ abstract final class DatasetAlignmentAuditor {
       return document.title.trim();
     }
     if (document.channel == 'open-meteo') {
+      final lower = text.toLowerCase();
       final variables = <String>[
-        if (_hit(text.toLowerCase(), 'mean t')) 'mean T',
-        if (_hit(text.toLowerCase(), 'shortwave radiation'))
-          'shortwave radiation',
-        if (_hit(text.toLowerCase(), 'mean wind')) 'mean wind',
-        if (_hit(text.toLowerCase(), 'precipitation')) 'precipitation',
+        if (lower.contains('mean t')) 'mean T',
+        if (lower.contains('shortwave radiation')) 'shortwave radiation',
+        if (lower.contains('mean wind')) 'mean wind',
+        if (lower.contains('precipitation')) 'precipitation',
       ];
       if (variables.isNotEmpty) return variables.join(', ');
       return document.title.trim();

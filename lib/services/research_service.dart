@@ -3616,13 +3616,14 @@ class ResearchService {
       citedNumbers: citedNumbers,
     );
     text = consistency.text;
-    if (consistency.violations.isNotEmpty) {
-      progress(consistency.summary(isEnglish: isEnglishReport));
-      for (final violation in consistency.violations) {
+    final consistencyReport = consistency.report;
+    if (consistencyReport.violations.isNotEmpty) {
+      progress(consistencyReport.summary(isEnglish: isEnglishReport));
+      for (final violation in consistencyReport.violations) {
         AppLog.info('consistency', violation);
       }
     }
-    integrity = {...?integrity, 'reportConsistency': consistency.toJson()};
+    integrity = {...integrity, 'reportConsistency': consistencyReport.toJson()};
 
     // G7 — register the verified set and the six counts of this report, so the
     // export can print the integrity status page from the same numbers. The
@@ -3638,7 +3639,7 @@ class ResearchService {
         theoretical: certificate.level == EvidenceLevel.theoretical,
         harvested: reconciliation.harvested,
         accepted: reconciliation.accepted,
-        cited: consistency.cited,
+        cited: consistencyReport.cited,
         offTopicNumbers: [
           for (final number in {
             for (final hit in citationAudit.offTopic) hit.reference,
