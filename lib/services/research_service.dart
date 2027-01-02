@@ -3612,6 +3612,7 @@ class ResearchService {
       cited: citedCount < 0 ? 0 : citedCount,
       level: certificate.level,
       isEnglish: isEnglishReport,
+      citedNumbers: citedNumbers,
     );
     text = consistency.text;
     if (consistency.violations.isNotEmpty) {

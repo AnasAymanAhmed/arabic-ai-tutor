@@ -119,6 +119,7 @@ abstract final class ReportConsistencyGate {
     required int cited,
     required EvidenceLevel level,
     required bool isEnglish,
+    Set<int> citedNumbers = const {},
   }) {
     if (document.trim().isEmpty) {
       return (text: document, report: ReportConsistencyReport.empty);
@@ -233,10 +234,14 @@ abstract final class ReportConsistencyGate {
       final block = tail.substring(0, blockEnd);
       for (final entry in _bibliographyEntry.allMatches(block)) {
         final number = int.parse(entry.group(1)!);
-        if (number > cited) {
-          uncited.add(number);
-          continue;
-        }
+        // An entry with no citation anywhere in the prose leaves the
+        // bibliography; it stays in Appendix B (G6). The renumbering contract
+        // keeps the list contiguous 1..K, so a number above K is uncited even
+        // when the caller could not hand over the citing set.
+        final referenced = citedNumbers.isEmpty
+            ? number <= cited
+            : citedNumbers.contains(number);
+        if (!referenced) uncited.add(number);
       }
       if (uncited.isNotEmpty) {
         var cleaned = block;
