@@ -59,7 +59,7 @@ void main() {
   group('F1 · dataset alignment auditor', () {
     test('a GDP harvest never becomes the energy study real dataset', () {
       const topic = 'Short-horizon microgrid energy load forecasting';
-      final refused = ExperimentDataSource.fromDocuments([
+      final refused = ExperimentDataSource.bindWithAudit([
         _worldBankGdpDocument(),
       ], topic: topic);
 
@@ -79,7 +79,7 @@ void main() {
       expect(violation.deniedTerm, 'gdp');
       expect(violation.summary, contains('GDP growth'));
 
-      final aligned = ExperimentDataSource.fromDocuments([
+      final aligned = ExperimentDataSource.bindWithAudit([
         _openMeteoSolarDocument(),
       ], topic: 'Solar irradiance forecasting for a microgrid');
 

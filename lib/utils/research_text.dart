@@ -505,7 +505,10 @@ class ResearchText {
         return target == null ? match.group(0)! : '[$target]';
       });
       lines[index] = droppedAny
-          ? rewritten.replaceAll(RegExp(r'[ \t]+([.,;:])'), r'$1')
+          ? rewritten.replaceAllMapped(
+              RegExp(r'[ \t]+([.,;:])'),
+              (match) => match.group(1)!,
+            )
           : rewritten;
     }
     return lines.join('\n');

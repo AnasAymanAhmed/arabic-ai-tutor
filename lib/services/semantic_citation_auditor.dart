@@ -235,7 +235,10 @@ class SemanticCitationAuditor {
         }
         if (repaired != sentence) {
           repaired = repaired
-              .replaceAll(RegExp(r'[ \t]+([.,;:])'), r'$1')
+              .replaceAllMapped(
+                RegExp(r'[ \t]+([.,;:])'),
+                (match) => match.group(1)!,
+              )
               .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
               .trim();
         }
